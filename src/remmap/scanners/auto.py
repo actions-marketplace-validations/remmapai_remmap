@@ -1,0 +1,68 @@
+"""Unified auto-detecting repository scanner ('remmap scan <path>')."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from remmap.models import ScanResult
+from remmap.scanners.api import is_api_file, scan_api
+from remmap.scanners.common import deduplicate_findings, iter_files, safe_read_text
+from remmap.scanners.infra import is_infra_file, scan_infra
+from remmap.scanners.mcp import is_mcp_file, scan_mcp
+from remmap.scanners.model import is_model_file, scan_model
+from remmap.scanners.skill import is_skill_file, scan_skill
+from remmap.scanners.snowflake import is_snowflake_file, scan_snowflake
+from remmap.scanners.trace import is_trace_file, scan_trace
+
+
+def scan_auto(target: str | Path) -> ScanResult:
+    """Auto-detect applicable file types under target and run all matching scanners in one pass."""
+    root = Path(target)
+    combined = ScanResult(subcommand="scan", target=str(target))
+    if not root.exists():
+        combined.errors.append(f"Target does not exist: {target}")
+        return combined
+
+    files = iter_files(root)
+    needed: set[str] = set()
+
+    for path in files:
+        if is_model_file(path):
+            needed.add("model")
+        if is_skill_file(path):
+            needed.add("skill")
+        text = safe_read_text(path)
+        if text is None:
+            continue
+        if is_snowflake_file(path, text):
+            needed.add("snowflake")
+        if is_mcp_file(path, text):
+            needed.add("mcp")
+        if is_trace_file(path, text):
+            needed.add("trace")
+        if is_api_file(path, text):
+            needed.add("api")
+        if is_infra_file(path, text):
+            needed.add("infra")
+
+    scanner_order = [
+        ("snowflake", scan_snowflake),
+        ("mcp", scan_mcp),
+        ("skill", scan_skill),
+        ("model", scan_model),
+        ("trace", scan_trace),
+        ("api", scan_api),
+        ("infra", scan_infra),
+    ]
+
+    for name, fn in scanner_order:
+        if name not in needed:
+            continue
+        sub = fn(root)
+        combined.scanners_run.append(name)
+        combined.files_scanned += sub.files_scanned
+        combined.findings.extend(sub.findings)
+        combined.errors.extend(sub.errors)
+
+    combined.findings = deduplicate_findings(combined.findings)
+    return combined

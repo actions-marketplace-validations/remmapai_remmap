@@ -1,0 +1,28 @@
+- id: remmap-scan
+  name: RemMap Unified AI & Security Scan
+  description: Auto-detect and audit MCP configs, agent skills, ML models, traces, OpenAPI specs, IaC, and Snowflake configs.
+  entry: remmap scan --fail-on high .
+  language: python
+  pass_filenames: false
+  always_run: true
+
+- id: remmap-snowflake
+  name: RemMap Snowflake AI & Security Posture Audit
+  description: Audit Snowflake SQL/DDL, Terraform, Cortex, Managed MCP & ACCOUNT_USAGE exports.
+  entry: remmap snowflake --fail-on high
+  language: python
+  files: (?i)(snowflake|cortex|trust_center|account_usage).*\.(sql|tf|tfvars|json|ya?ml)$
+
+- id: remmap-mcp
+  name: RemMap MCP Security Audit
+  description: Audit MCP server/client configs for hardcoded secrets, OAuth/PKCE, Origin, SSRF, and tool poisoning.
+  entry: remmap mcp --fail-on high
+  language: python
+  files: (?i)(mcp|claude_desktop_config|cline_mcp_settings).*\.(json|ya?ml|toml)$
+
+- id: remmap-skill
+  name: RemMap AI Agent Skill & Rules Audit
+  description: Audit SKILL.md, AGENTS.md, CLAUDE.md, and .cursorrules for prompt injection and exfiltration.
+  entry: remmap skill --fail-on high
+  language: python
+  files: (?i)(SKILL\.md|AGENTS\.md|CLAUDE\.md|\.cursorrules|\.windsurfrules|\.clinerules|\.mdc)$
