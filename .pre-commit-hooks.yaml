@@ -26,3 +26,11 @@
   entry: remmap skill --fail-on high
   language: python
   files: (?i)(SKILL\.md|AGENTS\.md|CLAUDE\.md|\.cursorrules|\.windsurfrules|\.clinerules|\.mdc)$
+
+- id: remmap-optimize
+  name: RemMap AI & MCP Optimization Audit
+  description: Audit MCP tool schemas, instruction prompts, cache prefixes, and agent loop bounds.
+  entry: remmap optimize --fail-on high .
+  language: python
+  pass_filenames: false
+  always_run: true

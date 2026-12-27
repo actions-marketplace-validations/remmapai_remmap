@@ -1,0 +1,24 @@
+# Elastic Agent / Filebeat — filebeat.yml
+# Prefer: remmap watch handoff --agent elastic
+
+filebeat.inputs:
+  - type: filestream
+    id: remmap-watch-ocsf
+    enabled: true
+    paths:
+      - ABSOLUTE_OCSF_JSONL_PATH
+    parsers:
+      - ndjson:
+          target: ""
+          add_error_key: true
+          overwrite_keys: true
+    fields:
+      event.dataset: remmap.watch
+      event.module: remmap
+
+processors:
+  - add_host_metadata: ~
+
+output.elasticsearch:
+  hosts: ["https://elasticsearch:9200"]
+  index: "remmap-ocsf-%{+yyyy.MM.dd}"

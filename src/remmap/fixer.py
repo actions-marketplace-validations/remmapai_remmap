@@ -1,0 +1,349 @@
+"""Safe, deterministic auto-fixer ('remmap fix').
+
+Dry-run by default. Requires explicit '--apply' to write changes, creates atomic
+'.remmap.bak' backups before modifying any file, and only performs genuinely safe,
+reversible deterministic fixes. Intentionally does NOT auto-move hardcoded secrets
+or rewrite arbitrary JSON schema types.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import os
+import re
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from remmap.scanners.common import iter_files
+from remmap.scanners.optimize.prompt_eff import is_prompt_instruction_file
+from remmap.tokens import estimate_tokens
+
+_OLLAMA_BIND_RE = re.compile(
+    r"(OLLAMA_HOST\s*[:=]\s*['\"]?)(0\.0\.0\.0)(?::(\d+))?(['\"]?)"
+)
+_HTTP_NON_LOCAL_RE = re.compile(r"^http://(?!(?:localhost|127\.0\.0\.1|\[::1\])(?::|/|$))", re.IGNORECASE)
+_FILLER_PREFIX_RE = re.compile(
+    r"^(?:This tool (?:allows you to|lets you|is used to|enables you to)\s+|Use this tool to\s+)",
+    re.IGNORECASE,
+)
+_CODE_FENCE = chr(96) * 3
+
+
+@dataclass
+class FixChange:
+    """A single proposed or applied deterministic file change."""
+
+    fix_id: str
+    path: str
+    description: str
+    diff: str
+    estimated_tokens_saved: int = 0
+    applied: bool = False
+    backup_path: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "fix_id": self.fix_id,
+            "path": self.path,
+            "description": self.description,
+            "estimated_tokens_saved": self.estimated_tokens_saved,
+            "token_estimate_method": "heuristic",
+            "applied": self.applied,
+            "backup_path": self.backup_path,
+            "diff": self.diff,
+        }
+
+
+@dataclass
+class FixReport:
+    """Summary of a 'remmap fix' run."""
+
+    target: str
+    apply: bool
+    files_inspected: int = 0
+    changes: list[FixChange] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def total_estimated_tokens_saved(self) -> int:
+        return sum(c.estimated_tokens_saved for c in self.changes)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "target": self.target,
+            "mode": "apply" if self.apply else "dry-run",
+            "files_inspected": self.files_inspected,
+            "changes_count": len(self.changes),
+            "estimated_tokens_saved": self.total_estimated_tokens_saved,
+            "token_estimate_method": "heuristic",
+            "changes": [c.to_dict() for c in self.changes],
+            "errors": list(self.errors),
+        }
+
+
+def _atomic_write_with_backup(path: Path, new_text: str) -> str:
+    backup = path.with_name(path.name + ".remmap.bak")
+    if not backup.exists():
+        backup.write_bytes(path.read_bytes())
+    fd, tmp_name = tempfile.mkstemp(prefix=".remmap-fix-", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(new_text)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return str(backup)
+
+
+def _fix_ollama_bind(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+    if "OLLAMA_HOST" not in text:
+        return text, []
+    fixes: list[tuple[str, str]] = []
+
+    def _repl(m: re.Match[str]) -> str:
+        port = m.group(3) or "11434"
+        return f"{m.group(1)}127.0.0.1:{port}{m.group(4)}"
+
+    new_text, count = _OLLAMA_BIND_RE.subn(_repl, text)
+    if count > 0 and new_text != text:
+        fixes.append(("FIX-OLLAMA-BIND", f"Bind OLLAMA_HOST to 127.0.0.1 ({count} occurrence(s))"))
+    return new_text, fixes
+
+
+def _fix_mcp_and_a2a_json(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+    if path.suffix.lower() != ".json":
+        return text, []
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return text, []
+    if not isinstance(data, dict):
+        return text, []
+
+    fixes: list[tuple[str, str]] = []
+    changed = False
+
+    for key in ("mcpServers", "servers"):
+        servers = data.get(key)
+        if isinstance(servers, dict):
+            upgraded = 0
+            for srv in servers.values():
+                if isinstance(srv, dict) and isinstance(srv.get("url"), str):
+                    if _HTTP_NON_LOCAL_RE.match(srv["url"]):
+                        srv["url"] = "https://" + srv["url"][7:]
+                        upgraded += 1
+            if upgraded:
+                changed = True
+                fixes.append(("FIX-MCP-HTTPS", f"Upgrade {upgraded} remote MCP server URL(s) from http:// to https://"))
+
+    if ("skills" in data or "capabilities" in data) and isinstance(data.get("url"), str):
+        if _HTTP_NON_LOCAL_RE.match(data["url"]):
+            data["url"] = "https://" + data["url"][7:]
+            changed = True
+            fixes.append(("FIX-A2A-HTTPS", "Upgrade remote A2A Agent Card url from http:// to https://"))
+
+    tools = data.get("tools")
+    if isinstance(tools, list):
+        strict_added = 0
+        trimmed = 0
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            schema = tool.get("inputSchema") or tool.get("parameters")
+            if isinstance(schema, dict) and schema.get("type") == "object" and isinstance(schema.get("properties"), dict):
+                if schema.get("additionalProperties") is True:
+                    schema["additionalProperties"] = False
+                    strict_added += 1
+            desc = tool.get("description")
+            if isinstance(desc, str) and len(desc) > 300:
+                cleaned = re.sub(r"[ \t]+", " ", desc.strip())
+                cleaned = re.sub(r"\n{2,}", " ", cleaned)
+                cleaned = _FILLER_PREFIX_RE.sub("", cleaned)
+                if cleaned and cleaned[0].islower():
+                    cleaned = cleaned[0].upper() + cleaned[1:]
+                if cleaned != desc and len(cleaned) < len(desc):
+                    tool["description"] = cleaned
+                    trimmed += 1
+        if strict_added:
+            changed = True
+            fixes.append(("FIX-MCP-SCHEMA-STRICT", f"Add additionalProperties: false to {strict_added} tool inputSchema(s)"))
+        if trimmed:
+            changed = True
+            fixes.append(("FIX-MCP-DESC-TRIM", f"Normalize whitespace/filler in {trimmed} verbose tool description(s)"))
+
+    if not changed:
+        return text, []
+    new_text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    return new_text, fixes
+
+
+def _fix_prompt_instructions(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+    if not is_prompt_instruction_file(path):
+        return text, []
+    fixes: list[tuple[str, str]] = []
+    cur = text
+
+    paragraphs = re.split(r"(\n\s*\n)", cur)
+    seen: set[str] = set()
+    kept: list[str] = []
+    removed = 0
+    i = 0
+    while i < len(paragraphs):
+        chunk = paragraphs[i]
+        sep = paragraphs[i + 1] if i + 1 < len(paragraphs) else ""
+        norm = re.sub(r"\s+", " ", chunk.strip())
+        if len(norm) >= 60 and not chunk.lstrip().startswith(_CODE_FENCE):
+            if norm in seen:
+                removed += 1
+                i += 2
+                continue
+            seen.add(norm)
+        kept.append(chunk)
+        if sep:
+            kept.append(sep)
+        i += 2
+    if removed > 0:
+        cur = "".join(kept)
+        fixes.append(("FIX-PROMPT-DEDUP", f"Remove {removed} exact duplicate instruction paragraph(s)"))
+
+    norm_lines = "\n".join(line.rstrip() for line in cur.splitlines())
+    if cur.endswith("\n"):
+        norm_lines += "\n"
+    norm_lines = re.sub(r"\n{4,}", "\n\n\n", norm_lines)
+    if norm_lines != cur:
+        cur = norm_lines
+        fixes.append(("FIX-PROMPT-WHITESPACE", "Normalize trailing whitespace and excessive blank lines"))
+
+    return cur, fixes
+
+
+def _fix_yaml_configs(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+    if path.suffix.lower() not in (".yml", ".yaml"):
+        return text, []
+    fixes: list[tuple[str, str]] = []
+    cur = text
+    parts_lower = [p.lower() for p in path.parts]
+
+    if ".github" in parts_lower and "workflows" in parts_lower:
+        if "jobs:" in cur and not re.search(r"^permissions\s*:", cur, re.MULTILINE):
+            cur = re.sub(
+                r"^(jobs\s*:)",
+                "permissions:\n  contents: read\n\n\\1",
+                cur,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            fixes.append(("FIX-GHA-PERMISSIONS", "Add least-privilege 'permissions: contents: read' to GitHub Actions workflow"))
+
+    if re.search(r"^(\s*)log_prompts\s*:\s*true\b", cur, re.MULTILINE):
+        cur = re.sub(r"^(\s*)log_prompts\s*:\s*true\b", r"\1log_prompts: false", cur, flags=re.MULTILINE)
+        fixes.append(("FIX-GATEWAY-LOG-PROMPTS", "Disable raw prompt logging (log_prompts: false)"))
+
+    if "apiVersion:" in cur and "kind:" in cur and re.search(r"^(\s*)privileged\s*:\s*true\b", cur, re.MULTILINE):
+        cur = re.sub(r"^(\s*)privileged\s*:\s*true\b", r"\1privileged: false", cur, flags=re.MULTILINE)
+        fixes.append(("FIX-K8S-PRIVILEGED", "Set Kubernetes container securityContext privileged: false"))
+
+    return cur, fixes
+
+
+def run_fix(target: str | Path = ".", *, apply: bool = False) -> FixReport:
+    """Preview (default) or apply safe deterministic fixes under target."""
+    root = Path(target)
+    report = FixReport(target=str(target), apply=apply)
+    if not root.exists():
+        report.errors.append(f"Target does not exist: {target}")
+        return report
+
+    files = iter_files(root)
+    for path in files:
+        if path.name.endswith(".remmap.bak"):
+            continue
+        try:
+            if path.stat().st_size > 2 * 1024 * 1024:
+                continue
+            original = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+
+        report.files_inspected += 1
+        cur = original
+        applied_fixes: list[tuple[str, str]] = []
+
+        for fn in (_fix_ollama_bind, _fix_mcp_and_a2a_json, _fix_prompt_instructions, _fix_yaml_configs):
+            cur, fixes = fn(path, cur)
+            applied_fixes.extend(fixes)
+
+        if cur == original or not applied_fixes:
+            continue
+
+        rel = path.name if root.is_file() else path.relative_to(root).as_posix()
+        diff = "".join(
+            difflib.unified_diff(
+                original.splitlines(keepends=True),
+                cur.splitlines(keepends=True),
+                fromfile=f"a/{rel}",
+                tofile=f"b/{rel}",
+            )
+        )
+        tok_delta = max(0, estimate_tokens(original) - estimate_tokens(cur))
+        fix_ids = ",".join(fid for fid, _ in applied_fixes)
+        desc = "; ".join(d for _, d in applied_fixes)
+
+        backup_path: str | None = None
+        did_apply = False
+        if apply:
+            try:
+                backup_path = _atomic_write_with_backup(path, cur)
+                did_apply = True
+            except OSError as exc:
+                report.errors.append(f"Failed to write {rel}: {exc}")
+                continue
+
+        report.changes.append(
+            FixChange(
+                fix_id=fix_ids,
+                path=rel,
+                description=desc,
+                diff=diff,
+                estimated_tokens_saved=tok_delta,
+                applied=did_apply,
+                backup_path=backup_path,
+            )
+        )
+
+    return report
+
+
+def format_fix_text(report: FixReport) -> str:
+    mode = "APPLY" if report.apply else "DRY-RUN (no files modified; pass --apply to write)"
+    lines = [
+        f"RemMap Fix — {mode}",
+        "=" * 56,
+        f"Target: {report.target} | Files inspected: {report.files_inspected} | Changes: {len(report.changes)}",
+    ]
+    if report.total_estimated_tokens_saved > 0:
+        lines.append(
+            f"Estimated Tokens Reclaimed (heuristic): ~{report.total_estimated_tokens_saved}"
+        )
+    if not report.changes:
+        lines.append("No safe deterministic fixes needed.")
+    else:
+        for ch in report.changes:
+            lines.append("")
+            lines.append(f"[{ch.fix_id}] {ch.path} — {ch.description}")
+            if ch.backup_path:
+                lines.append(f"  Backup: {ch.backup_path}")
+            lines.append(ch.diff.rstrip())
+    if report.errors:
+        lines.append("")
+        lines.append("Errors:")
+        for e in report.errors:
+            lines.append(f"  - {e}")
+    return "\n".join(lines) + "\n"

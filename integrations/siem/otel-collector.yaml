@@ -1,0 +1,28 @@
+# OpenTelemetry Collector — config.yaml
+# Prefer: remmap watch handoff --agent otel
+
+receivers:
+  filelog/remmap:
+    include:
+      - ABSOLUTE_OCSF_JSONL_PATH
+    start_at: end
+    operators:
+      - type: json_parser
+
+processors:
+  resource:
+    attributes:
+      - key: service.name
+        value: remmap-watch
+        action: upsert
+
+exporters:
+  logging:
+    verbosity: basic
+
+service:
+  pipelines:
+    logs:
+      receivers: [filelog/remmap]
+      processors: [resource]
+      exporters: [logging]

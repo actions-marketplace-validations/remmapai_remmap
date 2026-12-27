@@ -393,10 +393,10 @@ def _audit_mcp_json(data: Any, rel: str) -> list[Finding]:
                         sv = str(v)
                         if sv.startswith("$"):
                             continue
-                        if has_hardcoded_secret(sv) or (
+                        if (has_hardcoded_secret(sv) and not _is_placeholder_secret_value(sv)) or (
                             re.search(r"(token|secret|key|password|auth)", k, re.IGNORECASE)
                             and len(sv) >= 16
-                            and not re.match(r"^(?:YOUR_|REPLACE_|<|changeme|example)", sv, re.IGNORECASE)
+                            and not _is_placeholder_secret_value(sv)
                         ):
                             findings.append(
                                 make_finding(
@@ -546,6 +546,23 @@ def _audit_mcp_json(data: Any, rel: str) -> list[Finding]:
     return findings
 
 
+def _is_placeholder_secret_value(value: str) -> bool:
+    """True for documentation placeholders and environment references, including Bearer YOUR_*_HERE."""
+    raw = (value or "").strip().strip("'\"")
+    if not raw or raw.startswith("$"):
+        return True
+    token = raw[7:].strip() if raw.lower().startswith("bearer ") else raw
+    if token.startswith("$") or (token.startswith("${") and token.endswith("}")):
+        return True
+    if re.match(r"^(?:YOUR_|REPLACE_|<|changeme|example|placeholder|dummy|todo|xxx+)", token, re.IGNORECASE):
+        return True
+    if re.search(r"YOUR_[A-Z0-9_]+_HERE", token, re.IGNORECASE):
+        return True
+    if token.startswith("<") and token.endswith(">"):
+        return True
+    return False
+
+
 def _looks_like_ip(host: str) -> bool:
     return bool(re.match(r"^[0-9a-fA-F:.]+$", host)) and ("." in host or ":" in host)
 
@@ -585,7 +602,7 @@ def scan_mcp(target: str | Path) -> ScanResult:
                     make_finding("MCP006", rel, f"Tool poisoning pattern '{m.group(0)}' detected.", line=ln, evidence=line_snippet(text, ln))
                 )
             sec = has_hardcoded_secret(text)
-            if sec:
+            if sec and not _is_placeholder_secret_value(sec.group(0)):
                 ln = line_number_for_offset(text, sec.start())
                 result.findings.append(
                     make_finding("MCP001", rel, "Hardcoded secret detected in MCP configuration.", line=ln)

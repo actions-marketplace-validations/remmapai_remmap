@@ -9,28 +9,55 @@ from pathlib import Path
 from typing import Sequence
 
 from remmap import __version__
+from remmap.ai_optimize import run_ai_optimize
+from remmap.doctor import format_doctor_text, run_doctor
+from remmap.fixer import format_fix_text, run_fix
 from remmap.formatters import SUPPORTED_FORMATS, format_result
+from remmap.init_cmd import format_init_text, run_init
 from remmap.mcp_server import run_stdio_server
+from remmap.models import Severity
 from remmap.rules import list_rules
+from remmap.runtime import (
+    audit_runtime,
+    benchmark_localhost_runtime,
+    format_runtime_text,
+)
 from remmap.scanners import (
     scan_a2a,
-    scan_gateway,
-    scan_guardrails,
     scan_api,
     scan_auto,
+    scan_gateway,
+    scan_guardrails,
     scan_infra,
     scan_mcp,
     scan_model,
+    scan_optimize,
     scan_site,
     scan_skill,
     scan_snowflake,
     scan_trace,
 )
+from remmap.watch import (
+    EVENT_CATEGORIES,
+    PRESETS,
+    default_watch_config_path,
+    format_watch_status_text,
+    load_watch_config,
+    run_watch_loop,
+    run_watch_once,
+    save_watch_config,
+)
+from remmap.watch_handoff import AGENTS as HANDOFF_AGENTS, render_all_handoffs, render_handoff_snippet
 
 FAIL_ON_CHOICES = ("critical", "high", "medium", "low", "none")
 
 
-def _add_common_flags(parser: argparse.ArgumentParser, *, default_format: str | None = "text", default_fail_on: str | None = "none") -> None:
+def _add_common_flags(
+    parser: argparse.ArgumentParser,
+    *,
+    default_format: str | None = "text",
+    default_fail_on: str | None = "none",
+) -> None:
     parser.add_argument(
         "-f",
         "--format",
@@ -52,10 +79,19 @@ def _add_common_flags(parser: argparse.ArgumentParser, *, default_format: str | 
     )
 
 
+def _write_output(rendered: str, output_path: str | None) -> None:
+    if output_path:
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(rendered, encoding="utf-8")
+    else:
+        sys.stdout.write(rendered)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="remmap",
-        description="RemMap — Unified AI, MCP, Agentic & Snowflake Security CLI and MCP Server.",
+        description="RemMap — Unified AI Security, Optimization, Local Runtime & Host Watch CLI and MCP Server.",
     )
     parser.add_argument(
         "-V",
@@ -67,7 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
     path_commands = [
-        ("scan", "Auto-detect and run all applicable RemMap scanners on a path."),
+        ("scan", "Auto-detect and run all applicable RemMap security scanners on a path."),
         ("snowflake", "Audit Snowflake SQL/DDL, Terraform, Cortex, Managed MCP & ACCOUNT_USAGE posture."),
         ("skill", "Audit AI agent skills, SKILL.md, .cursorrules & prompt-injection risks."),
         ("model", "Audit ML model artifacts (pickle, safetensors, GGUF, ONNX, Keras, HF configs)."),
@@ -83,8 +119,106 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("target", nargs="?", default=".", help="File or directory to scan (default: .).")
         _add_common_flags(p)
 
-    # 'remmap mcp' with no target starts the built-in MCP stdio server (uvx remmap mcp);
-    # 'remmap mcp <path>' audits MCP server/client configs and Code-Mode manifests.
+    # remmap optimize
+    p_opt = sub.add_parser(
+        "optimize",
+        help="Audit MCP tool schemas, instruction prompts, cache prefixes & agent loop health (optional --ai proposals).",
+    )
+    p_opt.add_argument("target", nargs="?", default=".", help="File or directory to scan (default: .).")
+    _add_common_flags(p_opt)
+    p_opt.add_argument(
+        "--ai",
+        action="store_true",
+        help="Opt-in: use your own local Ollama/llama.cpp model to generate deterministically verified optimization proposals (never auto-applied).",
+    )
+    p_opt.add_argument("--ai-model", default="qwen2.5-coder:7b", help="Local model name for --ai (default: qwen2.5-coder:7b).")
+    p_opt.add_argument("--ai-endpoint", default="http://127.0.0.1:11434", help="Localhost model endpoint for --ai.")
+    p_opt.add_argument("--allow-remote-ai", action="store_true", help="Explicitly allow a non-localhost --ai-endpoint.")
+
+    # remmap doctor
+    p_doc = sub.add_parser(
+        "doctor",
+        help="Zero-config, read-only discovery of current repo, local AI harness configs, and localhost LLM runtimes.",
+    )
+    p_doc.add_argument("target", nargs="?", default=".", help="Repository path to inspect (default: .).")
+    p_doc.add_argument("-f", "--format", choices=("text", "json"), default="text")
+    p_doc.add_argument("--fail-on", choices=FAIL_ON_CHOICES, default="none")
+    p_doc.add_argument("-o", "--output", default=None)
+    p_doc.add_argument("--home", default=None, help="Override home directory for harness discovery.")
+    p_doc.add_argument("--no-user-harnesses", action="store_true", help="Skip user-level harness config discovery.")
+    p_doc.add_argument("--offline", action="store_true", help="Skip localhost runtime HTTP probes.")
+
+    # remmap runtime
+    p_rt = sub.add_parser(
+        "runtime",
+        help="Audit localhost LLM runtimes (Ollama, llama.cpp, vLLM), measure hardware, and advise safe model fit.",
+    )
+    p_rt.add_argument("action", nargs="?", choices=("audit", "bench"), default="audit", help="audit (default) or bench.")
+    p_rt.add_argument("-f", "--format", choices=("text", "json"), default="text")
+    p_rt.add_argument("--fail-on", choices=FAIL_ON_CHOICES, default="none")
+    p_rt.add_argument("-o", "--output", default=None)
+    p_rt.add_argument("--offline", action="store_true", help="Skip localhost HTTP probes.")
+    p_rt.add_argument("--model", default=None, help="Model name for 'remmap runtime bench'.")
+    p_rt.add_argument("--endpoint", default="http://127.0.0.1:11434", help="Localhost endpoint for 'remmap runtime bench'.")
+
+    # remmap fix
+    p_fix = sub.add_parser(
+        "fix",
+        help="Preview (dry-run default) or apply safe deterministic fixes with atomic .remmap.bak backups.",
+    )
+    p_fix.add_argument("target", nargs="?", default=".", help="File or directory to fix (default: .).")
+    p_fix.add_argument("--dry-run", action="store_true", default=True, help="Preview unified diffs without writing (default).")
+    p_fix.add_argument("--apply", action="store_true", help="Apply safe deterministic fixes and write .remmap.bak backups.")
+    p_fix.add_argument("-f", "--format", choices=("text", "json"), default="text")
+    p_fix.add_argument("-o", "--output", default=None)
+
+    # remmap init
+    p_init = sub.add_parser(
+        "init",
+        help="Install opt-in pre-commit, GitHub Actions, Claude Code hook, and .mcp.json integrations.",
+    )
+    p_init.add_argument("target", nargs="?", default=".", help="Project root directory (default: .).")
+    p_init.add_argument("--pre-commit", action="store_true", help="Configure .pre-commit-config.yaml.")
+    p_init.add_argument("--github-action", action="store_true", help="Configure .github/workflows/remmap.yml.")
+    p_init.add_argument("--claude-hook", action="store_true", help="Configure .claude/settings.json Stop hook.")
+    p_init.add_argument("--mcp", action="store_true", help="Register remmap in .mcp.json.")
+    p_init.add_argument("--dry-run", action="store_true", help="Preview files without writing.")
+    p_init.add_argument("--force", action="store_true", help="Overwrite existing generated workflow.")
+    p_init.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    # remmap watch
+    p_watch = sub.add_parser(
+        "watch",
+        help="Optional AI & agent host event capture (off by default) -> local OCSF 1.3.0 + OTel GenAI JSONL / local syslog.",
+    )
+    p_watch.add_argument(
+        "action",
+        nargs="?",
+        choices=("status", "enable", "disable", "config", "run", "handoff"),
+        default=None,
+        help="Watch action (or pass --once for a single read-only snapshot).",
+    )
+    p_watch.add_argument("--once", action="store_true", help="Capture a single read-only AI event snapshot and exit.")
+    p_watch.add_argument("--preset", choices=tuple(PRESETS.keys()), default=None, help="Event preset (minimal, standard, full).")
+    p_watch.add_argument("--enable", dest="enable_cats", action="append", choices=EVENT_CATEGORIES, default=[], help="Enable an AI event category.")
+    p_watch.add_argument("--disable", dest="disable_cats", action="append", choices=EVENT_CATEGORIES, default=[], help="Disable an AI event category.")
+    p_watch.add_argument("--enable-logs", action="store_true", help="Opt into reading existing OS logs filtered to AI activity.")
+    p_watch.add_argument("--disable-logs", action="store_true", help="Disable OS log readers.")
+    p_watch.add_argument("--output-syslog", action="store_true", help="Also emit events to local host syslog daemon.")
+    p_watch.add_argument("--no-syslog", action="store_true", help="Disable local syslog output.")
+    p_watch.add_argument("--interval", type=int, default=None, help="Polling interval in seconds (min 10).")
+    p_watch.add_argument("--retention", type=int, default=None, help="Local JSONL retention in days (min 1).")
+    p_watch.add_argument("--ocsf-path", default=None, help="Custom local OCSF JSONL file path.")
+    p_watch.add_argument("--config", default=None, help="Custom watch.toml config file path.")
+    p_watch.add_argument("--home", default=None, help="Override ~/.remmap directory.")
+    p_watch.add_argument("--target", default=".", help="Repository path to include in snapshot (default: .).")
+    p_watch.add_argument("--offline", action="store_true", help="Skip localhost runtime probes.")
+    p_watch.add_argument("--no-user-harnesses", action="store_true", help="Skip user-level harness discovery.")
+    p_watch.add_argument("--max-cycles", type=int, default=None, help="Stop 'watch run' after N polling cycles.")
+    p_watch.add_argument("--agent", choices=(*HANDOFF_AGENTS, "all"), default="all", help="Host log agent for 'watch handoff'.")
+    p_watch.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    # remmap mcp (stdio server by default; audits MCP configs when given a target)
     p_mcp = sub.add_parser(
         "mcp",
         help="Start built-in RemMap MCP stdio server (no args), or audit MCP configs when given a target path.",
@@ -95,27 +229,134 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to scan for MCP security issues; omit (or pass 'serve') to run MCP stdio server.",
     )
-    p_mcp.add_argument(
-        "--serve",
-        action="store_true",
-        help="Explicitly run the RemMap MCP stdio server.",
-    )
+    p_mcp.add_argument("--serve", action="store_true", help="Explicitly run the RemMap MCP stdio server.")
     _add_common_flags(p_mcp, default_format=None, default_fail_on=None)
 
-    sub.add_parser(
-        "serve",
-        help="Run the built-in RemMap MCP stdio server (alias for 'remmap mcp').",
-    )
+    sub.add_parser("serve", help="Run the built-in RemMap MCP stdio server (alias for 'remmap mcp').")
 
     p_site = sub.add_parser("site", help="Audit a public URL for agent-readiness and security headers.")
     p_site.add_argument("url", help="Public http(s) URL or domain to check.")
     _add_common_flags(p_site)
 
-    p_rules = sub.add_parser("rules", help="List built-in RemMap security rules and OWASP/ATLAS mappings.")
+    p_rules = sub.add_parser("rules", help="List built-in RemMap security & optimization rules and OWASP/ATLAS mappings.")
     p_rules.add_argument("--scanner", default=None, help="Filter rules by scanner name.")
     p_rules.add_argument("-f", "--format", choices=("text", "json"), default="text")
 
     return parser
+
+
+def _handle_watch(args: argparse.Namespace) -> int:
+    cfg_path = Path(args.config).expanduser().resolve() if args.config else default_watch_config_path(args.home)
+
+    if args.once:
+        res = run_watch_once(
+            args.target,
+            config_path=cfg_path,
+            home_dir=args.home,
+            include_user_harnesses=not args.no_user_harnesses,
+            offline=args.offline,
+        )
+        if args.format == "json":
+            sys.stdout.write(json.dumps(res, indent=2) + "\n")
+        else:
+            sys.stdout.write(
+                f"RemMap Watch snapshot: wrote {res['events_written']} event(s) to {res['ocsf_jsonl_path']}\n"
+            )
+            if res.get("os_log_fallbacks"):
+                for fb in res["os_log_fallbacks"]:
+                    sys.stdout.write(f"  [fallback] {fb}\n")
+        return 0
+
+    action = args.action or "status"
+    cfg = load_watch_config(cfg_path, home_dir=args.home)
+
+    if action == "handoff":
+        out = (
+            render_all_handoffs(cfg.ocsf_jsonl_path)
+            if args.agent == "all"
+            else render_handoff_snippet(args.agent, cfg.ocsf_jsonl_path)
+        )
+        sys.stdout.write(out)
+        return 0
+
+    if action == "enable":
+        cfg.enabled = True
+        if args.preset:
+            cfg.preset = args.preset
+            cfg.events = dict(PRESETS[args.preset])
+        if args.preset == "full":
+            cfg.logs_enabled = True
+        saved = save_watch_config(cfg, cfg_path, home_dir=args.home)
+        if args.format == "json":
+            sys.stdout.write(json.dumps({"config_path": str(saved), **cfg.to_dict()}, indent=2) + "\n")
+        else:
+            sys.stdout.write(format_watch_status_text(cfg, saved))
+        return 0
+
+    if action == "disable":
+        cfg.enabled = False
+        saved = save_watch_config(cfg, cfg_path, home_dir=args.home)
+        if args.format == "json":
+            sys.stdout.write(json.dumps({"config_path": str(saved), **cfg.to_dict()}, indent=2) + "\n")
+        else:
+            sys.stdout.write(f"RemMap Watch disabled (config saved to {saved}).\n")
+        return 0
+
+    if action == "config":
+        if args.preset:
+            cfg.preset = args.preset
+            cfg.events = dict(PRESETS[args.preset])
+        for c in args.enable_cats:
+            cfg.events[c] = True
+        for c in args.disable_cats:
+            cfg.events[c] = False
+        if args.enable_logs:
+            cfg.logs_enabled = True
+        if args.disable_logs:
+            cfg.logs_enabled = False
+        if args.output_syslog:
+            cfg.local_syslog = True
+        if args.no_syslog:
+            cfg.local_syslog = False
+        if args.interval is not None:
+            cfg.interval_seconds = max(10, args.interval)
+        if args.retention is not None:
+            cfg.retention_days = max(1, args.retention)
+        if args.ocsf_path:
+            cfg.ocsf_jsonl_path = str(Path(args.ocsf_path).expanduser())
+        saved = save_watch_config(cfg, cfg_path, home_dir=args.home)
+        if args.format == "json":
+            sys.stdout.write(json.dumps({"config_path": str(saved), **cfg.to_dict()}, indent=2) + "\n")
+        else:
+            sys.stdout.write(format_watch_status_text(cfg, saved))
+        return 0
+
+    if action == "run":
+        res = run_watch_loop(
+            args.target,
+            config_path=cfg_path,
+            home_dir=args.home,
+            max_cycles=args.max_cycles,
+            include_user_harnesses=not args.no_user_harnesses,
+            offline=args.offline,
+        )
+        if args.format == "json":
+            sys.stdout.write(json.dumps(res, indent=2) + "\n")
+        else:
+            if not res.get("ok"):
+                sys.stderr.write(str(res.get("error", "Watch failed")) + "\n")
+                return 2
+            sys.stdout.write(
+                f"RemMap Watch stopped after {res['cycles']} cycle(s), {res['total_events_written']} event(s) written.\n"
+            )
+        return 0 if res.get("ok") else 2
+
+    # status
+    if args.format == "json":
+        sys.stdout.write(json.dumps({"config_path": str(cfg_path), **cfg.to_dict()}, indent=2) + "\n")
+    else:
+        sys.stdout.write(format_watch_status_text(cfg, cfg_path))
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -167,8 +408,85 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sys.stdout.write(f"{r.rule_id} ({r.severity.value.upper():8s}) [{r.scanner}] {r.title}{tag_s}\n")
         return 0
 
+    if args.subcommand == "doctor":
+        rep = run_doctor(
+            args.target,
+            home_dir=args.home,
+            include_user_harnesses=not args.no_user_harnesses,
+            offline=args.offline,
+        )
+        rendered = json.dumps(rep.to_dict(), indent=2) + "\n" if args.format == "json" else format_doctor_text(rep)
+        _write_output(rendered, args.output)
+        if args.fail_on != "none":
+            thresh = Severity(args.fail_on)
+            if any(f.severity.rank >= thresh.rank for f in rep.all_findings()):
+                return 1
+        return 0
+
+    if args.subcommand == "runtime":
+        if args.action == "bench":
+            if not args.model:
+                sys.stderr.write("Error: --model <name> is required for 'remmap runtime bench'.\n")
+                return 2
+            bres = benchmark_localhost_runtime(model=args.model, endpoint=args.endpoint)
+            _write_output(json.dumps(bres, indent=2) + "\n", args.output)
+            return 0 if bres.get("ok") else 2
+        rep = audit_runtime(offline=args.offline)
+        rendered = json.dumps(rep.to_dict(), indent=2) + "\n" if args.format == "json" else format_runtime_text(rep)
+        _write_output(rendered, args.output)
+        return 1 if rep.scan_result.should_fail(args.fail_on) else 0
+
+    if args.subcommand == "fix":
+        rep = run_fix(args.target, apply=bool(args.apply))
+        rendered = json.dumps(rep.to_dict(), indent=2) + "\n" if args.format == "json" else format_fix_text(rep)
+        _write_output(rendered, args.output)
+        return 2 if rep.errors else 0
+
+    if args.subcommand == "init":
+        rep = run_init(
+            args.target,
+            pre_commit=args.pre_commit,
+            github_action=args.github_action,
+            claude_hook=args.claude_hook,
+            mcp=args.mcp,
+            dry_run=args.dry_run,
+            force=args.force,
+        )
+        rendered = json.dumps(rep.to_dict(), indent=2) + "\n" if args.format == "json" else format_init_text(rep)
+        sys.stdout.write(rendered)
+        return 0
+
+    if args.subcommand == "watch":
+        return _handle_watch(args)
+
+    if args.subcommand == "optimize":
+        result = scan_optimize(args.target)
+        if args.ai:
+            ai_rep = run_ai_optimize(
+                args.target,
+                model=args.ai_model,
+                endpoint=args.ai_endpoint,
+                allow_remote=args.allow_remote_ai,
+            )
+            if args.format == "json":
+                payload = json.loads(format_result(result, "json"))
+                payload["ai_proposals"] = ai_rep.to_dict()
+                rendered = json.dumps(payload, indent=2) + "\n"
+            else:
+                rendered = format_result(result, args.format)
+                rendered += "\nLocal AI Optimization Proposals (proposals only — verified deterministically):\n"
+                if ai_rep.errors:
+                    for e in ai_rep.errors:
+                        rendered += f"  [ERROR] {e}\n"
+                for p in ai_rep.proposals:
+                    status = "VERIFIED" if p.verified else f"REJECTED ({p.rejection_reason})"
+                    rendered += f"  - {p.path} [{status}]: est {p.original_tokens_est} -> {p.proposed_tokens_est} tokens\n"
+            _write_output(rendered, args.output)
+            return 1 if result.should_fail(args.fail_on) else 0
+
     dispatch = {
         "scan": scan_auto,
+        "optimize": scan_optimize,
         "snowflake": scan_snowflake,
         "mcp": scan_mcp,
         "skill": scan_skill,
@@ -187,12 +505,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = dispatch[args.subcommand](args.target)
 
     rendered = format_result(result, args.format)
-    if args.output:
-        out_path = Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(rendered, encoding="utf-8")
-    else:
-        sys.stdout.write(rendered)
+    _write_output(rendered, args.output)
 
     if result.errors and not result.findings and result.files_scanned == 0:
         return 2

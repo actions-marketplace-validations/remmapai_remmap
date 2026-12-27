@@ -20,10 +20,11 @@ docker run --rm -v "$PWD:/workspace" ghcr.io/remmapai/remmap scan /workspace
 
 | Command | Scope | Rules |
 | :--- | :--- | :--- |
-| `remmap scan <path>` | Auto-detect and run all applicable scanners in one pass | All 124 rules |
+| `remmap scan <path>` | Auto-detect and run all applicable security scanners in one pass | 125 security rules, including `HOK001` for hook scripts |
 | `remmap snowflake <path>` | Snowflake SQL/DDL, Terraform, Cortex, Managed MCP, RSS & `ACCOUNT_USAGE` posture | `SNW001`–`SNW028` (28) |
 | `remmap mcp <path>` | MCP configs, OAuth/PKCE, Origin/CORS, SSRF, tool poisoning & rug-pull checks | `MCP001`–`MCP016` (16, incl. Code-Mode) |
 | `remmap skill <path>` | `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules` prompt-injection & exfil | `SKL001`–`SKL010` (10) |
+| `remmap scan` (hooks) | Agent hook scripts that build shell commands from MCP server names or tool input | `HOK001` (1) |
 | `remmap model <path>` | Magic-byte checks, pickle opcodes, SafeTensors, GGUF, ONNX, Keras & HF configs | `MDL001`–`MDL010` (10) |
 | `remmap trace <path>` | Agent execution traces & OTLP spans (injection, PII, secrets, loops, SSRF) | `TRC001`–`TRC008` (8) |
 | `remmap api <path>` | OpenAPI / Swagger auth, query-key leaks, webhooks & SSRF parameters | `API001`–`API008` (8) |
@@ -36,12 +37,16 @@ docker run --rm -v "$PWD:/workspace" ghcr.io/remmapai/remmap scan /workspace
 
 ## Built-in MCP Server (`remmap mcp`)
 
-Run RemMap directly inside **Claude Desktop**, **Claude Code**, or **Cursor** as a zero-API-key stdio MCP server—4 compact, Code-Mode-friendly orchestrator tools (no 27-tool context bloat):
+Run RemMap directly inside **Claude Desktop**, **Claude Code**, or **Cursor** as a zero-API-key stdio MCP server with 8 compact tools:
 
 - `triage_advisory(query, refresh=False)` — Correlates a CVE ID or AI/MCP keyword across NVD 2.0, FIRST EPSS, CISA KEV, the live [RemMap AI/MCP Threat Feed](https://remmap.com/threats.json), and MITRE ATLAS / OWASP crosswalk with local SQLite caching.
-- `scan_repo(path, min_severity="medium")` — Runs all 124 RemMap static security rules locally (including Code-Mode / dynamic-execution rules `MCP013`–`MCP016`).
+- `scan_repo(path, min_severity="medium")` — Runs RemMap static security rules locally, including hook-script rule `HOK001` and Code-Mode rules `MCP013`–`MCP016`. Optimization findings stay on `optimize_repo`.
 - `audit_site(url)` — Audits public agent-readiness (`/llms.txt`, `/.well-known/agent.json`, `/.well-known/mcp.json`, `/robots.txt`) and security headers with strict SSRF, private-IP, localhost, and Tailscale blocking.
 - `map_framework(query)` — Instant offline lookup across MITRE ATLAS, OWASP Agentic Top 10, OWASP MCP Top 10, OWASP LLM Top 10, and matching RemMap rules.
+- `optimize_repo(path)` — Reports MCP schema, prompt-efficiency, cache-prefix, and agent-loop optimization findings.
+- `doctor_check(path)` — Read-only checkup of the requested repository. User-level harness scanning is off unless requested.
+- `audit_runtime()` — Reports localhost LLM runtime findings and hardware fit estimates.
+- `watch_status()` — Reports whether optional `remmap watch` is enabled.
 
 ### Claude Desktop / Claude Code / Cursor Config
 
@@ -104,7 +109,7 @@ Ready-to-run Snowflake SQL templates in [`integrations/snowflake/`](integrations
 ```yaml
 repos:
   - repo: https://github.com/remmapai/remmap
-    rev: v0.3.0
+    rev: v0.4.0
     hooks:
       - id: remmap-scan
 ```
@@ -112,3 +117,17 @@ repos:
 ## License
 
 MIT — [remmap.com](https://remmap.com)
+
+## Ecosystem Commands (v0.4.0)
+
+| Command | Purpose |
+|---|---|
+| `remmap doctor` | Zero-config, read-only discovery of current repo, local AI harness configs, and localhost LLM runtimes |
+| `remmap scan <path>` | Unified static security scan across MCP, Skills, Models, Traces, APIs, Infra, A2A, Gateways, Guardrails & Snowflake |
+| `remmap optimize <path>` | Audit MCP tool-schema bloat, prompt efficiency, cache prefixes & agent loop bounds (optional `--ai` local proposals) |
+| `remmap runtime` | Measure local RAM/VRAM, audit localhost Ollama/llama.cpp/vLLM (`RNT001`–`RNT004`), and advise safe model fit |
+| `remmap fix [--apply]` | Dry-run by default; preview or apply safe deterministic fixes with atomic `.remmap.bak` backups |
+| `remmap init` | Install pre-commit, GitHub Actions (SARIF + PR summary), Claude Code hook & `.mcp.json` |
+| `remmap watch` | Optional AI & agent host event capture (off by default) writing local OCSF 1.3.0 + OTel GenAI JSONL / local syslog for your existing SIEM agent |
+
+See [docs/INSTALL.md](docs/INSTALL.md) for full installation, `remmap watch` configuration, OS log fallback notes, and copy-paste SIEM handoff configs (`integrations/siem/` and `integrations/snowflake/`).

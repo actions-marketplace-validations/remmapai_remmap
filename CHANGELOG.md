@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0 - 2026-12-27
+
+### Added
+
+- `remmap doctor` is the zero-config entry point for local security and optimization discovery.
+- `remmap optimize`, `remmap runtime`, `remmap fix`, `remmap init`, and `remmap optimize --ai`.
+- Optional `remmap watch` host event capture, off by default, writing local OCSF JSONL or local syslog.
+- `HOK001` detects agent hook scripts that interpolate an MCP server name, hook stdin, or tool input into a shell command.
+
+### Changed
+
+- `remmap scan` and the GitHub Action stay security-only. Optimization findings are reported by `optimize` and `doctor`.
+- `OPT-PROMPT-001` applies to always-loaded instruction files, not on-demand `SKILL.md` files.
+- `OPT-MCP-006` reports explicitly open schemas and unbounded command or query strings.
+- Skill and MCP rules ignore documented anti-patterns, defensive pipe-to-shell warnings, placeholder secrets, and scheduling examples.
+- Optimize rules focus on always-loaded prompt bloat, duplicate or contradictory instructions, MCP schema size, cache-prefix breakage, unbounded tool output, and missing loop or timeout caps.
+
 ## 0.3.0 - 2026-12-27
 
 ### Added

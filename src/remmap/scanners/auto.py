@@ -10,6 +10,7 @@ from remmap.scanners.api import is_api_file, scan_api
 from remmap.scanners.common import deduplicate_findings, iter_files, safe_read_text
 from remmap.scanners.gateway import is_gateway_file, scan_gateway
 from remmap.scanners.guardrails import is_cloud_guardrails_file, is_guardrails_file, scan_guardrails
+from remmap.scanners.hooks import is_hook_file, scan_hooks
 from remmap.scanners.infra import is_infra_file, scan_infra
 from remmap.scanners.mcp import is_mcp_file, scan_mcp
 from remmap.scanners.model import is_model_file, scan_model
@@ -34,6 +35,8 @@ def scan_auto(target: str | Path) -> ScanResult:
             needed.add("model")
         if is_skill_file(path):
             needed.add("skill")
+        if is_hook_file(path):
+            needed.add("hooks")
         text = safe_read_text(path)
         if text is None:
             continue
@@ -65,6 +68,7 @@ def scan_auto(target: str | Path) -> ScanResult:
         ("a2a", scan_a2a),
         ("gateway", scan_gateway),
         ("guardrails", scan_guardrails),
+        ("hooks", scan_hooks),
     ]
 
     for name, fn in scanner_order:

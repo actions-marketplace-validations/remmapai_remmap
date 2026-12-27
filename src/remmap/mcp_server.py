@@ -24,7 +24,12 @@ from typing import Any, Callable, TextIO
 from remmap import __version__
 from remmap.frameworks import crosswalk_for_context, lookup_framework
 from remmap.models import Severity
+from remmap.doctor import run_doctor
+from remmap.runtime import audit_runtime as run_runtime_audit
 from remmap.scanners.auto import scan_auto
+from remmap.scanners.optimize import scan_optimize_with_metrics
+from remmap.watch import default_watch_config_path, load_watch_config
+from remmap.watch_logs import scrub_obj
 from remmap.scanners.common import validate_public_url
 from remmap.scanners.site import _SafeRedirectHandler, scan_site
 
@@ -496,7 +501,7 @@ def scan_repo_tool(path: str, min_severity: str = "medium") -> dict[str, Any]:
         "summary": res.summary(),
         "filtered_count": len(filtered),
         "findings": [
-            {
+            scrub_obj({
                 "rule_id": f.rule_id,
                 "scanner": f.scanner,
                 "severity": f.severity.value,
@@ -509,7 +514,7 @@ def scan_repo_tool(path: str, min_severity: str = "medium") -> dict[str, Any]:
                 "owasp_mcp": list(f.owasp_mcp),
                 "mitre_atlas": list(f.mitre_atlas),
                 "cwe": list(f.cwe),
-            }
+            })
             for f in filtered[:50]
         ],
         "errors": res.errors,
@@ -680,6 +685,55 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["query"],
         },
     },
+    {
+        "name": "optimize_repo",
+        "description": "Audit MCP tool schemas, instruction prompts, cache prefixes, and agent loop bounds.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "path": {"type": "string", "description": "Local file or directory to analyze."},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "doctor_check",
+        "description": "Run read-only RemMap doctor discovery across repo, local harness configs, and localhost runtimes.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "path": {"type": "string", "description": "Repository path (default: .).", "default": "."},
+                "offline": {"type": "boolean", "description": "Skip localhost runtime HTTP probes.", "default": True},
+                "include_user_harnesses": {
+                    "type": "boolean",
+                    "description": "Opt in to scanning user home harness configs. Off by default so MCP output stays inside the requested repo.",
+                    "default": False,
+                },
+            },
+        },
+    },
+    {
+        "name": "audit_runtime",
+        "description": "Measure local hardware and audit localhost Ollama/llama.cpp/vLLM security and memory headroom.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "offline": {"type": "boolean", "description": "Skip localhost HTTP probes.", "default": False},
+            },
+        },
+    },
+    {
+        "name": "watch_status",
+        "description": "Return current RemMap Watch configuration, enabled AI event categories, and local OCSF output path.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {},
+        },
+    },
 ]
 
 
@@ -711,6 +765,35 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any]
         if not query:
             return {"error": "Missing required argument: query"}, True
         return lookup_framework(query), False
+
+    if name == "optimize_repo":
+        path = str(arguments.get("path", ".")).strip() or "."
+        res, metrics = scan_optimize_with_metrics(path)
+        return scrub_obj({
+            "target": res.target,
+            "files_scanned": res.files_scanned,
+            "summary": res.summary(),
+            "metrics": metrics.to_dict(),
+            "findings": [f.to_dict() for f in res.findings[:50]],
+            "errors": res.errors,
+        }), bool(res.errors and not res.findings)
+
+    if name == "doctor_check":
+        path = str(arguments.get("path", ".")).strip() or "."
+        offline = bool(arguments.get("offline", True))
+        include_user = bool(arguments.get("include_user_harnesses", False))
+        rep = run_doctor(path, offline=offline, include_user_harnesses=include_user)
+        return scrub_obj(rep.to_dict()), False
+
+    if name == "audit_runtime":
+        offline = bool(arguments.get("offline", False))
+        rep = run_runtime_audit(offline=offline)
+        return scrub_obj(rep.to_dict()), False
+
+    if name == "watch_status":
+        cfg_p = default_watch_config_path()
+        cfg = load_watch_config(cfg_p)
+        return scrub_obj({"config_path": str(cfg_p), **cfg.to_dict()}), False
 
     return {"error": f"Unknown tool: {name}"}, True
 
@@ -794,35 +877,44 @@ def run_stdio_server(
     in_stream = stdin or sys.stdin
     out_stream = stdout or sys.stdout
 
-    for raw_line in in_stream:
-        line = raw_line.strip()
-        if not line:
-            continue
+    try:
+        for raw_line in in_stream:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError as exc:
+                err_resp = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": f"Parse error: {exc}"},
+                }
+                out_stream.write(json.dumps(err_resp) + "\n")
+                out_stream.flush()
+                continue
+
+            if not isinstance(msg, dict):
+                err_resp = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32600, "message": "Invalid Request: expected JSON object."},
+                }
+                out_stream.write(json.dumps(err_resp) + "\n")
+                out_stream.flush()
+                continue
+
+            resp = handle_jsonrpc_message(msg)
+            if resp is not None:
+                out_stream.write(json.dumps(resp) + "\n")
+                out_stream.flush()
+
+        return 0
+    except BrokenPipeError:
         try:
-            msg = json.loads(line)
-        except json.JSONDecodeError as exc:
-            err_resp = {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {"code": -32700, "message": f"Parse error: {exc}"},
-            }
-            out_stream.write(json.dumps(err_resp) + "\n")
-            out_stream.flush()
-            continue
-
-        if not isinstance(msg, dict):
-            err_resp = {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {"code": -32600, "message": "Invalid Request: expected JSON object."},
-            }
-            out_stream.write(json.dumps(err_resp) + "\n")
-            out_stream.flush()
-            continue
-
-        resp = handle_jsonrpc_message(msg)
-        if resp is not None:
-            out_stream.write(json.dumps(resp) + "\n")
-            out_stream.flush()
-
-    return 0
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            os.close(devnull)
+        except OSError:
+            pass
+        return 0

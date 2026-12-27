@@ -258,7 +258,7 @@ def test_untrusted_context_passed_via_env_not_flagged(tmp_path: Path):
         "          OLD_TITLE: <E> github.event.pull_request.title }}\n"
         "          BODY: <E> github.event.pull_request.body }}\n"
         '        run: |\n          ./rewrite.sh "$PR_NUM" "$OLD_TITLE"\n'
-    ).replace("<E>", "\${{")
+    ).replace("<E>", r"\${{")
     assert "INF002" not in _workflow_ids(_write_wf(tmp_path, text))
 
 
@@ -266,15 +266,15 @@ def test_untrusted_context_inline_in_run_still_flagged(tmp_path: Path):
     inline = (
         "name: Bad\njobs:\n  j:\n    steps:\n      - env:\n          X: 1\n"
         '        run: echo "<E> github.event.pull_request.title }}"\n'
-    ).replace("<E>", "\${{")
+    ).replace("<E>", r"\${{")
     assert "INF002" in _workflow_ids(_write_wf(tmp_path / "a", inline))
     block = (
         "name: Bad\njobs:\n  j:\n    steps:\n      - run: |\n          echo start\n"
         '          echo "<E> github.event.issue.body }}"\n'
-    ).replace("<E>", "\${{")
+    ).replace("<E>", r"\${{")
     assert "INF002" in _workflow_ids(_write_wf(tmp_path / "b", block))
     env_then_inline = (
         "name: Bad\njobs:\n  j:\n    steps:\n      - env:\n          OLD: <E> github.event.issue.title }}\n"
         '        run: echo "<E> github.event.comment.body }}"\n'
-    ).replace("<E>", "\${{")
+    ).replace("<E>", r"\${{")
     assert _workflow_ids(_write_wf(tmp_path / "c", env_then_inline)).count("INF002") == 1

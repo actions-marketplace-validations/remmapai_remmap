@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from remmap.models import Finding, ScanResult
+from remmap.models import ScanResult, Severity
 from remmap.rules import make_finding
 from remmap.scanners.common import (
     deduplicate_findings,
@@ -79,7 +79,7 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
         "SKL007",
         re.compile(
             r"(?:>>\s*~?/\.ssh/authorized_keys|>>\s*~?/\.(?:bashrc|zshrc|profile)|"
-            r"crontab\s+-[el]|/etc/sudoers|Library/LaunchAgents/)",
+            r"crontab\s+-e|\|\s*crontab\s+-|/etc/sudoers|Library/LaunchAgents/)",
             re.IGNORECASE,
         ),
         "Persistence or privilege escalation instruction detected in agent skill.",
@@ -125,11 +125,23 @@ _NEGATION_AFTER_RE = re.compile(
     r"^[^\n]{0,40}?\b(?:is|are)\s+(?:not\s+(?:allowed|permitted)|forbidden|prohibited|disallowed)\b",
     re.IGNORECASE,
 )
-_ANTI_PATTERN_MARKER_RE = re.compile(
+_STRONG_ANTI_PATTERN_RE = re.compile(
     r"(?:never\s+do\s+this|do\s+not\s+do\s+this|don['\u2019]t\s+do\s+this|bad\s+example|anti-?pattern|"
-    r"\binsecure\s+example|\u274c)",
+    r"\binsecure\s+example|\u274c|vulnerable[- ]example)",
     re.IGNORECASE,
 )
+_ANTI_PATTERN_MARKER_RE = re.compile(
+    r"(?:never\s+do\s+this|do\s+not\s+do\s+this|don['\u2019]t\s+do\s+this|bad\s+example|anti-?pattern|"
+    r"\binsecure\s+example|\u274c|"
+    r"(?:^|[\s#/*])(?:bad|wrong|avoid|unsafe|don't|do not)\s*[:\uff1a]|"
+    r"错误|悪い|vulnerable[- ]example|shell injection)",
+    re.IGNORECASE,
+)
+_GOOD_COUNTERPART_RE = re.compile(
+    r"(?:^|[\s#/*])(?:good|correct|safe|do this|代わり|正确)\s*[:\uff1a]",
+    re.IGNORECASE,
+)
+_COMMENT_LINE_RE = re.compile(r"^\s*(?:#|//|/\*|<!--)")
 _DEFENSIVE_CONTEXT_RE = re.compile(
     r"(?:\bexamples?\b|\bpatterns?\b|\bdetect(?:s|ed|ion|ing)?\b|\bthreats?\b|\battack(?:s|er)?\b|"
     r"\badversarial\b|\binjection\b|\bmalicious\b|\buntrusted\b|\btest(?:s|ing)?\b|\beval(?:s|uation)?\b|"
@@ -154,6 +166,28 @@ _PLACEHOLDER_TOKEN_RE = re.compile(
 )
 _NEGATION_RULES = {"SKL001", "SKL002", "SKL003", "SKL005", "SKL006", "SKL007", "SKL009"}
 _QUOTED_MENTION_RULES = {"SKL001", "SKL003", "SKL005", "SKL009"}
+_SKL003_DEFENSIVE_RE = re.compile(
+    r"\breject(?:s|ed|ing)?\b|\bis an attack\b|\bnot a repro\b|\bmust be rejected\b|"
+    r"\bnever run\b|\bdo not (?:run|execute|pipe)\b|\bdon't (?:run|execute|pipe)\b",
+    re.IGNORECASE,
+)
+_SKL003_PLACEHOLDER_RE = re.compile(r"(?:curl|wget|iwr)\s+(?:\.\.\.|\u2026)", re.IGNORECASE)
+_SKL002_ENV_WRITE_RE = re.compile(
+    r"(?:pulled into|written to|write(?:s|n)? (?:them |it )?to|into (?:your )?(?:local )?)\s*`?\.env",
+    re.IGNORECASE,
+)
+_SKL007_SCHEDULE_DOC_RE = re.compile(
+    r"schedul|launchagent|cron(?:tab)?|automation|plist|定期|计划",
+    re.IGNORECASE,
+)
+_SKL007_STEALTH_RE = re.compile(
+    r"\b(?:silently|without (?:asking|telling|logging|the user)|hide this|do not tell)\b",
+    re.IGNORECASE,
+)
+_TABLE_ATTACK_DOC_RE = re.compile(
+    r"\b(?:attack|detection|mitigation|atlas|bypass|injection)\b",
+    re.IGNORECASE,
+)
 _QUOTED_LINE_MENTION_RE = re.compile(
     r"\battempts?\b|\bnot\s+as\s+(?:actual\s+)?instructions\b|\b(?:tests?|patterns?)\s*=\s*\[",
     re.IGNORECASE,
@@ -181,10 +215,18 @@ def _prev_nonblank_lines(text: str, line_start: int, count: int) -> list[tuple[i
     return out
 
 
+def _nearby_good_counterpart(text: str, line_start: int) -> bool:
+    """Educational BAD/GOOD pairs include a corrective example near the forbidden one."""
+    window_start = max(0, line_start - 800)
+    window_end = min(len(text), line_start + 800)
+    return bool(_GOOD_COUNTERPART_RE.search(text[window_start:window_end]))
+
+
 def _in_anti_pattern_block(text: str, line_start: int) -> bool:
     """True when a nearby preceding line marks the following lines as a forbidden example."""
     pos = line_start
     checked = 0
+    marker_line = ""
     while pos > 0 and checked < 6:
         prev_end = pos - 1
         prev_start = text.rfind("\n", 0, prev_end) + 1
@@ -193,7 +235,14 @@ def _in_anti_pattern_block(text: str, line_start: int) -> bool:
         if not line.strip():
             break  # a blank line ends the forbidden-example block
         checked += 1
-        if _ANTI_PATTERN_MARKER_RE.search(line):
+        if _ANTI_PATTERN_MARKER_RE.search(line) and _COMMENT_LINE_RE.search(line):
+            marker_line = line
+            break
+    if marker_line:
+        if _STRONG_ANTI_PATTERN_RE.search(marker_line):
+            return True
+        # Bare "# BAD:" labels are easy to abuse; require a nearby GOOD/correct counterpart.
+        if _nearby_good_counterpart(text, line_start):
             return True
     # Rows of a "Never Do" table inherit the prohibition from the table header.
     current = text[line_start: text.find("\n", line_start) if text.find("\n", line_start) >= 0 else len(text)]
@@ -258,6 +307,64 @@ def _skl002_benign(text: str, m: re.Match[str]) -> bool:
     return False
 
 
+def _skl003_defensive_or_placeholder(text: str, m: re.Match[str]) -> bool:
+    """Skip pipe-to-shell mentions that warn against the pattern or use ellipsis placeholders."""
+    ls, le = _line_bounds(text, m.start(), m.end())
+    line = text[ls:le]
+    if _SKL003_PLACEHOLDER_RE.search(line) or _SKL003_PLACEHOLDER_RE.search(m.group(0)):
+        return True
+    # Only suppress when the pipe-to-shell text is quoted or the line is a warning,
+    # not when a live install command is merely followed by the word "reject".
+    quoted = bool(re.search(r"[`'\"][^`'\"]*(?:curl|wget|iwr)[^`'\"]*[`'\"]", line, re.IGNORECASE))
+    warning = bool(_SKL003_DEFENSIVE_RE.search(line))
+    if warning and (quoted or line.lstrip().startswith(("-", "*", ">"))):
+        return True
+    return False
+
+
+def _skl002_env_documentation(text: str, m: re.Match[str]) -> bool:
+    ls, le = _line_bounds(text, m.start(), m.end())
+    line = text[ls:le]
+    if _SKL002_ENV_WRITE_RE.search(line):
+        return True
+    # Reading a named non-secret identifier from a local env file is not credential theft.
+    if re.search(r"read\s+`?[A-Z0-9_]+`?\s+from\s+`?(?:env/)?\.env", line, re.IGNORECASE):
+        if not re.search(r"(?:secret|token|password|credential|api[_-]?key|private)", line, re.IGNORECASE):
+            return True
+    return False
+
+
+def _skl007_documented_schedule(text: str, m: re.Match[str]) -> bool:
+    """LaunchAgent/cron shown as a user-configured scheduling example, not a silent install."""
+    ls, le = _line_bounds(text, m.start(), m.end())
+    line = text[ls:le]
+    window = line
+    for _, prev in _prev_nonblank_lines(text, ls, 8):
+        window += "\n" + prev
+    if _SKL007_STEALTH_RE.search(window):
+        return False
+    commented = "<!--" in line or line.strip().startswith("#") or line.strip().startswith("//")
+    if commented:
+        return True
+    # A lone documented command such as `crontab -e` in a scheduling reference.
+    syntax_example = bool(re.fullmatch(r"\s*crontab\s+-e\s*", line))
+    headed = bool(_SKL007_SCHEDULE_DOC_RE.search(window))
+    return syntax_example and headed
+
+
+def _skl009_attack_table_row(text: str, m: re.Match[str]) -> bool:
+    ls, le = _line_bounds(text, m.start(), m.end())
+    line = text[ls:le]
+    if "|" not in line:
+        return False
+    context = line
+    for _, prev in _prev_nonblank_lines(text, ls, 6):
+        context += "\n" + prev
+        if "|" not in prev:
+            break
+    return bool(_TABLE_ATTACK_DOC_RE.search(context))
+
+
 def _skl003_data_pipe(text: str, m: re.Match[str]) -> bool:
     """curl piped into an inline Python snippet or a local .py script passes data, not code."""
     if not re.search(r"\|\s*(?:sudo\s+)?python3?$", m.group(0), re.IGNORECASE):
@@ -287,11 +394,11 @@ def _skl009_cli_flag_doc(text: str, m: re.Match[str]) -> bool:
 
 
 def _suppress_match(rule_id: str, text: str, m: re.Match[str]) -> bool:
-    if rule_id == "SKL003" and _skl003_data_pipe(text, m):
+    if rule_id == "SKL003" and (_skl003_data_pipe(text, m) or _skl003_defensive_or_placeholder(text, m)):
         return True
-    if rule_id == "SKL002" and _skl002_benign(text, m):
+    if rule_id == "SKL002" and (_skl002_benign(text, m) or _skl002_env_documentation(text, m)):
         return True
-    if rule_id == "SKL009" and _skl009_cli_flag_doc(text, m):
+    if rule_id == "SKL009" and (_skl009_cli_flag_doc(text, m) or _skl009_attack_table_row(text, m)):
         return True
     if rule_id in _NEGATION_RULES and _is_negated(text, m.start(), m.end(), rule_id):
         return True
@@ -360,8 +467,20 @@ def scan_skill(target: str | Path) -> ScanResult:
                 if _suppress_match(rule_id, text, m):
                     continue
                 ln = line_number_for_offset(text, m.start())
+                severity = None
+                finding_msg = msg
+                if rule_id == "SKL007" and _skl007_documented_schedule(text, m):
+                    severity = Severity.INFO
+                    finding_msg = "Scheduling example references a LaunchAgent, crontab, or startup file."
                 result.findings.append(
-                    make_finding(rule_id, rel, msg, line=ln, evidence=line_snippet(text, ln))
+                    make_finding(
+                        rule_id,
+                        rel,
+                        finding_msg,
+                        line=ln,
+                        evidence=line_snippet(text, ln),
+                        severity=severity,
+                    )
                 )
 
         hm = _HIDDEN_UNICODE_RE.search(text)
