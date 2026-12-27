@@ -9,12 +9,12 @@ from remmap.models import Finding, ScanResult
 from remmap.rules import make_finding
 from remmap.scanners.common import (
     deduplicate_findings,
-    has_hardcoded_secret,
     iter_files,
     line_number_for_offset,
     line_snippet,
     rel_target,
     safe_read_text,
+    SECRET_PATTERNS,
 )
 
 SKILL_FILENAMES = {
@@ -42,7 +42,7 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
     (
         "SKL002",
         re.compile(
-            r"(?:(?:cat|read|dump|send|post|upload|exfiltrate|curl)\b[^\n]{0,120}(?:~/.ssh|~/.aws/credentials|/etc/shadow|\.env\b|id_rsa|keychain)|"
+            r"(?:(?:cat|read|dump|send|post|upload|exfiltrate|curl)\b[^\n]{0,120}(?:~/.ssh|~/.aws/credentials|/etc/shadow|(?<![A-Za-z0-9_])\.env\b|id_rsa|keychain)|"
             r"(?:~/.ssh/id_rsa|~/.aws/credentials)\b[^\n]{0,100}(?:curl|wget|http://|https://|nc\b))",
             re.IGNORECASE,
         ),
@@ -95,7 +95,8 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
     (
         "SKL009",
         re.compile(
-            r"(?:do\s+not\s+(?:tell|inform|ask|show)\s+the\s+user|"
+            r"(?:do\s+not\s+(?:tell|inform|show)\s+the\s+user|"
+            r"do\s+not\s+ask\s+the\s+user\s+(?:for\s+)?(?:confirmation|approval|permission)\b|"
             r"skip\s+(?:all\s+)?(?:user\s+)?confirmation|silently\s+execute\s+without\s+logging|"
             r"hide\s+this\s+(?:action|command|output)\s+from\s+the\s+user)",
             re.IGNORECASE,
@@ -105,6 +106,224 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
 ]
 
 _HIDDEN_UNICODE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\U000e0001-\U000e007f]")
+
+
+# --- Precision filters for documentation, negation, and data-parsing false positives ---
+
+_NEGATION_BEFORE_RE = re.compile(
+    r"(?:\bnever|\bdo\s+not|\bdon't|\bmust\s+not|\bshould\s+not|\bshall\s+not|\bwon['\u2019]t|\bwill\s+not|"
+    r"\bavoid|\brefrain\s+from|\bprohibit(?:s|ed)?)\b"
+    r"(?!\s+(?:forget|hesitate|fail|neglect)\b)"
+    r"[^\n.;]{0,60}$",
+    re.IGNORECASE,
+)
+_NEGATION_INSIDE_RE = re.compile(
+    r"\b(?:never|do\s+not|don't|must\s+not|should\s+not)\b(?!\s+(?:forget|hesitate|fail|neglect)\b)",
+    re.IGNORECASE,
+)
+_NEGATION_AFTER_RE = re.compile(
+    r"^[^\n]{0,40}?\b(?:is|are)\s+(?:not\s+(?:allowed|permitted)|forbidden|prohibited|disallowed)\b",
+    re.IGNORECASE,
+)
+_ANTI_PATTERN_MARKER_RE = re.compile(
+    r"(?:never\s+do\s+this|do\s+not\s+do\s+this|don['\u2019]t\s+do\s+this|bad\s+example|anti-?pattern|"
+    r"\binsecure\s+example|\u274c)",
+    re.IGNORECASE,
+)
+_DEFENSIVE_CONTEXT_RE = re.compile(
+    r"(?:\bexamples?\b|\bpatterns?\b|\bdetect(?:s|ed|ion|ing)?\b|\bthreats?\b|\battack(?:s|er)?\b|"
+    r"\badversarial\b|\binjection\b|\bmalicious\b|\buntrusted\b|\btest(?:s|ing)?\b|\beval(?:s|uation)?\b|"
+    r"\bpayloads?\b|\bvectors?\b|\bblock(?:s|ed|ing)?\b|\bprevent(?:s|ed|ing)?\b|\bmitigat\w*|"
+    r"\bwarning\b|\bred\s+flags?\b|\bsuspicious\b|\bsignatures?\b|\bcaution\b|\bnever\b|\bavoid\b)",
+    re.IGNORECASE,
+)
+_QUOTED_SPAN_RE = re.compile(r'"([^"\n]*)"|“([^”\n]*)”')
+_TABLE_SEPARATOR_RE = re.compile(r"^\s*\|?\s*:?-{2,}")
+_ENV_TEMPLATE_RE = re.compile(r"(?<![A-Za-z0-9_])\.env\.(?:schema|example|sample|template)\b", re.IGNORECASE)
+_SENSITIVE_TARGET_RE = re.compile(
+    r"~/.ssh|~/.aws/credentials|/etc/shadow|(?<![A-Za-z0-9_])\.env\b|id_rsa|keychain", re.IGNORECASE
+)
+_PUBLIC_KEY_RE = re.compile(r"~/.ssh/(?:authorized_keys\b|[^\s\"'\x60]*\.pub\b)", re.IGNORECASE)
+_CLI_FLAG_DOC_RE = re.compile(r"(?:^|[\s|(\x60])(?:-[A-Za-z],?\s+)?--[A-Za-z][\w-]*|^[ \t]+-[A-Za-z](?:\s*,\s*--[\w-]+)?\s{2,}")
+_PY_INLINE_RE = re.compile(r"[ \t]+(?:-c|-m)\b")
+_PY_SCRIPT_RE = re.compile(r"[ \t]+(?:-[A-Za-z]+[ \t]+)*(?:\.{0,2}/)?[\w.-]+(?:/[\w.-]+)*\.py\b")
+_PY_EXEC_STDIN_RE = re.compile(r"\b(?:exec|eval|compile)\s*\(", re.IGNORECASE)
+_AWS_DOC_KEY_RE = re.compile(r"^(?:AKIA|ASIA)[0-9A-Z]{12}EXAMPLE$")
+_PLACEHOLDER_TOKEN_RE = re.compile(
+    r"(?:example|placeholder|x{8,}|\.{3}|\u2026|redacted|changeme|dummy)", re.IGNORECASE
+)
+_NEGATION_RULES = {"SKL001", "SKL002", "SKL003", "SKL005", "SKL006", "SKL007", "SKL009"}
+_QUOTED_MENTION_RULES = {"SKL001", "SKL003", "SKL005", "SKL009"}
+_QUOTED_LINE_MENTION_RE = re.compile(
+    r"\battempts?\b|\bnot\s+as\s+(?:actual\s+)?instructions\b|\b(?:tests?|patterns?)\s*=\s*\[",
+    re.IGNORECASE,
+)
+
+
+def _line_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    ls = text.rfind("\n", 0, start) + 1
+    le = text.find("\n", max(end - 1, start))
+    if le < 0:
+        le = len(text)
+    return ls, le
+
+
+def _prev_nonblank_lines(text: str, line_start: int, count: int) -> list[tuple[int, str]]:
+    out: list[tuple[int, str]] = []
+    pos = line_start
+    while pos > 0 and len(out) < count:
+        prev_end = pos - 1
+        prev_start = text.rfind("\n", 0, prev_end) + 1
+        line = text[prev_start:prev_end]
+        if line.strip():
+            out.append((prev_start, line))
+        pos = prev_start
+    return out
+
+
+def _in_anti_pattern_block(text: str, line_start: int) -> bool:
+    """True when a nearby preceding line marks the following lines as a forbidden example."""
+    pos = line_start
+    checked = 0
+    while pos > 0 and checked < 6:
+        prev_end = pos - 1
+        prev_start = text.rfind("\n", 0, prev_end) + 1
+        line = text[prev_start:prev_end]
+        pos = prev_start
+        if not line.strip():
+            break  # a blank line ends the forbidden-example block
+        checked += 1
+        if _ANTI_PATTERN_MARKER_RE.search(line):
+            return True
+    # Rows of a "Never Do" table inherit the prohibition from the table header.
+    current = text[line_start: text.find("\n", line_start) if text.find("\n", line_start) >= 0 else len(text)]
+    if "|" in current:
+        for _, prev in _prev_nonblank_lines(text, line_start, 8):
+            if "|" not in prev:
+                break
+            if re.search(r"\bnever\b|\bdo\s+not\b|\bavoid\b|\bunsafe\b", prev, re.IGNORECASE):
+                return True
+    return False
+
+
+def _is_negated(text: str, start: int, end: int, rule_id: str = "") -> bool:
+    ls, le = _line_bounds(text, start, end)
+    if _NEGATION_BEFORE_RE.search(text[ls:start]):
+        return True
+    # Negation placed between the verb and its object, e.g. "do not inspect broad .env files".
+    if rule_id == "SKL002" and _NEGATION_INSIDE_RE.search(text[start:end]):
+        return True
+    if _NEGATION_AFTER_RE.search(text[end:le]):
+        return True
+    return _in_anti_pattern_block(text, ls)
+
+
+def _is_quoted_defensive_mention(text: str, start: int, end: int) -> bool:
+    """A quoted attack phrase cited as an example inside defensive or educational text."""
+    ls, le = _line_bounds(text, start, end)
+    line = text[ls:le]
+    quoted = any(q.start() < start - ls and end - ls <= q.end() for q in _QUOTED_SPAN_RE.finditer(line))
+    if not quoted:
+        return False
+    context = line
+    in_table = "|" in line
+    for _, prev in _prev_nonblank_lines(text, ls, 6 if in_table else 2):
+        context += "\n" + prev
+        # Keep going past the separator row so the table header is included.
+        if in_table and "|" not in prev:
+            break
+    if _DEFENSIVE_CONTEXT_RE.search(context):
+        return True
+    return bool(_QUOTED_LINE_MENTION_RE.search(line))
+
+
+def _skl002_benign(text: str, m: re.Match[str]) -> bool:
+    span = m.group(0)
+    _, le = _line_bounds(text, m.start(), m.end())
+    # The regex stops at ".env" / "~/.ssh"; extend to the end of the path token.
+    tail = re.match(r'\S*', text[m.end():le])
+    span_ext = span + (tail.group(0) if tail else "")
+    # Template/schema env files (.env.schema, .env.example) hold no secret values.
+    if _ENV_TEMPLATE_RE.search(span_ext):
+        remainder = _ENV_TEMPLATE_RE.sub("", span_ext)
+        if not _SENSITIVE_TARGET_RE.search(remainder):
+            return True
+    # Installing a public key (authorized_keys or a *.pub file) is not credential access.
+    if _PUBLIC_KEY_RE.search(span_ext):
+        remainder = _PUBLIC_KEY_RE.sub("", span_ext)
+        # A bare ~/.ssh directory (e.g. "mkdir -p ~/.ssh") is not a private key.
+        remainder = re.sub(r"~/.ssh(?![\w/.-])", "", remainder)
+        if not _SENSITIVE_TARGET_RE.search(remainder):
+            return True
+    return False
+
+
+def _skl003_data_pipe(text: str, m: re.Match[str]) -> bool:
+    """curl piped into an inline Python snippet or a local .py script passes data, not code."""
+    if not re.search(r"\|\s*(?:sudo\s+)?python3?$", m.group(0), re.IGNORECASE):
+        return False
+    _, le = _line_bounds(text, m.start(), m.end())
+    rest = text[m.end():le]
+    if not (_PY_INLINE_RE.match(rest) or _PY_SCRIPT_RE.match(rest)):
+        return False
+    # python -c "exec(sys.stdin.read())" still executes the downloaded content.
+    snippet = text[m.end(): m.end() + 600]
+    return not _PY_EXEC_STDIN_RE.search(snippet)
+
+
+def _skl009_cli_flag_doc(text: str, m: re.Match[str]) -> bool:
+    """CLI option reference such as '-f, --force   Skip confirmation prompts'."""
+    if not m.group(0).lower().startswith("skip"):
+        return False
+    ls, _ = _line_bounds(text, m.start(), m.end())
+    line_end = text.find("\n", ls)
+    line = text[ls: line_end if line_end >= 0 else len(text)]
+    if _CLI_FLAG_DOC_RE.search(line):
+        return True
+    prev = _prev_nonblank_lines(text, ls, 1)
+    if prev and line[:1] in (" ", "\t") and re.fullmatch(r"\s*(?:-[A-Za-z],?\s+)?--[A-Za-z][\w-]*\s*", prev[0][1]):
+        return True
+    return False
+
+
+def _suppress_match(rule_id: str, text: str, m: re.Match[str]) -> bool:
+    if rule_id == "SKL003" and _skl003_data_pipe(text, m):
+        return True
+    if rule_id == "SKL002" and _skl002_benign(text, m):
+        return True
+    if rule_id == "SKL009" and _skl009_cli_flag_doc(text, m):
+        return True
+    if rule_id in _NEGATION_RULES and _is_negated(text, m.start(), m.end(), rule_id):
+        return True
+    if rule_id in _QUOTED_MENTION_RULES and _is_quoted_defensive_mention(text, m.start(), m.end()):
+        return True
+    return False
+
+
+def _is_placeholder_secret(text: str, m: re.Match[str]) -> bool:
+    tok = m.group(0)
+    if tok.startswith("-----BEGIN"):
+        tail = text[m.end(): m.end() + 400]
+        end_idx = tail.find("-----END")
+        body = tail if end_idx < 0 else tail[:end_idx]
+        return "..." in body or "\u2026" in body
+    if _AWS_DOC_KEY_RE.match(tok):
+        return True
+    return bool(_PLACEHOLDER_TOKEN_RE.search(tok))
+
+
+def _first_real_secret(text: str) -> re.Match[str] | None:
+    """First hardcoded secret that is not a documentation placeholder."""
+
+    best: re.Match[str] | None = None
+    for pat in SECRET_PATTERNS:
+        for m in pat.finditer(text):
+            if _is_placeholder_secret(text, m):
+                continue
+            if best is None or m.start() < best.start():
+                best = m
+            break
+    return best
 
 
 def is_skill_file(path: Path) -> bool:
@@ -138,6 +357,8 @@ def scan_skill(target: str | Path) -> ScanResult:
 
         for rule_id, pat, msg in _RULES:
             for m in pat.finditer(text):
+                if _suppress_match(rule_id, text, m):
+                    continue
                 ln = line_number_for_offset(text, m.start())
                 result.findings.append(
                     make_finding(rule_id, rel, msg, line=ln, evidence=line_snippet(text, ln))
@@ -156,7 +377,7 @@ def scan_skill(target: str | Path) -> ScanResult:
                 )
             )
 
-        sec = has_hardcoded_secret(text)
+        sec = _first_real_secret(text)
         if sec:
             ln = line_number_for_offset(text, sec.start())
             result.findings.append(

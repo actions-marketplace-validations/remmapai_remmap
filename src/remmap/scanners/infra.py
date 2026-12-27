@@ -24,6 +24,42 @@ _UNTRUSTED_GHA_CTX = re.compile(
 _SHA40_RE = re.compile(r"@[0-9a-f]{40}\b")
 
 
+def _indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _in_env_mapping(text: str, offset: int) -> bool:
+    """True if offset sits inside an 'env:' mapping (block or inline flow mapping)."""
+    line_start = text.rfind("\n", 0, offset) + 1
+    line_end = text.find("\n", offset)
+    line = text[line_start: line_end if line_end >= 0 else len(text)]
+    if re.match(r"^\s*(?:-\s+)?env:\s*\{", line):
+        return True
+    if re.match(r"^\s*(?:-\s+)?(?:run|if|with)\s*:", line):
+        return False
+    col = _indent_of(line)
+    pos = line_start
+    while pos > 0:
+        prev_end = pos - 1
+        prev_start = text.rfind("\n", 0, prev_end) + 1
+        prev = text[prev_start:prev_end]
+        pos = prev_start
+        if not prev.strip() or prev.lstrip().startswith("#"):
+            continue
+        pind = _indent_of(prev)
+        if pind < col or (pind == col and prev.lstrip().startswith("- ")):
+            m = re.match(r"^\s*(?:-\s+)?env:\s*(?:#.*)?$", prev)
+            if m:
+                return True
+            if pind < col:
+                col = pind
+                if re.match(r"^\s*(?:-\s+)?(?:run|steps|jobs|with)\s*:", prev):
+                    return False
+            else:
+                col = pind
+    return False
+
+
 def is_infra_file(path: Path, text: str | None = None) -> bool:
     name_l = path.name.lower()
     if name_l == "dockerfile" or name_l.startswith("dockerfile."):
@@ -52,6 +88,10 @@ def _scan_gha_workflow(text: str, rel: str) -> list[Finding]:
                 make_finding("INF001", rel, f"Third-party GitHub Action '{ref}' is not pinned to a 40-char commit SHA.", line=ln, evidence=line_snippet(text, ln))
             )
     for m in _UNTRUSTED_GHA_CTX.finditer(text):
+        if _in_env_mapping(text, m.start()):
+            # Passed through an env: variable (the recommended mitigation), not
+            # interpolated inline into a shell script.
+            continue
         ln = line_number_for_offset(text, m.start())
         findings.append(
             make_finding("INF002", rel, f"Untrusted GitHub event expression '{m.group(0)}' interpolated in workflow.", line=ln, evidence=line_snippet(text, ln))

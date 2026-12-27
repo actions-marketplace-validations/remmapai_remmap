@@ -28,6 +28,12 @@ from remmap.scanners.common import (
 
 SNOWFLAKE_EXTS = {".sql", ".tf", ".tfvars", ".json", ".yaml", ".yml"}
 
+_SNOWFLAKE_YAML_HINT_RE = re.compile(
+    r"(ACCOUNTADMIN|SECURITYADMIN|SNOWFLAKE\.|SNOWFLAKE_|CORTEX\s+SEARCH|CORTEX\s+AGENT|CORTEX\s+ANALYST|"
+    r"snowflake_|RESTRICTED_SESSION_SCOPE|semantic_model|logical_tables|verified_queries)",
+    re.IGNORECASE,
+)
+
 _PRIVILEGED_ROLES = {"ACCOUNTADMIN", "SECURITYADMIN", "ORGADMIN", "SYSADMIN"}
 _PII_COL_RE = re.compile(
     r"\b(ssn|social_security|credit_card|card_number|cvv|email|email_address|phone|phone_number|dob|date_of_birth|passport|national_id|bank_account|routing_number|password|api_key|secret_key|access_token)\b",
@@ -57,6 +63,15 @@ def is_snowflake_file(path: Path, text: str | None = None) -> bool:
         text = safe_read_text(path)
     if not text:
         return False
+    if path.suffix.lower() in (".yaml", ".yml"):
+        # Generic agent/plugin YAML (for example an "MCP server" dependency entry)
+        # is not a Snowflake spec unless it carries Snowflake-specific markers.
+        if _SNOWFLAKE_YAML_HINT_RE.search(text):
+            return True
+        return bool(
+            re.search(r"(?m)^\s*(?:mcp_server|snowflake_mcp)\s*:", text)
+            and re.search(r"(?mi)^\s*(?:tools|restricted_session_scope|session_scope|role)\s*:", text)
+        )
     return bool(_SNOWFLAKE_HINT_RE.search(text))
 
 
@@ -335,7 +350,9 @@ def _scan_yaml_semantic_or_mcp(text: str, target_rel: str) -> list[Finding]:
                     line=1,
                 )
             )
-    if re.search(r"\b(?:mcp_server|tools|snowflake_mcp)\s*:", text, re.IGNORECASE):
+    if re.search(r"\b(?:mcp_server|snowflake_mcp)\s*:", text, re.IGNORECASE) or (
+        re.search(r"\btools\s*:", text, re.IGNORECASE) and _SNOWFLAKE_YAML_HINT_RE.search(text)
+    ):
         if not re.search(r"restricted_session_scope|session_scope", text, re.IGNORECASE):
             findings.append(
                 make_finding(
