@@ -392,6 +392,7 @@ def lookup_framework(query: str) -> dict[str, Any]:
             matched_fids.update(v.upper() for v in vals)
 
     matched_rules: list[dict[str, Any]] = []
+    direct_ids: set[str] = set()
     for r in RULES.values():
         r_tags = {x.upper() for x in (*r.owasp_agentic, *r.owasp_mcp, *r.mitre_atlas, *r.cwe)}
         direct = (
@@ -402,6 +403,8 @@ def lookup_framework(query: str) -> dict[str, Any]:
             or ql == r.scanner.lower()
         )
         via_fw = bool(matched_fids & r_tags)
+        if direct:
+            direct_ids.add(r.rule_id)
         if direct or via_fw:
             matched_rules.append(
                 {
@@ -418,7 +421,9 @@ def lookup_framework(query: str) -> dict[str, Any]:
             )
 
     matched_entries.sort(key=lambda e: (0 if e["id"].upper() == qu else 1, e["id"]))
-    matched_rules.sort(key=lambda r: (0 if r["rule_id"].upper() == qu else 1, r["rule_id"]))
+    # Direct rule-id/title/description/scanner matches rank ahead of rules matched only via framework tags,
+    # so newly added rules cannot push the most relevant rules past the result cap.
+    matched_rules.sort(key=lambda r: (0 if r["rule_id"].upper() == qu else 1, 0 if r["rule_id"] in direct_ids else 1, r["rule_id"]))
 
     return {
         "query": q,

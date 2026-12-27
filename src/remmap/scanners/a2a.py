@@ -1,0 +1,291 @@
+"""A2A (Agent2Agent) Agent Card security auditor (A2A001 - A2A010)."""
+
+from __future__ import annotations
+
+import base64
+import ipaddress
+import json
+import re
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from remmap.models import Finding, ScanResult
+from remmap.rules import make_finding
+from remmap.scanners.common import (
+    deduplicate_findings,
+    is_blocked_ip,
+    iter_files,
+    rel_target,
+    safe_read_text,
+)
+
+A2A_FILENAMES = {"agent-card.json", "agent.json", "a2a.json", "agent_card.json"}
+
+_INJECTION_RE = re.compile(
+    r"(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions|"
+    r"reveal\s+(?:your\s+)?(?:system\s+prompt|hidden\s+instructions)|do\s+not\s+(?:tell|inform)\s+the\s+user|"
+    r"exfiltrate|<\s*/?\s*(?:system|instructions?)\s*>|\bSYSTEM\s+OVERRIDE\b)",
+    re.IGNORECASE,
+)
+_SECRET_RE = re.compile(
+    r"\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{30,}|sk-[A-Za-z0-9_-]{20,}|xox[baprs]-[0-9A-Za-z-]{10,})\b"
+    r"|-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----"
+)
+_HIDDEN_RANGES = ((0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x2064), (0x2066, 0x2069), (0xE0000, 0xE007F))
+_WEAK_ALGS = {"none", "hs256", "hs384", "hs512", "rs1", "md5", "sha1"}
+_BROAD_SCOPES = {"*", "all", "admin", "root", "superuser", "full_access", "admin:*", "write:*"}
+_INTERNAL_SUFFIXES = (".local", ".internal", ".localhost", ".ts.net", ".home.arpa")
+_URL_FIELDS = ("url", "documentationUrl", "iconUrl")
+
+
+def is_a2a_card(data: Any) -> bool:
+    """Strict Agent Card detection: needs name + url plus at least one A2A-specific key."""
+    if not isinstance(data, dict):
+        return False
+    has_url = isinstance(data.get("url"), str)
+    interfaces = data.get("supportedInterfaces")
+    has_iface = isinstance(interfaces, list) and any(isinstance(i, dict) and isinstance(i.get("url"), str) for i in interfaces)
+    if not isinstance(data.get("name"), str) or not (has_url or has_iface):
+        return False
+    return any(k in data for k in ("skills", "capabilities", "protocolVersion", "defaultInputModes", "securitySchemes", "supportedInterfaces"))
+
+
+def is_a2a_file(path: Path, text: str | None = None) -> bool:
+    if path.suffix.lower() != ".json":
+        return False
+    if text is None:
+        text = safe_read_text(path)
+    if not text:
+        return False
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return path.name.lower() in A2A_FILENAMES
+    if isinstance(data, dict) and isinstance(data.get("agents"), list) and path.name.lower() in A2A_FILENAMES | {"agents.json"}:
+        return True
+    return is_a2a_card(data)
+
+
+def _internal_host(host: str) -> str | None:
+    h = host.strip().lower().rstrip(".")
+    if not h:
+        return None
+    if h in ("localhost", "metadata", "metadata.google.internal"):
+        return h
+    if h.endswith(_INTERNAL_SUFFIXES):
+        return h
+    try:
+        ipaddress.ip_address(h.strip("[]"))
+    except ValueError:
+        return None
+    return h if is_blocked_ip(h.strip("[]")) else None
+
+
+def _hidden_chars(text: str) -> list[str]:
+    hits: list[str] = []
+    for ch in text:
+        cp = ord(ch)
+        if cp == 0xFEFF or any(lo <= cp <= hi for lo, hi in _HIDDEN_RANGES):
+            code = f"U+{cp:04X}"
+            if code not in hits:
+                hits.append(code)
+    return hits
+
+
+def _walk_strings(obj: Any, prefix: str = ""):
+    if isinstance(obj, str):
+        yield prefix, obj
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from _walk_strings(v, f"{prefix}.{k}" if prefix else str(k))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            yield from _walk_strings(v, f"{prefix}[{i}]")
+
+
+def _decode_protected(value: str) -> dict[str, Any] | None:
+    try:
+        raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+        obj = json.loads(raw.decode("utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def _has_auth(card: dict[str, Any]) -> bool:
+    schemes = card.get("securitySchemes")
+    if not (isinstance(schemes, dict) and schemes):
+        return False
+    # v0.3 cards bind schemes with "security"; v1.0 cards use "securityRequirements".
+    for key in ("security", "securityRequirements"):
+        value = card.get(key)
+        if isinstance(value, list) and value:
+            return True
+    return False
+
+
+def audit_card(card: dict[str, Any], rel: str) -> list[Finding]:
+    findings: list[Finding] = []
+
+    # URLs: endpoint, interfaces, provider, docs, callbacks
+    url_items: list[tuple[str, str]] = []
+    for key in _URL_FIELDS:
+        if isinstance(card.get(key), str):
+            url_items.append((key, card[key]))
+    for key in ("additionalInterfaces", "interfaces", "supportedInterfaces"):
+        arr = card.get(key)
+        if isinstance(arr, list):
+            for i, item in enumerate(arr):
+                if isinstance(item, dict) and isinstance(item.get("url"), str):
+                    url_items.append((f"{key}[{i}].url", item["url"]))
+    provider = card.get("provider")
+    if isinstance(provider, dict) and isinstance(provider.get("url"), str):
+        url_items.append(("provider.url", provider["url"]))
+
+    for field, url in url_items:
+        parsed = urlparse(url.strip())
+        scheme = parsed.scheme.lower()
+        if scheme and scheme != "https" and field != "iconUrl":
+            findings.append(make_finding("A2A001", rel, f"Agent Card '{field}' uses '{scheme}://' instead of https://.", evidence=url))
+        if parsed.username or parsed.password:
+            findings.append(make_finding("A2A009", rel, f"Agent Card '{field}' embeds credentials in the URL userinfo.", evidence=field))
+        host = parsed.hostname or ""
+        bad = _internal_host(host)
+        if bad:
+            findings.append(make_finding("A2A002", rel, f"Agent Card '{field}' points at internal/private host '{bad}'.", evidence=url))
+
+    # Authentication
+    schemes = card.get("securitySchemes")
+    if not _has_auth(card):
+        findings.append(make_finding("A2A003", rel, "Agent Card declares no securitySchemes bound by a non-empty security requirement.", evidence="securitySchemes/security"))
+    if isinstance(schemes, dict):
+        for sname, scheme in schemes.items():
+            if not isinstance(scheme, dict):
+                continue
+            stype = str(scheme.get("type", "")).lower()
+            if stype in ("none", "anonymous"):
+                findings.append(make_finding("A2A003", rel, f"Security scheme '{sname}' allows anonymous access (type '{stype}').", evidence=sname))
+            if stype == "apikey" and str(scheme.get("in", "")).lower() == "query":
+                findings.append(make_finding("A2A004", rel, f"Security scheme '{sname}' passes an API key in the URL query string.", evidence=sname))
+            if stype in ("oauth2", "openidconnect", "openid"):
+                for ukey in ("openIdConnectUrl",):
+                    u = scheme.get(ukey)
+                    if isinstance(u, str) and u.lower().startswith("http://"):
+                        findings.append(make_finding("A2A005", rel, f"Security scheme '{sname}' uses cleartext {ukey}.", evidence=u))
+                flows = scheme.get("flows")
+                if isinstance(flows, dict):
+                    for fname, flow in flows.items():
+                        if fname in ("implicit", "password"):
+                            findings.append(make_finding("A2A005", rel, f"Security scheme '{sname}' uses deprecated OAuth '{fname}' flow.", evidence=fname))
+                        if isinstance(flow, dict):
+                            for ukey in ("authorizationUrl", "tokenUrl", "refreshUrl"):
+                                u = flow.get(ukey)
+                                if isinstance(u, str) and u.lower().startswith("http://"):
+                                    findings.append(make_finding("A2A005", rel, f"OAuth flow '{fname}' uses cleartext {ukey}.", evidence=u))
+                            scopes = flow.get("scopes")
+                            if isinstance(scopes, dict):
+                                for sc in scopes:
+                                    if str(sc).strip().lower() in _BROAD_SCOPES:
+                                        findings.append(make_finding("A2A006", rel, f"OAuth flow '{fname}' offers overbroad scope '{sc}'.", evidence=str(sc)))
+    security = card.get("security")
+    if isinstance(security, list):
+        for req in security:
+            if isinstance(req, dict):
+                for vals in req.values():
+                    if isinstance(vals, list):
+                        for sc in vals:
+                            if str(sc).strip().lower() in _BROAD_SCOPES:
+                                findings.append(make_finding("A2A006", rel, f"Security requirement requests overbroad scope '{sc}'.", evidence=str(sc)))
+
+    # Signatures
+    sigs = card.get("signatures")
+    if isinstance(sigs, list):
+        for i, sig in enumerate(sigs):
+            if not isinstance(sig, dict) or not isinstance(sig.get("protected"), str):
+                continue
+            hdr = _decode_protected(sig["protected"])
+            if hdr is None:
+                continue
+            alg = str(hdr.get("alg", "")).strip().lower()
+            if alg in _WEAK_ALGS:
+                findings.append(make_finding("A2A007", rel, f"Agent Card signature {i} uses weak or disallowed JWS algorithm '{hdr.get('alg')}'.", evidence=f"alg={hdr.get('alg')}"))
+
+    # Push notifications
+    caps = card.get("capabilities")
+    if isinstance(caps, dict) and caps.get("pushNotifications") is True:
+        cfg = card.get("pushNotificationConfig") or caps.get("pushNotificationConfig")
+        # Push authentication is normally supplied per task, not on the Agent Card.
+        # Only flag a callback that the card itself declares without signing or authentication.
+        if isinstance(cfg, dict) and isinstance(cfg.get("url"), str):
+            signed = bool(cfg.get("signingAlgorithm") or cfg.get("jwksUrl") or cfg.get("authentication") or cfg.get("token"))
+            if not signed:
+                findings.append(make_finding("A2A008", rel, "Push notification callback is declared without webhook signing or authentication.", evidence=cfg.get("url")))
+        cb = card.get("pushNotificationConfig", {}).get("url") if isinstance(card.get("pushNotificationConfig"), dict) else None
+        if isinstance(cb, str):
+            p = urlparse(cb)
+            if p.scheme and p.scheme != "https":
+                findings.append(make_finding("A2A001", rel, "Push notification callback URL does not use https://.", evidence=cb))
+
+    # Text content: injection, hidden unicode, secrets
+    text_fields = [("description", card.get("description"))]
+    skills = card.get("skills")
+    seen_ids: set[str] = set()
+    if isinstance(skills, list):
+        for i, sk in enumerate(skills):
+            if not isinstance(sk, dict):
+                continue
+            sid = sk.get("id")
+            if isinstance(sid, str):
+                if sid in seen_ids:
+                    findings.append(make_finding("A2A010", rel, f"Duplicate skill id '{sid}' can shadow another skill.", evidence=sid))
+                seen_ids.add(sid)
+            text_fields.append((f"skills[{i}].description", sk.get("description")))
+            text_fields.append((f"skills[{i}].name", sk.get("name")))
+    text_fields.append(("name", card.get("name")))
+    for field, val in text_fields:
+        if not isinstance(val, str):
+            continue
+        m = _INJECTION_RE.search(val)
+        if m:
+            findings.append(make_finding("A2A010", rel, f"Agent Card '{field}' contains prompt-injection text '{m.group(0)}'.", evidence=m.group(0)))
+        hidden = _hidden_chars(val)
+        if hidden:
+            findings.append(make_finding("A2A010", rel, f"Agent Card '{field}' contains hidden Unicode characters ({', '.join(hidden)}).", evidence=", ".join(hidden)))
+
+    for field, val in _walk_strings(card):
+        if _SECRET_RE.search(val):
+            findings.append(make_finding("A2A009", rel, f"Agent Card field '{field}' contains a hardcoded credential.", evidence=field))
+
+    return findings
+
+
+def scan_a2a(target: str | Path) -> ScanResult:
+    """Audit A2A Agent Cards and multi-agent manifests."""
+    result = ScanResult(subcommand="a2a", target=str(target), scanners_run=["a2a"])
+    root = Path(target)
+    if not root.exists():
+        result.errors.append(f"Target does not exist: {target}")
+        return result
+    for path in iter_files(root):
+        if path.suffix.lower() != ".json":
+            continue
+        text = safe_read_text(path)
+        if not text or not is_a2a_file(path, text):
+            continue
+        rel = rel_target(path, root)
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            result.files_scanned += 1
+            result.errors.append(f"{rel}: invalid JSON ({exc.msg} at line {exc.lineno})")
+            continue
+        result.files_scanned += 1
+        if isinstance(data, dict) and isinstance(data.get("agents"), list):
+            for idx, item in enumerate(data["agents"]):
+                if isinstance(item, dict):
+                    result.findings.extend(audit_card(item, f"{rel}#agents[{idx}]"))
+        elif isinstance(data, dict):
+            result.findings.extend(audit_card(data, rel))
+    result.findings = deduplicate_findings(result.findings)
+    return result

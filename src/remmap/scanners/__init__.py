@@ -1,7 +1,10 @@
 """RemMap security scanners."""
 
+from remmap.scanners.a2a import scan_a2a
 from remmap.scanners.api import scan_api
 from remmap.scanners.auto import scan_auto
+from remmap.scanners.gateway import scan_gateway
+from remmap.scanners.guardrails import scan_guardrails
 from remmap.scanners.infra import scan_infra
 from remmap.scanners.mcp import scan_mcp
 from remmap.scanners.model import scan_model
@@ -11,8 +14,11 @@ from remmap.scanners.snowflake import scan_snowflake
 from remmap.scanners.trace import scan_trace
 
 __all__ = [
+    "scan_a2a",
     "scan_api",
     "scan_auto",
+    "scan_gateway",
+    "scan_guardrails",
     "scan_infra",
     "scan_mcp",
     "scan_model",

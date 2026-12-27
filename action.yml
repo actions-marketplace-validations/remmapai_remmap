@@ -11,7 +11,7 @@ inputs:
     required: false
     default: "."
   subcommand:
-    description: "RemMap subcommand (scan, snowflake, mcp, skill, model, trace, api, infra, site)"
+    description: "RemMap subcommand (scan, snowflake, mcp, skill, model, trace, api, infra, a2a, gateway, guardrails, site)"
     required: false
     default: "scan"
   format:

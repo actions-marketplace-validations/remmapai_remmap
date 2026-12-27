@@ -1,0 +1,18 @@
+# Changelog
+
+## 0.3.0 (unreleased)
+
+### Added
+
+- remmap a2a audits A2A Agent Cards and multi-agent manifests (A2A001-A2A010), including A2A v1 cards that publish endpoints in supportedInterfaces and bind authentication with securityRequirements.
+- remmap gateway audits LiteLLM-style LLM gateway and router configs (GWY001-GWY006) for hardcoded credentials, disabled TLS verification, explicitly empty proxy authentication, cleartext upstreams, wildcard CORS, and prompt logging without redaction.
+- remmap guardrails audits NeMo Guardrails-style configs (GRD001-GRD003) for explicitly empty input or output rail flows, an empty rails section, and prompt-injection detection set to false.
+- The unified remmap scan pass and the GitHub Action subcommand input run the new scanners.
+
+### Improved
+
+- Findings now carry their MITRE ATLAS technique IDs.
+- map_framework ranks direct rule-ID matches ahead of framework-tag matches before the result cap, so a specific rule is not pushed out by newer rules that share a framework tag.
+- Gateway checks ignore environment references, documentation placeholders, short demo sk- tokens, and demo database passwords, and skip test, fixture, and workflow paths.
+- Cleartext HTTP to a single-label service name or an internal DNS suffix is treated as local for gateway upstreams.
+- Guardrails checks no longer treat dialog-only, tool-call, or nested provider settings as missing input or output rails.

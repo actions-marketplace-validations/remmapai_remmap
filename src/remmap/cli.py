@@ -13,6 +13,9 @@ from remmap.formatters import SUPPORTED_FORMATS, format_result
 from remmap.mcp_server import run_stdio_server
 from remmap.rules import list_rules
 from remmap.scanners import (
+    scan_a2a,
+    scan_gateway,
+    scan_guardrails,
     scan_api,
     scan_auto,
     scan_infra,
@@ -71,6 +74,9 @@ def build_parser() -> argparse.ArgumentParser:
         ("trace", "Audit AI agent traces & OTLP spans for prompt injection, PII & exfiltration."),
         ("api", "Audit OpenAPI / Swagger specifications for auth, SSRF & webhook risks."),
         ("infra", "Audit GitHub Actions, Kubernetes, Terraform, Dockerfiles, TLS & network configs."),
+        ("a2a", "Audit A2A Agent Cards and multi-agent manifests for transport, auth, signature & injection risks."),
+        ("gateway", "Audit LLM gateway / AI router configs (LiteLLM-style) for secrets, TLS, auth, CORS & prompt logging."),
+        ("guardrails", "Audit NeMo Guardrails-style configs for explicitly empty input/output rails & disabled prompt-injection detection."),
     ]
     for name, help_text in path_commands:
         p = sub.add_parser(name, help=help_text)
@@ -170,6 +176,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "trace": scan_trace,
         "api": scan_api,
         "infra": scan_infra,
+        "a2a": scan_a2a,
+        "gateway": scan_gateway,
+        "guardrails": scan_guardrails,
     }
 
     if args.subcommand == "site":
