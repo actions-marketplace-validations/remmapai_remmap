@@ -1231,7 +1231,7 @@ _register(
 
 
 # ---------------------------------------------------------------------------
-# Guardrails Configuration Auditor (GRD001 - GRD003)
+# Guardrails Configuration Auditor (GRD001 - GRD010)
 # ---------------------------------------------------------------------------
 _register(
     RuleMetadata(
@@ -1266,6 +1266,83 @@ _register(
         cwe=("CWE-693",),
         owasp_agentic=("ASI01",),
         mitre_atlas=("AML.T0051",),
+    ),
+    RuleMetadata(
+        rule_id="GRD004",
+        scanner="guardrails",
+        title="Bedrock Guardrail Prompt Attack Filter Not Enforced",
+        description="An Amazon Bedrock guardrail defines a PROMPT_ATTACK content filter but sets its input strength to NONE, disables input evaluation, or sets the input action to NONE, so prompt attacks are not blocked.",
+        severity=Severity.HIGH,
+        remediation="Set the PROMPT_ATTACK filter input_strength to LOW, MEDIUM, or HIGH, keep input evaluation enabled, and use the BLOCK input action.",
+        cwe=("CWE-693",),
+        owasp_agentic=("ASI01",),
+        mitre_atlas=("AML.T0051", "AML.T0054"),
+    ),
+    RuleMetadata(
+        rule_id="GRD005",
+        scanner="guardrails",
+        title="Bedrock Guardrail Content Filter Disabled on Input and Output",
+        description="An Amazon Bedrock guardrail content filter (sexual, violence, hate, insults, or misconduct) is set to NONE strength, disabled, or detect-only on both prompts and responses.",
+        severity=Severity.MEDIUM,
+        remediation="Set the content filter strength above NONE for prompts and responses, keep evaluation enabled, and use the BLOCK action.",
+        cwe=("CWE-693",),
+        owasp_agentic=("ASI01",),
+        mitre_atlas=("AML.T0054",),
+    ),
+    RuleMetadata(
+        rule_id="GRD006",
+        scanner="guardrails",
+        title="Bedrock Guardrail Sensitive Information Filter Takes No Action",
+        description="An Amazon Bedrock guardrail PII entity or regex filter is set to action NONE or disabled for both input and output, so detected sensitive information is neither blocked nor anonymized.",
+        severity=Severity.MEDIUM,
+        remediation="Set the sensitive information filter action to BLOCK or ANONYMIZE for inputs and outputs.",
+        cwe=("CWE-200",),
+        owasp_agentic=("ASI06",),
+        mitre_atlas=("AML.T0057",),
+    ),
+    RuleMetadata(
+        rule_id="GRD007",
+        scanner="guardrails",
+        title="Model Armor Prompt Injection and Jailbreak Filter Disabled",
+        description="A Google Cloud Model Armor template or floor setting sets the prompt injection and jailbreak filter enforcement to DISABLED.",
+        severity=Severity.HIGH,
+        remediation="Set pi_and_jailbreak_filter_settings.filter_enforcement to ENABLED and choose a confidence level appropriate for the workload.",
+        cwe=("CWE-693",),
+        owasp_agentic=("ASI01",),
+        mitre_atlas=("AML.T0051", "AML.T0054"),
+    ),
+    RuleMetadata(
+        rule_id="GRD008",
+        scanner="guardrails",
+        title="Model Armor Enforcement Set to Inspect Only or Disabled",
+        description="A Google Cloud Model Armor template uses enforcement_type INSPECT_ONLY, or a floor setting disables enforcement or uses inspect-only mode, so detections are logged but requests are not blocked.",
+        severity=Severity.MEDIUM,
+        remediation="Use enforcement_type INSPECT_AND_BLOCK for templates, keep floor setting enforcement enabled, and use inspect-and-block mode unless monitoring is intentional.",
+        cwe=("CWE-693",),
+        owasp_agentic=("ASI01",),
+        mitre_atlas=("AML.T0051",),
+    ),
+    RuleMetadata(
+        rule_id="GRD009",
+        scanner="guardrails",
+        title="Azure AI Content Filter Disabled",
+        description="An Azure AI content filter policy disables a content filter, so that category is not evaluated for prompts or completions.",
+        severity=Severity.HIGH,
+        remediation="Enable the content filter (filter_enabled or enabled = true) for each harm category and prompt shield.",
+        cwe=("CWE-693",),
+        owasp_agentic=("ASI01",),
+        mitre_atlas=("AML.T0054",),
+    ),
+    RuleMetadata(
+        rule_id="GRD010",
+        scanner="guardrails",
+        title="Azure AI Content Filter Annotates Without Blocking",
+        description="An Azure AI content filter policy leaves a filter enabled but turns blocking off or sets its action to annotate only, so detected content is reported but not blocked.",
+        severity=Severity.MEDIUM,
+        remediation="Turn blocking on (block_enabled or blocking = true) or set the filter action to BLOCKING.",
+        cwe=("CWE-693",),
+        owasp_agentic=("ASI01",),
+        mitre_atlas=("AML.T0054",),
     ),
 )
 

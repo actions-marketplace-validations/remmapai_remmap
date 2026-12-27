@@ -8,6 +8,7 @@
 - remmap gateway audits LiteLLM-style LLM gateway and router configs (GWY001-GWY006) for hardcoded credentials, disabled TLS verification, explicitly empty proxy authentication, cleartext upstreams, wildcard CORS, and prompt logging without redaction.
 - remmap guardrails audits NeMo Guardrails-style configs (GRD001-GRD003) for explicitly empty input or output rail flows, an empty rails section, and prompt-injection detection set to false.
 - The unified remmap scan pass and the GitHub Action subcommand input run the new scanners.
+- remmap guardrails also audits cloud provider guardrail configuration (GRD004-GRD010): Amazon Bedrock Guardrails in Terraform and CloudFormation, Google Cloud Model Armor templates and floor settings in Terraform and JSON/YAML exports, and Azure AI content filter policies in Terraform, Bicep, and ARM. It reports prompt attack filters that are not enforced on input, content filters disabled on both input and output, sensitive information filters that take no action, Model Armor prompt injection and jailbreak filters set to DISABLED, Model Armor inspect-only or disabled enforcement, and Azure AI content filters that are disabled or annotate only. Values supplied through variables, references, or conditional expressions are treated as unresolved and are not reported.
 
 ### Improved
 

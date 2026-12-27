@@ -76,7 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("infra", "Audit GitHub Actions, Kubernetes, Terraform, Dockerfiles, TLS & network configs."),
         ("a2a", "Audit A2A Agent Cards and multi-agent manifests for transport, auth, signature & injection risks."),
         ("gateway", "Audit LLM gateway / AI router configs (LiteLLM-style) for secrets, TLS, auth, CORS & prompt logging."),
-        ("guardrails", "Audit NeMo Guardrails-style configs for explicitly empty input/output rails & disabled prompt-injection detection."),
+        ("guardrails", "Audit NeMo Guardrails-style configs & cloud guardrails (Bedrock, Model Armor, Azure AI content filters)."),
     ]
     for name, help_text in path_commands:
         p = sub.add_parser(name, help=help_text)

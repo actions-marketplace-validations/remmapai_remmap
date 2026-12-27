@@ -1,4 +1,9 @@
-"""Guardrails configuration auditor for NeMo Guardrails-style config files (GRD001 - GRD003)."""
+"""Guardrails configuration auditor (GRD001 - GRD010).
+
+Audits NeMo Guardrails-style config files (GRD001 - GRD003) and cloud provider
+guardrail configuration for Amazon Bedrock, Google Cloud Model Armor, and Azure
+AI content filter policies (GRD004 - GRD010).
+"""
 
 from __future__ import annotations
 
@@ -7,6 +12,11 @@ from pathlib import Path
 
 from remmap.models import Finding, ScanResult
 from remmap.rules import make_finding
+from remmap.scanners.cloud_guardrails import (
+    CLOUD_GUARDRAIL_EXTS,
+    audit_cloud_guardrails_text,
+    has_cloud_guardrail_marker,
+)
 from remmap.scanners.common import (
     deduplicate_findings,
     iter_files,
@@ -129,22 +139,39 @@ def audit_guardrails_text(text: str, rel: str) -> list[Finding]:
     return findings
 
 
+def is_cloud_guardrails_file(path: Path, text: str | None = None) -> bool:
+    if path.suffix.lower() not in CLOUD_GUARDRAIL_EXTS:
+        return False
+    if text is None:
+        text = safe_read_text(path)
+    return bool(text) and has_cloud_guardrail_marker(text)
+
+
 def scan_guardrails(target: str | Path) -> ScanResult:
-    """Audit NeMo Guardrails-style configuration files."""
+    """Audit NeMo Guardrails-style configs and cloud provider guardrail configuration."""
     result = ScanResult(subcommand="guardrails", target=str(target), scanners_run=["guardrails"])
     root = Path(target)
     if not root.exists():
         result.errors.append(f"Target does not exist: {target}")
         return result
     for path in iter_files(root):
-        if path.suffix.lower() not in _EXTS:
+        suffix = path.suffix.lower()
+        is_yaml = suffix in _EXTS
+        is_cloud_ext = suffix in CLOUD_GUARDRAIL_EXTS
+        if not (is_yaml or is_cloud_ext):
             continue
         text = safe_read_text(path)
         if not text:
             continue
-        if root.is_dir() and not is_guardrails_file(path, text):
-            continue
-        result.files_scanned += 1
-        result.findings.extend(audit_guardrails_text(text, rel_target(path, root)))
+        rel = rel_target(path, root)
+        scanned = False
+        if is_yaml and (root.is_file() or is_guardrails_file(path, text)):
+            result.findings.extend(audit_guardrails_text(text, rel))
+            scanned = True
+        if is_cloud_ext and has_cloud_guardrail_marker(text):
+            result.findings.extend(audit_cloud_guardrails_text(path, text, rel))
+            scanned = True
+        if scanned:
+            result.files_scanned += 1
     result.findings = deduplicate_findings(result.findings)
     return result

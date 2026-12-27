@@ -9,7 +9,7 @@ from remmap.scanners.a2a import is_a2a_file, scan_a2a
 from remmap.scanners.api import is_api_file, scan_api
 from remmap.scanners.common import deduplicate_findings, iter_files, safe_read_text
 from remmap.scanners.gateway import is_gateway_file, scan_gateway
-from remmap.scanners.guardrails import is_guardrails_file, scan_guardrails
+from remmap.scanners.guardrails import is_cloud_guardrails_file, is_guardrails_file, scan_guardrails
 from remmap.scanners.infra import is_infra_file, scan_infra
 from remmap.scanners.mcp import is_mcp_file, scan_mcp
 from remmap.scanners.model import is_model_file, scan_model
@@ -51,7 +51,7 @@ def scan_auto(target: str | Path) -> ScanResult:
             needed.add("a2a")
         if is_gateway_file(path, text):
             needed.add("gateway")
-        if is_guardrails_file(path, text):
+        if is_guardrails_file(path, text) or is_cloud_guardrails_file(path, text):
             needed.add("guardrails")
 
     scanner_order = [
