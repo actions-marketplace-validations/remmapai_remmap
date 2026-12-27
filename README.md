@@ -22,7 +22,7 @@ docker run --rm -v "$PWD:/workspace" ghcr.io/remmapai/remmap scan /workspace
 | :--- | :--- | :--- |
 | `remmap scan <path>` | Auto-detect and run all applicable scanners in one pass | All 94 rules |
 | `remmap snowflake <path>` | Snowflake SQL/DDL, Terraform, Cortex, Managed MCP, RSS & `ACCOUNT_USAGE` posture | `SNW001`–`SNW028` (28) |
-| `remmap mcp <path>` | MCP configs, OAuth/PKCE, Origin/CORS, SSRF, tool poisoning & rug-pull checks | `MCP001`–`MCP012` (12) |
+| `remmap mcp <path>` | MCP configs, OAuth/PKCE, Origin/CORS, SSRF, tool poisoning & rug-pull checks | `MCP001`–`MCP016` (16, incl. Code-Mode) |
 | `remmap skill <path>` | `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules` prompt-injection & exfil | `SKL001`–`SKL010` (10) |
 | `remmap model <path>` | Magic-byte checks, pickle opcodes, SafeTensors, GGUF, ONNX, Keras & HF configs | `MDL001`–`MDL010` (10) |
 | `remmap trace <path>` | Agent execution traces & OTLP spans (injection, PII, secrets, loops, SSRF) | `TRC001`–`TRC008` (8) |
@@ -30,6 +30,36 @@ docker run --rm -v "$PWD:/workspace" ghcr.io/remmapai/remmap scan /workspace
 | `remmap infra <path>` | GitHub Actions, Kubernetes, Terraform, Dockerfiles, TLS & network configs | `INF001`–`INF010` (10) |
 | `remmap site <url>` | Public domain/URL security headers & agent discovery with strict SSRF blocking | `SIT001`–`SIT008` (8) |
 | `remmap rules` | List all built-in rules with OWASP Agentic, OWASP MCP & CWE mappings | — |
+
+## Built-in MCP Server (`remmap mcp`)
+
+Run RemMap directly inside **Claude Desktop**, **Claude Code**, or **Cursor** as a zero-API-key stdio MCP server—4 compact, Code-Mode-friendly orchestrator tools (no 27-tool context bloat):
+
+- `triage_advisory(query, refresh=False)` — Correlates a CVE ID or AI/MCP keyword across NVD 2.0, FIRST EPSS, CISA KEV, the live [RemMap AI/MCP Threat Feed](https://remmap.com/threats.json), and MITRE ATLAS / OWASP crosswalk with local SQLite caching.
+- `scan_repo(path, min_severity="medium")` — Runs all 98+ RemMap static security rules locally (including Code-Mode / dynamic-execution rules `MCP013`–`MCP016`).
+- `audit_site(url)` — Audits public agent-readiness (`/llms.txt`, `/.well-known/agent.json`, `/.well-known/mcp.json`, `/robots.txt`) and security headers with strict SSRF, private-IP, localhost, and Tailscale blocking.
+- `map_framework(query)` — Instant offline lookup across MITRE ATLAS, OWASP Agentic Top 10, OWASP MCP Top 10, OWASP LLM Top 10, and matching RemMap rules.
+
+### Claude Desktop / Claude Code / Cursor Config
+
+```json
+{
+  "mcpServers": {
+    "remmap": {
+      "command": "uvx",
+      "args": ["remmap", "mcp"]
+    }
+  }
+}
+```
+
+Or if installed via `pip install remmap`:
+
+```bash
+remmap mcp
+```
+
+> Scanning MCP configs from the CLI still works identically: pass a path or flag (e.g. `remmap mcp . --format sarif`).
 
 ## Output Formats & CI Gating
 
@@ -71,7 +101,7 @@ Ready-to-run Snowflake SQL templates in [`integrations/snowflake/`](integrations
 ```yaml
 repos:
   - repo: https://github.com/remmapai/remmap
-    rev: v0.1.0
+    rev: v0.2.0
     hooks:
       - id: remmap-scan
 ```

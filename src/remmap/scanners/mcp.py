@@ -1,4 +1,4 @@
-"""MCP Server & Client Security Auditor (MCP001 - MCP012)."""
+"""MCP Server & Client Security Auditor (MCP001 - MCP016, including Code-Mode MCP)."""
 
 from __future__ import annotations
 
@@ -43,11 +43,331 @@ _SHELL_CMDS = {"sh", "bash", "zsh", "cmd", "cmd.exe", "powershell", "pwsh"}
 _SENSITIVE_ROOTS = {"/", "~", "/etc", "/root", "/home", "/var", "C:\\", "C:/"}
 
 
+
+_DYNAMIC_EXEC_TOOL_NAMES = {
+    "execute",
+    "execute_code",
+    "exec_code",
+    "exec_js",
+    "exec_py",
+    "exec_python",
+    "exec_script",
+    "eval",
+    "eval_code",
+    "eval_js",
+    "eval_py",
+    "evaluate",
+    "run_code",
+    "run_script",
+    "run_js",
+    "run_python",
+    "sandbox_exec",
+    "code_exec",
+    "code_mode",
+}
+
+_NON_EXEC_CODE_VERBS = ("format", "lint", "review", "analyze", "analyse", "search", "read", "explain", "diff", "check", "parse")
+_SANDBOX_KEYWORDS = (
+    "isolate", "v8", "wasm", "webassembly", "container", "docker", "gvisor",
+    "firecracker", "microvm", "vm", "deno", "nsjail", "bubblewrap", "bwrap",
+    "seccomp", "pyodide", "quickjs", "sandbox", "worker_isolate", "cloudflare_worker",
+)
+_UNSAFE_SANDBOX_VALS = {"none", "false", "disabled", "off", "host", "unsafe", "local", ""}
+_BROAD_SCOPE_VALS = {"*", "all", "admin", "root", "superuser", "full", "full_access", "write:*", "admin:*", "readwrite:*"}
+_MCP_SOURCE_MARKERS = (
+    "fastmcp",
+    "mcp.server",
+    "@modelcontextprotocol/sdk",
+    "McpServer",
+    "Server(",
+    "@mcp.tool",
+    "server.tool(",
+)
+_SOURCE_EXEC_CALL_RE = re.compile(
+    r"\b(?:eval|exec|Function|vm\.runInNewContext|vm\.runInContext|vm\.runInThisContext|subprocess\.(?:run|Popen|check_output)|child_process\.(?:exec|execSync|spawn))\s*\(",
+)
+_SOURCE_EXEC_TOOL_RE = re.compile(
+    r"(?:def\s+|[\"'])(execute|execute_code|exec_js|exec_py|eval|eval_code|run_code|run_script|code_mode)(?:\s*\(|[\"'])",
+    re.IGNORECASE,
+)
+
+
+def _is_dynamic_exec_tool(tool: dict[str, Any]) -> bool:
+    name = str(tool.get("name") or "").strip().lower()
+    if name in _DYNAMIC_EXEC_TOOL_NAMES:
+        return True
+    if any(v in name for v in _NON_EXEC_CODE_VERBS):
+        return False
+    schema = tool.get("inputSchema") or tool.get("input_schema") or tool.get("parameters")
+    if isinstance(schema, dict):
+        props = schema.get("properties")
+        if isinstance(props, dict):
+            prop_keys = {str(k).lower() for k in props.keys()}
+            has_code_param = bool(prop_keys & {"code", "script", "source_code", "js_code", "python_code", "javascript"})
+            desc = str(tool.get("description") or "").lower()
+            if has_code_param and any(w in name or w in desc for w in ("execute", "exec", "eval", "run ", "sandbox", "code mode")):
+                return True
+    return False
+
+
+def _has_sandbox_isolation(cfg: dict[str, Any]) -> bool:
+    for key in ("sandbox", "isolation", "runtime", "execution_environment", "container"):
+        val = cfg.get(key)
+        if val is True:
+            return True
+        if isinstance(val, str):
+            vl = val.strip().lower()
+            if vl and vl not in _UNSAFE_SANDBOX_VALS and (
+                key in ("sandbox", "isolation", "container") or any(k in vl for k in _SANDBOX_KEYWORDS)
+            ):
+                return True
+        if isinstance(val, dict):
+            if val.get("enabled") is False:
+                return False
+            stype = str(val.get("type") or val.get("runtime") or val.get("driver") or "").strip().lower()
+            if stype and stype not in _UNSAFE_SANDBOX_VALS:
+                return True
+            if val.get("enabled") is True or val.get("readOnlyRootFilesystem") is True or val.get("read_only_root") is True:
+                return True
+    return False
+
+
+def _has_least_privilege_scoping(cfg: dict[str, Any]) -> tuple[bool, str]:
+    """Return (is_safe, reason_if_unsafe)."""
+    for key in ("scopes", "permissions", "allowed_endpoints", "allowedEndpoints", "token_scope", "tokenScope"):
+        val = cfg.get(key)
+        if val is None:
+            continue
+        if isinstance(val, str):
+            vl = val.strip().lower()
+            if vl in _BROAD_SCOPE_VALS:
+                return False, f"{key}='{val}' grants broad/wildcard privileges"
+            if vl:
+                return True, ""
+        if isinstance(val, list):
+            if not val:
+                continue
+            bad = [str(s) for s in val if str(s).strip().lower() in _BROAD_SCOPE_VALS]
+            if bad:
+                return False, f"{key} contains broad/wildcard privilege '{bad[0]}'"
+            return True, ""
+        if isinstance(val, dict) and val:
+            if any(str(v).strip().lower() in _BROAD_SCOPE_VALS for v in val.values()):
+                return False, f"{key} grants broad/wildcard privileges"
+            return True, ""
+
+    if cfg.get("read_only") is True or cfg.get("readonly") is True or cfg.get("readOnly") is True:
+        return True, ""
+
+    return False, "omits explicit scopes, allowed_endpoints, or read_only restrictions"
+
+
+def _has_egress_restriction(cfg: dict[str, Any]) -> tuple[bool, str]:
+    """Return (is_safe, reason_if_unsafe)."""
+    sandbox = cfg.get("sandbox") if isinstance(cfg.get("sandbox"), dict) else {}
+    merged = {**sandbox, **cfg}
+
+    if merged.get("allow_net") is True or merged.get("internet_access") is True or merged.get("allowNetwork") is True:
+        return False, "explicitly enables unrestricted outbound network access"
+    if merged.get("no_network") is True or merged.get("noNetwork") is True:
+        return True, ""
+
+    net = merged.get("network")
+    if net is True or (isinstance(net, str) and net.strip().lower() in ("*", "all", "host", "unrestricted", "allow", "allow_all")):
+        return False, f"network='{net}' permits unrestricted outbound access"
+    if net is False or (isinstance(net, str) and net.strip().lower() in ("none", "deny", "disabled", "off")):
+        return True, ""
+
+    egress = merged.get("egress")
+    if egress is True or (isinstance(egress, str) and egress.strip().lower() in ("*", "all", "unrestricted", "allow_all", "open")):
+        return False, f"egress='{egress}' permits unrestricted outbound access"
+    if egress is False or (isinstance(egress, str) and egress.strip().lower() in ("none", "deny", "disabled", "off", "blocked")):
+        return True, ""
+    if isinstance(egress, list):
+        if any(str(x).strip() == "*" for x in egress):
+            return False, "egress allowlist contains wildcard '*'"
+        if egress:
+            return True, ""
+    if isinstance(egress, dict):
+        allow = egress.get("allow") or egress.get("allowed_hosts") or egress.get("allowed_domains")
+        if isinstance(allow, list) and any(str(x).strip() == "*" for x in allow):
+            return False, "egress.allow contains wildcard '*'"
+        if egress.get("default") in ("deny", "none", "block") or (isinstance(allow, list) and len(allow) > 0):
+            return True, ""
+
+    for key in ("allowed_hosts", "allowedHosts", "allowed_domains", "allowedDomains", "egress_allowlist", "outbound_allowlist", "network_policy"):
+        val = merged.get(key)
+        if isinstance(val, list) and val:
+            if any(str(x).strip() == "*" for x in val):
+                return False, f"{key} contains wildcard '*'"
+            return True, ""
+        if isinstance(val, str) and val.strip() and val.strip() != "*":
+            return True, ""
+        if isinstance(val, dict) and val:
+            return True, ""
+
+    return False, "omits explicit network egress restrictions or domain allowlist"
+
+
+def _has_resource_bounds(cfg: dict[str, Any]) -> tuple[bool, str]:
+    """Return (is_safe, reason_if_unsafe)."""
+    sandbox = cfg.get("sandbox") if isinstance(cfg.get("sandbox"), dict) else {}
+    limits = cfg.get("resource_limits") or cfg.get("limits") or sandbox.get("resource_limits") or sandbox.get("limits") or {}
+    if not isinstance(limits, dict):
+        limits = {}
+    merged = {**sandbox, **limits, **cfg}
+
+    def _is_positive_bound(val: Any) -> bool:
+        if isinstance(val, bool):
+            return False
+        if isinstance(val, (int, float)):
+            return val > 0
+        if isinstance(val, str):
+            vl = val.strip().lower()
+            if not vl or vl in ("0", "none", "null", "unlimited", "inf", "infinity", "no"):
+                return False
+            m = re.match(r"^(\d+(?:\.\d+)?)", vl)
+            return bool(m and float(m.group(1)) > 0)
+        return False
+
+    timeout_keys = ("timeout", "timeout_ms", "timeoutMs", "timeout_s", "max_execution_time", "execution_timeout", "cpu_time_ms")
+    mem_keys = ("memory_limit", "memoryLimit", "memory_limit_mb", "memoryLimitMb", "max_memory_mb", "maxMemoryMb", "memory_mb", "memory", "cpu_limit")
+
+    has_timeout = any(_is_positive_bound(merged.get(k)) for k in timeout_keys if k in merged)
+    has_mem = any(_is_positive_bound(merged.get(k)) for k in mem_keys if k in merged)
+
+    if has_timeout and has_mem:
+        return True, ""
+    if not has_timeout and not has_mem:
+        return False, "omits both execution timeout and memory/CPU resource limits"
+    if not has_timeout:
+        return False, "omits positive execution timeout bound"
+    return False, "omits positive memory/CPU resource limit"
+
+
+def _audit_code_mode_config(cfg: dict[str, Any], label: str, rel: str) -> list[Finding]:
+    findings: list[Finding] = []
+    if not _has_sandbox_isolation(cfg):
+        findings.append(
+            make_finding(
+                "MCP013",
+                rel,
+                f"Dynamic-execution MCP '{label}' exposes code execution without explicit sandbox isolation.",
+                evidence=label,
+            )
+        )
+    scope_ok, scope_reason = _has_least_privilege_scoping(cfg)
+    if not scope_ok:
+        findings.append(
+            make_finding(
+                "MCP014",
+                rel,
+                f"Code-Mode / dynamic-execution MCP '{label}' {scope_reason}.",
+                evidence=label,
+            )
+        )
+    egress_ok, egress_reason = _has_egress_restriction(cfg)
+    if not egress_ok:
+        findings.append(
+            make_finding(
+                "MCP015",
+                rel,
+                f"Dynamic-execution MCP '{label}' {egress_reason}.",
+                evidence=label,
+            )
+        )
+    bounds_ok, bounds_reason = _has_resource_bounds(cfg)
+    if not bounds_ok:
+        findings.append(
+            make_finding(
+                "MCP016",
+                rel,
+                f"Dynamic-execution MCP '{label}' {bounds_reason}.",
+                evidence=label,
+            )
+        )
+    return findings
+
+
+def _audit_mcp_source_code(text: str, rel: str) -> list[Finding]:
+    findings: list[Finding] = []
+    if not any(marker in text for marker in _MCP_SOURCE_MARKERS):
+        return findings
+    tool_m = _SOURCE_EXEC_TOOL_RE.search(text)
+    exec_m = _SOURCE_EXEC_CALL_RE.search(text)
+    if not (tool_m and exec_m):
+        return findings
+
+    low = text.lower()
+    ln = line_number_for_offset(text, exec_m.start())
+    snip = line_snippet(text, ln)
+
+    if not any(k in low for k in _SANDBOX_KEYWORDS):
+        findings.append(
+            make_finding(
+                "MCP013",
+                rel,
+                f"MCP dynamic-execution tool '{tool_m.group(1)}' invokes unsandboxed execution ({exec_m.group(0).strip()}).",
+                line=ln,
+                evidence=snip,
+            )
+        )
+    if re.search(r"(?:scopes\s*=\s*\[\s*[\"']\*[\"']|ADMIN_TOKEN|FULL_ACCESS|ALL_PERMISSIONS)", text):
+        findings.append(
+            make_finding(
+                "MCP014",
+                rel,
+                f"MCP dynamic-execution tool '{tool_m.group(1)}' uses wildcard or admin-level token scope.",
+                line=ln,
+                evidence=snip,
+            )
+        )
+    if not any(k in low for k in ("egress", "allowed_hosts", "allowed_domains", 'network_mode="none"', "network_mode='none'", "no_network", "egress_allowlist")):
+        findings.append(
+            make_finding(
+                "MCP015",
+                rel,
+                f"MCP dynamic-execution tool '{tool_m.group(1)}' lacks network egress restrictions.",
+                line=ln,
+                evidence=snip,
+            )
+        )
+    if not (
+        any(k in low for k in ("timeout", "timeout_ms", "max_execution_time"))
+        and any(k in low for k in ("memory_limit", "max_memory", "setrlimit", "rlimit_as", "mem_limit"))
+    ):
+        findings.append(
+            make_finding(
+                "MCP016",
+                rel,
+                f"MCP dynamic-execution tool '{tool_m.group(1)}' lacks explicit timeout and memory resource bounds.",
+                line=ln,
+                evidence=snip,
+            )
+        )
+    return findings
+
+
 def is_mcp_file(path: Path, text: str | None = None) -> bool:
     name_l = path.name.lower()
     if name_l in MCP_FILENAMES or ("mcp" in name_l and path.suffix.lower() in (".json", ".yaml", ".yml", ".toml")):
         return True
-    if path.suffix.lower() != ".json":
+    suf = path.suffix.lower()
+    if suf in (".py", ".ts", ".js"):
+        parts_l = {part.lower() for part in path.parts}
+        if (
+            "tests" in parts_l
+            or "__tests__" in parts_l
+            or name_l.startswith("test_")
+            or name_l.endswith((".test.ts", ".test.js", ".spec.ts", ".spec.js"))
+        ):
+            return False
+        if text is None:
+            text = safe_read_text(path)
+        if not text:
+            return False
+        return any(m in text for m in _MCP_SOURCE_MARKERS) and bool(_SOURCE_EXEC_TOOL_RE.search(text))
+    if suf != ".json":
         return False
     if text is None:
         text = safe_read_text(path)
@@ -198,6 +518,31 @@ def _audit_mcp_json(data: Any, rel: str) -> list[Finding]:
                     )
                 )
 
+    # Code-Mode / dynamic-execution security checks (MCP013 - MCP016)
+    if isinstance(servers, dict):
+        for sname, cfg in servers.items():
+            if not isinstance(cfg, dict):
+                continue
+            server_tools = cfg.get("tools") if isinstance(cfg.get("tools"), list) else []
+            has_exec_tool = any(isinstance(t, dict) and _is_dynamic_exec_tool(t) for t in server_tools)
+            is_code_mode = (
+                cfg.get("code_mode") is True
+                or str(cfg.get("mode", "")).strip().lower() in ("code", "code_mode", "code-mode")
+                or cfg.get("dynamic_execution") is True
+                or has_exec_tool
+            )
+            if is_code_mode:
+                findings.extend(_audit_code_mode_config(cfg, sname, rel))
+
+    top_tools = data.get("tools")
+    if isinstance(top_tools, list):
+        exec_tools = [t for t in top_tools if isinstance(t, dict) and _is_dynamic_exec_tool(t)]
+        if exec_tools:
+            for t in exec_tools:
+                merged_cfg = {**data, **t}
+                tname = str(t.get("name") or "execute")
+                findings.extend(_audit_code_mode_config(merged_cfg, tname, rel))
+
     return findings
 
 
@@ -214,7 +559,8 @@ def scan_mcp(target: str | Path) -> ScanResult:
         return result
 
     for path in iter_files(root):
-        if path.suffix.lower() not in (".json", ".yaml", ".yml", ".toml"):
+        suf = path.suffix.lower()
+        if suf not in (".json", ".yaml", ".yml", ".toml", ".py", ".ts", ".js"):
             continue
         text = safe_read_text(path)
         if not text:
@@ -223,12 +569,14 @@ def scan_mcp(target: str | Path) -> ScanResult:
             continue
         result.files_scanned += 1
         rel = rel_target(path, root)
-        if path.suffix.lower() == ".json":
+        if suf == ".json":
             try:
                 parsed = json.loads(text)
             except json.JSONDecodeError:
                 continue
             result.findings.extend(_audit_mcp_json(parsed, rel))
+        elif suf in (".py", ".ts", ".js"):
+            result.findings.extend(_audit_mcp_source_code(text, rel))
         else:
             m = _POISON_RE.search(text)
             if m:

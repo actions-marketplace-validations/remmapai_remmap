@@ -1,0 +1,828 @@
+"""RemMap built-in MCP stdio server (JSON-RPC 2.0, zero external dependencies).
+
+Run with:
+    remmap mcp
+    uvx remmap mcp
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import os
+import re
+import sqlite3
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, TextIO
+
+from remmap import __version__
+from remmap.frameworks import crosswalk_for_context, lookup_framework
+from remmap.models import Severity
+from remmap.scanners.auto import scan_auto
+from remmap.scanners.common import validate_public_url
+from remmap.scanners.site import _SafeRedirectHandler, scan_site
+
+PROTOCOL_VERSION = "2024-11-05"
+NVD_API_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+EPSS_API_URL = "https://api.first.org/data/v1/epss"
+CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+REMMAP_THREATS_URL = "https://remmap.com/threats.json"
+
+_CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
+_QUERY_TTL_SECONDS = 6 * 3600
+_FEED_TTL_SECONDS = 12 * 3600
+
+HttpGetter = Callable[[str], tuple[int, str]]
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """Create a strictly verified SSLContext, falling back to system CA bundle on macOS if needed."""
+    ctx = ssl.create_default_context()
+    paths = ssl.get_default_verify_paths()
+    if not paths.cafile and not paths.capath:
+        for candidate in ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"):
+            if os.path.exists(candidate):
+                ctx.load_verify_locations(cafile=candidate)
+                break
+    return ctx
+
+
+def _default_http_get(url: str, timeout: float = 8.0) -> tuple[int, str]:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": f"RemMap/{__version__} (+https://remmap.com)",
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
+            body = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+            return resp.status, body
+    except urllib.error.HTTPError as exc:
+        body = exc.read(65536).decode("utf-8", errors="replace") if exc.fp else ""
+        return exc.code, body
+
+
+class TriageCache:
+    """Lightweight SQLite cache for CVE triage and public threat feeds."""
+
+    def __init__(self, cache_dir: str | Path | None = None) -> None:
+        base = Path(
+            cache_dir
+            or os.environ.get("REMMAP_CACHE_DIR")
+            or (Path.home() / ".cache" / "remmap")
+        )
+        base.mkdir(parents=True, exist_ok=True)
+        self.db_path = base / "triage.db"
+        self._init_db()
+
+    def _init_db(self) -> None:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cache (
+                    key TEXT PRIMARY KEY,
+                    payload TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+                """
+            )
+            conn.commit()
+
+    def get(self, key: str, ttl: float) -> Any | None:
+        now = time.time()
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT payload, updated_at FROM cache WHERE key = ?", (key,)
+            ).fetchone()
+        if not row:
+            return None
+        payload_s, updated_at = row
+        if now - float(updated_at) > ttl:
+            return None
+        try:
+            return json.loads(payload_s)
+        except json.JSONDecodeError:
+            return None
+
+    def get_stale(self, key: str) -> Any | None:
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT payload FROM cache WHERE key = ?", (key,)
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row[0])
+        except json.JSONDecodeError:
+            return None
+
+    def set(self, key: str, value: Any) -> None:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO cache (key, payload, updated_at) VALUES (?, ?, ?)",
+                (key, json.dumps(value), time.time()),
+            )
+            conn.commit()
+
+
+def _fetch_json_cached(
+    cache: TriageCache,
+    cache_key: str,
+    url: str,
+    ttl: float,
+    refresh: bool,
+    http_get: HttpGetter,
+) -> tuple[Any | None, str | None, bool]:
+    """Return (data, error_note, from_cache)."""
+    if not refresh:
+        cached = cache.get(cache_key, ttl)
+        if cached is not None:
+            return cached, None, True
+    try:
+        status, body = http_get(url)
+        if status == 200 and body:
+            parsed = json.loads(body)
+            cache.set(cache_key, parsed)
+            return parsed, None, False
+        stale = cache.get_stale(cache_key)
+        if stale is not None:
+            return stale, f"upstream HTTP {status}; served stale cache", True
+        return None, f"upstream HTTP {status}", False
+    except Exception as exc:
+        stale = cache.get_stale(cache_key)
+        if stale is not None:
+            return stale, f"upstream error ({exc}); served stale cache", True
+        return None, str(exc), False
+
+
+def _extract_nvd(data: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        return {}
+    vulns = data.get("vulnerabilities") or []
+    if not vulns:
+        return {"found": False}
+    cve = vulns[0].get("cve") or {}
+    cve_id = cve.get("id", "")
+    descriptions = cve.get("descriptions") or []
+    desc = next((d.get("value", "") for d in descriptions if d.get("lang") == "en"), "")
+    if not desc and descriptions:
+        desc = descriptions[0].get("value", "")
+
+    metrics = cve.get("metrics") or {}
+    cvss_score: float | None = None
+    cvss_severity: str | None = None
+    cvss_vector: str | None = None
+    for key in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+        arr = metrics.get(key)
+        if isinstance(arr, list) and arr:
+            cd = arr[0].get("cvssData") or {}
+            cvss_score = cd.get("baseScore")
+            cvss_severity = cd.get("baseSeverity") or arr[0].get("baseSeverity")
+            cvss_vector = cd.get("vectorString")
+            break
+
+    cwes: list[str] = []
+    for w in cve.get("weaknesses") or []:
+        for d in w.get("description") or []:
+            val = d.get("value", "")
+            if val.startswith("CWE-"):
+                cwes.append(val)
+
+    refs = [r.get("url") for r in (cve.get("references") or [])[:5] if r.get("url")]
+    return {
+        "found": True,
+        "cve_id": cve_id,
+        "published": cve.get("published"),
+        "last_modified": cve.get("lastModified"),
+        "description": desc[:600],
+        "cvss_score": cvss_score,
+        "cvss_severity": cvss_severity,
+        "cvss_vector": cvss_vector,
+        "cwes": sorted(set(cwes)),
+        "references": refs,
+        "total_results": data.get("totalResults", len(vulns)),
+    }
+
+
+def _extract_epss(data: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        return {}
+    rows = data.get("data") or []
+    if not rows:
+        return {"found": False}
+    row = rows[0]
+    try:
+        score = float(row.get("epss", 0.0))
+        percentile = float(row.get("percentile", 0.0))
+    except (TypeError, ValueError):
+        score, percentile = 0.0, 0.0
+    return {
+        "found": True,
+        "epss": round(score, 5),
+        "percentile": round(percentile, 5),
+        "date": row.get("date"),
+    }
+
+
+def _match_kev(kev_data: dict[str, Any] | None, query: str, is_cve: bool) -> dict[str, Any]:
+    if not isinstance(kev_data, dict):
+        return {"in_kev": False}
+    vulns = kev_data.get("vulnerabilities") or []
+    ql = query.lower()
+    if is_cve:
+        qu = query.upper()
+        for v in vulns:
+            if str(v.get("cveID", "")).upper() == qu:
+                return {
+                    "in_kev": True,
+                    "vendor_project": v.get("vendorProject"),
+                    "product": v.get("product"),
+                    "date_added": v.get("dateAdded"),
+                    "due_date": v.get("dueDate"),
+                    "known_ransomware": v.get("knownRansomwareCampaignUse"),
+                    "required_action": v.get("requiredAction"),
+                }
+        return {"in_kev": False}
+
+    matches = []
+    for v in vulns:
+        hay = " ".join(
+            str(v.get(k, ""))
+            for k in ("cveID", "vendorProject", "product", "vulnerabilityName", "shortDescription")
+        ).lower()
+        if ql in hay:
+            matches.append(
+                {
+                    "cve_id": v.get("cveID"),
+                    "product": v.get("product"),
+                    "vulnerability_name": v.get("vulnerabilityName"),
+                    "date_added": v.get("dateAdded"),
+                    "known_ransomware": v.get("knownRansomwareCampaignUse"),
+                }
+            )
+            if len(matches) >= 5:
+                break
+    return {"in_kev": bool(matches), "matches": matches}
+
+
+def _match_remmap_threats(feed: dict[str, Any] | None, query: str, is_cve: bool) -> dict[str, Any]:
+    if not isinstance(feed, dict):
+        return {"matched": False, "advisories": []}
+    advisories = feed.get("advisories") or []
+    ql = query.lower()
+    qu = query.upper()
+    hits = []
+    for adv in advisories:
+        adv_id = str(adv.get("id", ""))
+        aliases = [str(a) for a in (adv.get("aliases") or [])]
+        if is_cve:
+            if adv_id.upper() == qu or any(a.upper() == qu for a in aliases):
+                hits.append(adv)
+        else:
+            hay = " ".join(
+                [
+                    adv_id,
+                    " ".join(aliases),
+                    str(adv.get("title", "")),
+                    str(adv.get("package", "")),
+                    str(adv.get("summary", "")),
+                    str(adv.get("category", "")),
+                ]
+            ).lower()
+            if ql in hay:
+                hits.append(adv)
+        if len(hits) >= 5:
+            break
+
+    compact = [
+        {
+            "id": h.get("id"),
+            "aliases": h.get("aliases", [])[:3],
+            "title": str(h.get("title", ""))[:200],
+            "severity": h.get("severity"),
+            "package": h.get("package"),
+            "published_at": h.get("published_at"),
+            "url": h.get("url") or h.get("source_url"),
+        }
+        for h in hits
+    ]
+    return {
+        "matched": bool(compact),
+        "feed_total_advisories": feed.get("total_advisories"),
+        "advisories": compact,
+    }
+
+
+def _compute_priority(
+    nvd: dict[str, Any],
+    epss: dict[str, Any],
+    kev: dict[str, Any],
+    remmap_feed: dict[str, Any],
+) -> tuple[str, list[str]]:
+    reasons: list[str] = []
+    cvss = nvd.get("cvss_score")
+    epss_score = epss.get("epss")
+    in_kev = bool(kev.get("in_kev"))
+    feed_sevs = {str(a.get("severity", "")).lower() for a in remmap_feed.get("advisories", [])}
+
+    if in_kev:
+        reasons.append("Listed in CISA Known Exploited Vulnerabilities (KEV) catalog")
+    if isinstance(cvss, (int, float)) and cvss >= 9.0:
+        reasons.append(f"CVSS score {cvss} (>= 9.0 critical)")
+    if isinstance(epss_score, (int, float)) and epss_score >= 0.5:
+        reasons.append(f"High exploitation probability (EPSS {epss_score:.2%})")
+    if "critical" in feed_sevs:
+        reasons.append("Matched critical advisory in RemMap AI/MCP Threat Feed")
+
+    if in_kev or (isinstance(cvss, (int, float)) and cvss >= 9.0) or (isinstance(epss_score, (int, float)) and epss_score >= 0.5) or "critical" in feed_sevs:
+        return "CRITICAL", reasons
+
+    if isinstance(cvss, (int, float)) and cvss >= 7.0:
+        reasons.append(f"CVSS score {cvss} (>= 7.0 high)")
+    if isinstance(epss_score, (int, float)) and epss_score >= 0.1:
+        reasons.append(f"Elevated exploitation probability (EPSS {epss_score:.2%})")
+    if "high" in feed_sevs:
+        reasons.append("Matched high-severity advisory in RemMap AI/MCP Threat Feed")
+
+    if (isinstance(cvss, (int, float)) and cvss >= 7.0) or (isinstance(epss_score, (int, float)) and epss_score >= 0.1) or "high" in feed_sevs:
+        return "HIGH", reasons
+
+    if (isinstance(cvss, (int, float)) and cvss >= 4.0) or (isinstance(epss_score, (int, float)) and epss_score >= 0.02) or "medium" in feed_sevs:
+        reasons.append("Moderate CVSS/EPSS or medium-severity advisory match")
+        return "MEDIUM", reasons
+
+    reasons.append("No critical/high exploitation or CVSS signals found")
+    return "LOW", reasons
+
+
+def _build_remediation(
+    priority: str,
+    kev: dict[str, Any],
+    crosswalk: dict[str, list[str]],
+    is_cve: bool,
+    query: str,
+) -> list[str]:
+    steps: list[str] = []
+    if kev.get("in_kev") and kev.get("required_action"):
+        steps.append(f"CISA KEV required action: {kev['required_action']}")
+    elif priority in ("CRITICAL", "HIGH"):
+        steps.append(f"Prioritize patching or compensating controls immediately for {query}.")
+    else:
+        steps.append(f"Track {query} in normal patch cycle and verify affected package versions.")
+
+    if crosswalk.get("remmap_rules"):
+        rules_s = ", ".join(crosswalk["remmap_rules"][:6])
+        steps.append(f"Run 'remmap scan .' locally or in CI to check related static rules ({rules_s}).")
+    if not is_cve:
+        steps.append("Inspect MCP tool permissions, sandbox isolation, and pinned package versions across agent configs.")
+    return steps
+
+
+def triage_advisory(
+    query: str,
+    refresh: bool = False,
+    *,
+    http_get: HttpGetter | None = None,
+    cache_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Correlate a CVE ID or AI/MCP keyword across NVD, EPSS, CISA KEV, RemMap Threat Feed, and ATLAS/OWASP."""
+    q = query.strip()
+    if not q:
+        return {"error": "query must be a non-empty CVE ID or AI/MCP keyword."}
+
+    getter = http_get or _default_http_get
+    cache = TriageCache(cache_dir=cache_dir)
+    is_cve = bool(_CVE_RE.match(q))
+    norm_q = q.upper() if is_cve else q.lower()
+
+    nvd_url = (
+        f"{NVD_API_URL}?cveId={urllib.parse.quote(norm_q)}"
+        if is_cve
+        else f"{NVD_API_URL}?keywordSearch={urllib.parse.quote(q)}&resultsPerPage=5"
+    )
+    epss_url = f"{EPSS_API_URL}?cve={urllib.parse.quote(norm_q)}" if is_cve else None
+
+    source_notes: dict[str, str] = {}
+    cache_hits: dict[str, bool] = {}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        fut_nvd = pool.submit(_fetch_json_cached, cache, f"nvd:{norm_q}", nvd_url, _QUERY_TTL_SECONDS, refresh, getter)
+        fut_epss = (
+            pool.submit(_fetch_json_cached, cache, f"epss:{norm_q}", epss_url, _QUERY_TTL_SECONDS, refresh, getter)
+            if epss_url
+            else None
+        )
+        fut_kev = pool.submit(_fetch_json_cached, cache, "feed:cisa_kev", CISA_KEV_URL, _FEED_TTL_SECONDS, refresh, getter)
+        fut_remmap = pool.submit(_fetch_json_cached, cache, "feed:remmap_threats", REMMAP_THREATS_URL, _FEED_TTL_SECONDS, refresh, getter)
+
+        nvd_raw, nvd_err, nvd_cached = fut_nvd.result()
+        epss_raw, epss_err, epss_cached = fut_epss.result() if fut_epss else (None, None, False)
+        kev_raw, kev_err, kev_cached = fut_kev.result()
+        remmap_raw, remmap_err, remmap_cached = fut_remmap.result()
+
+    if nvd_err:
+        source_notes["nvd"] = nvd_err
+    if epss_err:
+        source_notes["epss"] = epss_err
+    if kev_err:
+        source_notes["cisa_kev"] = kev_err
+    if remmap_err:
+        source_notes["remmap_threats"] = remmap_err
+
+    cache_hits = {
+        "nvd": nvd_cached,
+        "epss": epss_cached,
+        "cisa_kev": kev_cached,
+        "remmap_threats": remmap_cached,
+    }
+
+    nvd = _extract_nvd(nvd_raw)
+    epss = _extract_epss(epss_raw)
+    kev = _match_kev(kev_raw, q, is_cve)
+    remmap_feed = _match_remmap_threats(remmap_raw, q, is_cve)
+
+    context_text = " ".join(
+        [
+            q,
+            str(nvd.get("description", "")),
+            " ".join(str(a.get("title", "")) for a in remmap_feed.get("advisories", [])),
+        ]
+    )
+    crosswalk = crosswalk_for_context(cwes=nvd.get("cwes", []), text=context_text)
+    priority, reasons = _compute_priority(nvd, epss, kev, remmap_feed)
+    remediation = _build_remediation(priority, kev, crosswalk, is_cve, q)
+
+    return {
+        "query": q,
+        "query_type": "cve" if is_cve else "keyword",
+        "priority": priority,
+        "priority_reasons": reasons,
+        "nvd": nvd,
+        "epss": epss,
+        "cisa_kev": kev,
+        "remmap_threat_feed": remmap_feed,
+        "framework_crosswalk": crosswalk,
+        "remediation": remediation,
+        "cache_hits": cache_hits,
+        "source_notes": source_notes,
+    }
+
+
+def scan_repo_tool(path: str, min_severity: str = "medium") -> dict[str, Any]:
+    """Run RemMap's full static scanner on a local file or directory."""
+    try:
+        threshold = Severity(min_severity.lower())
+    except ValueError:
+        return {"error": f"Invalid min_severity '{min_severity}'. Use critical, high, medium, low, or info."}
+
+    res = scan_auto(path)
+    filtered = [f for f in res.findings if f.severity.rank >= threshold.rank]
+    filtered.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.target, f.line))
+
+    return {
+        "target": res.target,
+        "files_scanned": res.files_scanned,
+        "scanners_run": res.scanners_run,
+        "min_severity": threshold.value,
+        "summary": res.summary(),
+        "filtered_count": len(filtered),
+        "findings": [
+            {
+                "rule_id": f.rule_id,
+                "scanner": f.scanner,
+                "severity": f.severity.value,
+                "title": f.title,
+                "target": f.target,
+                "line": f.line,
+                "message": f.message,
+                "remediation": f.remediation,
+                "owasp_agentic": list(f.owasp_agentic),
+                "owasp_mcp": list(f.owasp_mcp),
+                "mitre_atlas": list(f.mitre_atlas),
+                "cwe": list(f.cwe),
+            }
+            for f in filtered[:50]
+        ],
+        "errors": res.errors,
+    }
+
+
+def _safe_probe_fetch(url: str) -> tuple[int, dict[str, str], str]:
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": f"RemMap/{__version__} (+https://remmap.com)"},
+        method="GET",
+    )
+    try:
+        with opener.open(req, timeout=8) as resp:
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            body = resp.read(32768).decode("utf-8", errors="replace")
+            return resp.status, headers, body
+    except urllib.error.HTTPError as exc:
+        headers = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
+        return exc.code, headers, ""
+
+
+def audit_site_tool(
+    url: str,
+    *,
+    fetcher: Callable[[str], tuple[int, dict[str, str], str]] | None = None,
+    resolve_dns: bool = True,
+) -> dict[str, Any]:
+    """Audit a public URL for agent discovery endpoints and security headers with strict SSRF blocking."""
+    target = url.strip()
+    if "://" not in target:
+        target = f"https://{target}"
+
+    ok, reason = validate_public_url(target, resolve_dns=resolve_dns)
+    if not ok:
+        return {
+            "url": target,
+            "blocked": True,
+            "error": f"Blocked target URL: {reason}",
+            "discovery": {},
+            "findings": [],
+        }
+
+    fetch = fetcher or _safe_probe_fetch
+    scan_res = scan_site(target, fetcher=fetch, resolve_dns=resolve_dns)
+
+    parsed = urllib.parse.urlparse(target)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+
+    discovery_paths = [
+        "/llms.txt",
+        "/.well-known/agent.json",
+        "/.well-known/mcp.json",
+        "/robots.txt",
+    ]
+    discovery: dict[str, dict[str, Any]] = {}
+    for ep in discovery_paths:
+        ep_url = f"{origin}{ep}"
+        try:
+            st, _hdrs, body = fetch(ep_url)
+            discovery[ep] = {
+                "status": st,
+                "present": st == 200 and bool(body.strip()),
+                "bytes": len(body.encode("utf-8")),
+            }
+        except Exception as exc:
+            discovery[ep] = {"status": None, "present": False, "error": str(exc)}
+
+    return {
+        "url": target,
+        "blocked": False,
+        "discovery": discovery,
+        "summary": scan_res.summary(),
+        "findings": [
+            {
+                "rule_id": f.rule_id,
+                "severity": f.severity.value,
+                "title": f.title,
+                "message": f.message,
+                "remediation": f.remediation,
+            }
+            for f in scan_res.findings
+        ],
+        "errors": scan_res.errors,
+    }
+
+
+MCP_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "triage_advisory",
+        "description": (
+            "Correlate a CVE ID (e.g. CVE-2024-3094) or AI/MCP keyword across NVD API 2.0, "
+            "FIRST EPSS, CISA KEV, RemMap AI/MCP Threat Feed, and MITRE ATLAS / OWASP Agentic & MCP "
+            "Top 10 crosswalk with local SQLite caching. Zero API keys required."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "CVE ID (e.g. CVE-2024-3094) or AI/MCP security keyword.",
+                },
+                "refresh": {
+                    "type": "boolean",
+                    "description": "Bypass local SQLite cache and fetch fresh upstream data (default: false).",
+                    "default": False,
+                },
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "scan_repo",
+        "description": (
+            "Run RemMap's unified static security scanner (MCP, Code-Mode, AI skills, ML models, "
+            "Snowflake, OpenAPI, traces, infra) on a local file or directory."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Local file or directory path to scan.",
+                },
+                "min_severity": {
+                    "type": "string",
+                    "enum": ["critical", "high", "medium", "low", "info"],
+                    "description": "Minimum severity to include in findings (default: medium).",
+                    "default": "medium",
+                },
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "audit_site",
+        "description": (
+            "Audit a public HTTP/HTTPS site for agent-readiness discovery (/llms.txt, "
+            "/.well-known/agent.json, /.well-known/mcp.json, /robots.txt) and security headers "
+            "with strict SSRF, private-IP, localhost, and Tailscale blocking."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "Public http(s) URL or domain to audit.",
+                },
+            },
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "map_framework",
+        "description": (
+            "Fast offline lookup across MITRE ATLAS, OWASP Agentic Top 10, OWASP MCP Top 10, "
+            "OWASP LLM Top 10, and matching RemMap static scanner rules."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Framework ID (e.g. ASI02, MCP05, AML.T0051, CWE-94) or security topic keyword.",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+]
+
+
+def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    if name == "triage_advisory":
+        query = str(arguments.get("query", "")).strip()
+        if not query:
+            return {"error": "Missing required argument: query"}, True
+        refresh = bool(arguments.get("refresh", False))
+        return triage_advisory(query, refresh=refresh), False
+
+    if name == "scan_repo":
+        path = str(arguments.get("path", "")).strip()
+        if not path:
+            return {"error": "Missing required argument: path"}, True
+        min_sev = str(arguments.get("min_severity", "medium"))
+        res = scan_repo_tool(path, min_severity=min_sev)
+        return res, "error" in res
+
+    if name == "audit_site":
+        url = str(arguments.get("url", "")).strip()
+        if not url:
+            return {"error": "Missing required argument: url"}, True
+        res = audit_site_tool(url)
+        return res, bool(res.get("blocked"))
+
+    if name == "map_framework":
+        query = str(arguments.get("query", "")).strip()
+        if not query:
+            return {"error": "Missing required argument: query"}, True
+        return lookup_framework(query), False
+
+    return {"error": f"Unknown tool: {name}"}, True
+
+
+def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
+    """Process one JSON-RPC 2.0 request/notification dict and return response dict (or None for notifications)."""
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    # Notifications have no 'id' and must not receive a response
+    if method == "notifications/initialized" or (msg_id is None and isinstance(method, str) and method.startswith("notifications/")):
+        return None
+
+    if method == "initialize":
+        client_proto = params.get("protocolVersion") if isinstance(params, dict) else None
+        proto = client_proto if isinstance(client_proto, str) and client_proto else PROTOCOL_VERSION
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {
+                "protocolVersion": proto,
+                "capabilities": {"tools": {}},
+                "serverInfo": {
+                    "name": "remmap",
+                    "version": __version__,
+                },
+            },
+        }
+
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": MCP_TOOLS}}
+
+    if method == "tools/call":
+        if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32602, "message": "Invalid params: 'name' is required."},
+            }
+        tool_name = params["name"]
+        tool_args = params.get("arguments") or {}
+        if not isinstance(tool_args, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32602, "message": "Invalid params: 'arguments' must be an object."},
+            }
+        try:
+            payload, is_err = _dispatch_tool(tool_name, tool_args)
+        except Exception as exc:
+            payload, is_err = {"error": str(exc)}, True
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {
+                "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                "structuredContent": payload,
+                "isError": is_err,
+            },
+        }
+
+    if msg_id is None:
+        return None
+
+    return {
+        "jsonrpc": "2.0",
+        "id": msg_id,
+        "error": {"code": -32601, "message": f"Method not found: {method}"},
+    }
+
+
+def run_stdio_server(
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+) -> int:
+    """Run the RemMap MCP server over newline-delimited JSON-RPC 2.0 stdio."""
+    in_stream = stdin or sys.stdin
+    out_stream = stdout or sys.stdout
+
+    for raw_line in in_stream:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError as exc:
+            err_resp = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": f"Parse error: {exc}"},
+            }
+            out_stream.write(json.dumps(err_resp) + "\n")
+            out_stream.flush()
+            continue
+
+        if not isinstance(msg, dict):
+            err_resp = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request: expected JSON object."},
+            }
+            out_stream.write(json.dumps(err_resp) + "\n")
+            out_stream.flush()
+            continue
+
+        resp = handle_jsonrpc_message(msg)
+        if resp is not None:
+            out_stream.write(json.dumps(resp) + "\n")
+            out_stream.flush()
+
+    return 0

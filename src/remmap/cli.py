@@ -10,6 +10,7 @@ from typing import Sequence
 
 from remmap import __version__
 from remmap.formatters import SUPPORTED_FORMATS, format_result
+from remmap.mcp_server import run_stdio_server
 from remmap.rules import list_rules
 from remmap.scanners import (
     scan_api,
@@ -26,18 +27,18 @@ from remmap.scanners import (
 FAIL_ON_CHOICES = ("critical", "high", "medium", "low", "none")
 
 
-def _add_common_flags(parser: argparse.ArgumentParser) -> None:
+def _add_common_flags(parser: argparse.ArgumentParser, *, default_format: str | None = "text", default_fail_on: str | None = "none") -> None:
     parser.add_argument(
         "-f",
         "--format",
         choices=SUPPORTED_FORMATS,
-        default="text",
+        default=default_format,
         help="Output format (default: text).",
     )
     parser.add_argument(
         "--fail-on",
         choices=FAIL_ON_CHOICES,
-        default="none",
+        default=default_fail_on,
         help="Exit with code 1 if any finding meets or exceeds this severity (default: none).",
     )
     parser.add_argument(
@@ -51,7 +52,7 @@ def _add_common_flags(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="remmap",
-        description="RemMap — Unified AI, MCP, Agentic & Snowflake Security CLI.",
+        description="RemMap — Unified AI, MCP, Agentic & Snowflake Security CLI and MCP Server.",
     )
     parser.add_argument(
         "-V",
@@ -65,7 +66,6 @@ def build_parser() -> argparse.ArgumentParser:
     path_commands = [
         ("scan", "Auto-detect and run all applicable RemMap scanners on a path."),
         ("snowflake", "Audit Snowflake SQL/DDL, Terraform, Cortex, Managed MCP & ACCOUNT_USAGE posture."),
-        ("mcp", "Audit MCP server/client configs, OAuth/PKCE, Origin, SSRF & tool manifests."),
         ("skill", "Audit AI agent skills, SKILL.md, .cursorrules & prompt-injection risks."),
         ("model", "Audit ML model artifacts (pickle, safetensors, GGUF, ONNX, Keras, HF configs)."),
         ("trace", "Audit AI agent traces & OTLP spans for prompt injection, PII & exfiltration."),
@@ -77,11 +77,35 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("target", nargs="?", default=".", help="File or directory to scan (default: .).")
         _add_common_flags(p)
 
+    # 'remmap mcp' with no target starts the built-in MCP stdio server (uvx remmap mcp);
+    # 'remmap mcp <path>' audits MCP server/client configs and Code-Mode manifests.
+    p_mcp = sub.add_parser(
+        "mcp",
+        help="Start built-in RemMap MCP stdio server (no args), or audit MCP configs when given a target path.",
+    )
+    p_mcp.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="Optional path to scan for MCP security issues; omit (or pass 'serve') to run MCP stdio server.",
+    )
+    p_mcp.add_argument(
+        "--serve",
+        action="store_true",
+        help="Explicitly run the RemMap MCP stdio server.",
+    )
+    _add_common_flags(p_mcp, default_format=None, default_fail_on=None)
+
+    sub.add_parser(
+        "serve",
+        help="Run the built-in RemMap MCP stdio server (alias for 'remmap mcp').",
+    )
+
     p_site = sub.add_parser("site", help="Audit a public URL for agent-readiness and security headers.")
     p_site.add_argument("url", help="Public http(s) URL or domain to check.")
     _add_common_flags(p_site)
 
-    p_rules = sub.add_parser("rules", help="List built-in RemMap security rules and OWASP mappings.")
+    p_rules = sub.add_parser("rules", help="List built-in RemMap security rules and OWASP/ATLAS mappings.")
     p_rules.add_argument("--scanner", default=None, help="Filter rules by scanner name.")
     p_rules.add_argument("-f", "--format", choices=("text", "json"), default="text")
 
@@ -91,6 +115,26 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.subcommand == "serve":
+        return run_stdio_server()
+
+    if args.subcommand == "mcp":
+        wants_server = (
+            args.serve
+            or args.target == "serve"
+            or (
+                args.target is None
+                and args.format is None
+                and args.fail_on is None
+                and args.output is None
+            )
+        )
+        if wants_server:
+            return run_stdio_server()
+        args.target = args.target or "."
+        args.format = args.format or "text"
+        args.fail_on = args.fail_on or "none"
 
     if args.subcommand == "rules":
         rules = list_rules(args.scanner)
@@ -104,6 +148,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "cwe": list(r.cwe),
                     "owasp_agentic": list(r.owasp_agentic),
                     "owasp_mcp": list(r.owasp_mcp),
+                    "mitre_atlas": list(r.mitre_atlas),
                     "help_uri": r.help_uri,
                 }
                 for r in rules
@@ -111,7 +156,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stdout.write(json.dumps(data, indent=2) + "\n")
         else:
             for r in rules:
-                tags = list(r.owasp_agentic) + list(r.owasp_mcp) + list(r.cwe)
+                tags = list(r.owasp_agentic) + list(r.owasp_mcp) + list(r.mitre_atlas) + list(r.cwe)
                 tag_s = f" [{', '.join(tags)}]" if tags else ""
                 sys.stdout.write(f"{r.rule_id} ({r.severity.value.upper():8s}) [{r.scanner}] {r.title}{tag_s}\n")
         return 0

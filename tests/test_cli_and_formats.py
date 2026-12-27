@@ -20,11 +20,11 @@ def test_version_flag(capsys):
     assert exc.value.code == 0
     out = capsys.readouterr().out.strip()
     assert out == f"remmap {__version__}"
-    assert __version__ == "0.1.1"
+    assert __version__ == "0.2.0"
 
 
 def test_rule_registry_counts_and_integrity():
-    assert len(RULES) >= 94
+    assert len(RULES) >= 98
     snw_rules = list_rules("snowflake")
     assert len(snw_rules) == 28
     for r in RULES.values():
