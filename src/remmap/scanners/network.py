@@ -147,5 +147,40 @@ def scan_network(target: str | Path) -> ScanResult:
                     )
                 )
 
+    # Deep vendor-aware router/switch/ACL/OSPF/BGP/PQC parity via _netconfig_audit (NET001-NET030)
+    from remmap.rules import RULES as _ALL_RULES
+    from remmap.rules_wave2 import NETCONFIG_STANDALONE_TO_FLAGSHIP
+    from remmap.scanners._netconfig_audit.engine import audit_paths as _nc_audit_paths
+    from remmap.scanners._netconfig_audit.parser import detect_vendor as _nc_detect_vendor
+
+    nc_paths: list[str] = []
+    for path in iter_files(root):
+        text = safe_read_text(path)
+        if text is None:
+            continue
+        if _nc_detect_vendor(text) != "unknown":
+            nc_paths.append(str(path))
+
+    if nc_paths:
+        nc_report = _nc_audit_paths(nc_paths)
+        seen_files = result.files_scanned
+        result.files_scanned = max(seen_files, len(nc_paths))
+        for item in nc_report.get("findings", []):
+            raw_id = str(item.get("rule_id", "") if isinstance(item, dict) else getattr(item, "rule_id", ""))
+            msg = str(item.get("message", "") if isinstance(item, dict) else getattr(item, "message", ""))
+            if raw_id == "NET000":
+                result.errors.append(msg)
+                continue
+            rid = NETCONFIG_STANDALONE_TO_FLAGSHIP.get(raw_id, raw_id)
+            if rid not in _ALL_RULES:
+                continue
+            fpath = str(item.get("file", "") if isinstance(item, dict) else getattr(item, "file", ""))
+            line = int((item.get("line") if isinstance(item, dict) else getattr(item, "line", 1)) or 1)
+            ev = str((item.get("evidence") or item.get("snippet") or "") if isinstance(item, dict) else (getattr(item, "evidence", "") or ""))[:200]
+            t = rel_target(Path(fpath), root) if fpath and Path(fpath).exists() else fpath
+            result.findings.append(
+                make_finding(rule_id=rid, message=msg, target=t, line=line, evidence=ev)
+            )
+
     result.findings = deduplicate_findings(result.findings)
     return result

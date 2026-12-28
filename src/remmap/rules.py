@@ -2006,6 +2006,10 @@ def make_finding(
 from remmap.rules_wave1 import WAVE1_RULES
 RULES.update(WAVE1_RULES)
 
+from remmap.rules_wave2 import WAVE2_RULES  # noqa: E402
+
+RULES.update(WAVE2_RULES)
+
 
 def get_rule(rule_id: str) -> RuleMetadata:
     return RULES[rule_id]

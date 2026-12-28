@@ -15,7 +15,7 @@ from remmap.fixer import run_fix
 def test_custom_rules_auto_discovery_explain_and_inline_ignore(tmp_path: Path, capsys) -> None:
     rules_file = tmp_path / ".remmap-rules.toml"
     rules_file.write_text(
-        """[[rules]]
+        r"""[[rules]]
 id = "ORG-001"
 title = "Disallow internal staging URLs"
 severity = "high"

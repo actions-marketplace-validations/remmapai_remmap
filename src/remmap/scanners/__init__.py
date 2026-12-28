@@ -16,6 +16,12 @@ from remmap.scanners.snowflake import scan_snowflake
 from remmap.scanners.dmarc import scan_dmarc
 from remmap.scanners.network import scan_network
 from remmap.scanners.sbom import scan_sbom
+from remmap.scanners.bgp import scan_bgp
+from remmap.scanners.dns import scan_dns
+from remmap.scanners.dnssec import scan_dnssec
+from remmap.scanners.firewall import scan_firewall
+from remmap.scanners.rpki import scan_rpki
+from remmap.scanners.tls import scan_tls
 from remmap.scanners.trace import scan_trace
 
 __all__ = [
@@ -35,5 +41,11 @@ __all__ = [
     "scan_dmarc",
     "scan_network",
     "scan_sbom",
+    "scan_bgp",
+    "scan_dns",
+    "scan_dnssec",
+    "scan_firewall",
+    "scan_rpki",
+    "scan_tls",
     "scan_trace",
 ]

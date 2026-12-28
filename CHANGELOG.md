@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.11.0] - 2026-12-28
+
+### Added (Wave 2 — Network, DNS, TLS & DMARC Full Rule-Parity Consolidation)
+- **571 built-in deterministic rules** (+180 deduplicated Wave 2 rules across the modular `network` module) and **16 MCP tools** (added `audit_network`), zero external dependencies.
+- **BGP Routing Auditor (`remmap bgp`, `BGP001`-`BGP024`)**: full FRR, BIRD, Cisco IOS/IOS-XE/NX-OS, Arista EOS, Juniper JunOS, and RPKI ROA snapshot parity.
+- **Deep Network Config Auditor (`remmap network`, `NET001`-`NET030`)**: preserved `NET001`-`NET008` and ported full Cisco/JunOS/PAN-OS parity (`NET009`-`NET030`) including OSPF, AAA, NTP, SSHv1, ACL shadow/redundancy/unused analysis, and Post-Quantum SSH/IKEv2 PPK checks.
+- **Firewall Policy Auditor (`remmap firewall`, `FW001`-`FW025`)**: full iptables, nftables, pf, UFW, Cisco ASA, Juniper SRX, Palo Alto PAN-OS, FortiGate, and AWS/Azure/GCP/Terraform security-group rule parity.
+- **DNS Security Auditor (`remmap dns`, `DNS001`-`DNS024`)**: BIND zone files, `named.conf`, Terraform DNS, JSON snapshots, and SSRF-protected `--live` DoH checks.
+- **Deep DMARC & TLS-RPT Auditor (`remmap dmarc`, `DMR001`-`DMR005` + `DMARC001`-`DMARC030`)**: full 30-rule parity across aggregate XML/gzip/zip, forensic RUF, SMTP TLS-RPT JSON, DMARCbis, ARC overrides, and XXE/billion-laughs protection.
+- **DNSSEC & DANE Auditor (`remmap dnssec`, `DNSSEC001`-`DNSSEC016`)**: offline JSON/zone snapshots and SSRF-protected `--live` DoH validation (AD flag, DS, DNSKEY, RRSIG expiry, NSEC3, CAA, DANE/TLSA, SPF/DMARC/MTA-STS).
+- **TLS & Post-Quantum Auditor (`remmap tls`, `TLS001`-`TLS030`)**: offline X.509 PEM/DER certificate chain + Nginx/Apache/HAProxy/Caddy/Envoy/Traefik config auditing and SSRF-protected `--live` endpoint probing.
+- **BGP RPKI/ROA Validator (`remmap rpki`, `RPKI001`-`RPKI009`)**: offline JSON/CSV/MRT announcement validation against ROAs and SSRF-protected `--live` origin validation.
+- **Strict SSRF Protection**: all live network checks (`dns`, `dnssec`, `tls`, `rpki`) are offline by default and block loopback, RFC 1918, link-local, metadata (`169.254.169.254`), and CGNAT (`100.64.0.0/10`) targets and resolvers.
+
 ## [0.10.0] - 2026-12-28
 
 ### Added — Wave 1 Full Rule-Parity Consolidation (391 rules, 9 modules, 15 MCP tools)

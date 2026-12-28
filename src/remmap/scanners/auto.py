@@ -24,6 +24,12 @@ from remmap.scanners.container import is_container_file, scan_container
 from remmap.scanners.iam import is_iam_file, scan_iam
 from remmap.scanners.k8s_iac import is_k8s_iac_file, scan_k8s_iac
 from remmap.scanners.license import is_license_file, scan_license
+from remmap.scanners.bgp import is_bgp_file, scan_bgp
+from remmap.scanners.firewall import is_firewall_file, scan_firewall
+from remmap.scanners.dns import is_dns_file, scan_dns
+from remmap.scanners.dnssec import is_dnssec_file, scan_dnssec
+from remmap.scanners.tls import is_tls_file, scan_tls
+from remmap.scanners.rpki import is_rpki_file, scan_rpki
 from remmap.scanners.trace import is_trace_file, scan_trace
 
 
@@ -80,6 +86,18 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
             needed.add("container")
         if is_license_file(path, text):
             needed.add("license")
+        if is_bgp_file(path, text):
+            needed.add("bgp")
+        if is_firewall_file(path, text):
+            needed.add("firewall")
+        if is_dns_file(path, text):
+            needed.add("dns")
+        if is_dnssec_file(path, text):
+            needed.add("dnssec")
+        if is_tls_file(path, text):
+            needed.add("tls")
+        if is_rpki_file(path, text):
+            needed.add("rpki")
 
     scanner_order = [
         ("snowflake", scan_snowflake),
@@ -101,6 +119,12 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
         ("ci", scan_ci),
         ("container", scan_container),
         ("license", scan_license),
+        ("bgp", scan_bgp),
+        ("firewall", scan_firewall),
+        ("dns", scan_dns),
+        ("dnssec", scan_dnssec),
+        ("tls", scan_tls),
+        ("rpki", scan_rpki),
     ]
 
     for name, fn in scanner_order:

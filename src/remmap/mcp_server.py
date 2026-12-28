@@ -835,6 +835,25 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "audit_network",
+        "description": "Run Wave 2 deep network security scanners (netconfig, bgp, firewall, dns, dmarc, dnssec, tls, rpki). Offline by default; live checks enforce strict SSRF/private-IP/Tailscale blocking.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "type": "string",
+                    "enum": ["netconfig", "bgp", "firewall", "dns", "dmarc", "dnssec", "tls", "rpki"],
+                    "description": "Network scanner mode to run.",
+                },
+                "target": {"type": "string", "description": "File/directory path (offline) or public domain/host/prefix (when live=true)."},
+                "live": {"type": "boolean", "default": False, "description": "Enable SSRF-protected live check for dns, dnssec, tls, or rpki."},
+                "asn": {"type": "string", "description": "Origin ASN (e.g. AS13335) when mode='rpki' and live=true."},
+                "resolver": {"type": "string", "description": "Optional HTTPS DoH resolver URL when mode='dnssec' and live=true."},
+            },
+            "required": ["mode", "target"],
+        },
+    },
+    {
         "name": "threat_feed",
         "description": "Query the public RemMap AI & MCP Security Threat Feed (url, list, check, or stix) with strict HTTPS and SSRF/private-IP blocking.",
         "inputSchema": {
@@ -1017,6 +1036,48 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any]
             "findings_count": len(res.findings),
             "findings": [f.to_dict() for f in res.findings],
         }, False
+
+    if name == "audit_network":
+        mode = str(arguments.get("mode", "")).strip().lower()
+        target = str(arguments.get("target", "")).strip()
+        live = bool(arguments.get("live", False))
+        if not target:
+            return {"error": "Missing required 'target'"}, True
+        if mode == "netconfig":
+            from remmap.scanners.network import scan_network
+            res = scan_network(target)
+        elif mode == "bgp":
+            from remmap.scanners.bgp import scan_bgp
+            res = scan_bgp(target)
+        elif mode == "firewall":
+            from remmap.scanners.firewall import scan_firewall
+            res = scan_firewall(target)
+        elif mode == "dmarc":
+            from remmap.scanners.dmarc import scan_dmarc
+            res = scan_dmarc(target)
+        elif mode == "dns":
+            from remmap.scanners.dns import scan_dns, scan_dns_live
+            res = scan_dns_live(target) if live else scan_dns(target)
+        elif mode == "dnssec":
+            from remmap.scanners.dnssec import DEFAULT_DOH_RESOLVER, scan_dnssec, scan_dnssec_live
+            res = scan_dnssec_live(target, resolver=str(arguments.get("resolver") or DEFAULT_DOH_RESOLVER)) if live else scan_dnssec(target)
+        elif mode == "tls":
+            from remmap.scanners.tls import scan_tls, scan_tls_live
+            res = scan_tls_live(target) if live else scan_tls(target)
+        elif mode == "rpki":
+            from remmap.scanners.rpki import scan_rpki, scan_rpki_live
+            res = scan_rpki_live(target, str(arguments.get("asn") or "")) if live else scan_rpki(target)
+        else:
+            return {"error": f"Unsupported audit_network mode: {mode!r}"}, True
+        return {
+            "mode": mode,
+            "live": live,
+            "target": target,
+            "files_scanned": res.files_scanned,
+            "errors": res.errors,
+            "total_findings": len(res.findings),
+            "findings": [f.to_dict() for f in res.findings],
+        }, bool(res.errors and not res.files_scanned)
 
     if name == "threat_feed":
         from remmap.threats import DEFAULT_BASE, feed_url, fetch_feed, fetch_stix, filter_advisories, summarize

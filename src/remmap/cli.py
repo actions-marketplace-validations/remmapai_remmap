@@ -55,6 +55,12 @@ from remmap.scanners.container import scan_container
 from remmap.scanners.iam import scan_iam
 from remmap.scanners.k8s_iac import scan_k8s_iac
 from remmap.scanners.license import scan_license
+from remmap.scanners.bgp import scan_bgp
+from remmap.scanners.firewall import scan_firewall
+from remmap.scanners.dns import scan_dns, scan_dns_live
+from remmap.scanners.dnssec import DEFAULT_DOH_RESOLVER, scan_dnssec, scan_dnssec_live
+from remmap.scanners.tls import scan_tls, scan_tls_live
+from remmap.scanners.rpki import DEFAULT_RPKI_SERVICE, scan_rpki, scan_rpki_live
 from remmap.watch import (
     EVENT_CATEGORIES,
     PRESETS,
@@ -205,10 +211,25 @@ def build_parser() -> argparse.ArgumentParser:
         ("ci", "Audit GitHub Actions, GitLab CI, CircleCI, Azure, and Bitbucket pipelines (CI001-CI036)."),
         ("container", "Audit Dockerfiles, Containerfiles, Docker Compose, and OCI configs (CTR001-CTR024)."),
         ("license", "Audit open-source SPDX licenses, policy compliance, and transitive copyleft (LIC001-LIC019)."),
+        ("bgp", "Audit BGP routing configs (FRR, BIRD, IOS, EOS, JunOS) and RPKI ROA snapshots (BGP001-BGP024)."),
+        ("firewall", "Audit firewall policies (iptables, nftables, pf, UFW, ASA, SRX, PAN-OS, FortiGate, Cloud — FW001-FW025)."),
+        ("dns", "Audit DNS zone files, BIND named.conf, Terraform DNS, or live DoH with --live (DNS001-DNS024)."),
+        ("dnssec", "Audit DNSSEC chain, DS/DNSKEY/RRSIG, CAA, DANE/TLSA offline or with --live (DNSSEC001-DNSSEC016)."),
+        ("tls", "Audit X.509 PEM/DER certs, server TLS configs, PQC KEX, or live endpoints with --live (TLS001-TLS030)."),
+        ("rpki", "Audit BGP RPKI/ROA announcements (JSON/CSV/MRT) offline or with --live --asn (RPKI001-RPKI009)."),
     ]
     for name, help_text in path_commands:
         p = sub.add_parser(name, help=help_text)
-        p.add_argument("target", nargs="?", default=".", help="File or directory to scan (default: .).")
+        p.add_argument("target", nargs="?", default=".", help="File, directory, or live host/domain/prefix with --live (default: .).")
+        if name in {"dns", "dnssec", "tls", "rpki"}:
+            p.add_argument("--live", action="store_true", help="Run SSRF-protected live network check (offline by default).")
+        if name == "dnssec":
+            p.add_argument("--resolver", default=DEFAULT_DOH_RESOLVER, help="HTTPS DoH resolver URL for --live.")
+            p.add_argument("--dane-port", type=int, default=None, help="Optional TCP port for TLSA/DANE check.")
+        if name == "rpki":
+            p.add_argument("--asn", default=None, help="Origin ASN (e.g. AS13335) for --live RPKI check.")
+            p.add_argument("--roas", action="append", default=None, help="Optional ROA file path(s) for offline RPKI audit.")
+            p.add_argument("--service", default=DEFAULT_RPKI_SERVICE, help="HTTPS RPKI validator URL for --live.")
         _add_common_flags(p)
         if name == "scan":
             p.add_argument("--modules", default=None, help="Comma-separated modules to enable (see: remmap modules).")
@@ -757,6 +778,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "ci": scan_ci,
         "container": scan_container,
         "license": scan_license,
+        "bgp": scan_bgp,
+        "firewall": scan_firewall,
+        "dns": (lambda t: scan_dns_live(t) if getattr(args, "live", False) else scan_dns(t)),
+        "dnssec": (lambda t: scan_dnssec_live(t, resolver=getattr(args, "resolver", DEFAULT_DOH_RESOLVER), dane_port=getattr(args, "dane_port", None)) if getattr(args, "live", False) else scan_dnssec(t)),
+        "tls": (lambda t: scan_tls_live(t) if getattr(args, "live", False) else scan_tls(t)),
+        "rpki": (lambda t: scan_rpki_live(t, getattr(args, "asn", "") or "", service=getattr(args, "service", DEFAULT_RPKI_SERVICE)) if getattr(args, "live", False) else scan_rpki(t, roas=getattr(args, "roas", None))),
         "redteam": scan_redteam,
     }
 

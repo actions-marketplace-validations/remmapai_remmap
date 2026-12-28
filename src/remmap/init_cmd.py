@@ -354,7 +354,7 @@ def _init_policy(root: Path, *, dry_run: bool = False, force: bool = False) -> l
 
 
 
-_STARTER_CUSTOM_RULES = """# RemMap custom organization rules (.remmap-rules.toml)
+_STARTER_CUSTOM_RULES = r"""# RemMap custom organization rules (.remmap-rules.toml)
 # Purely declarative regex + glob checks evaluated alongside built-in rules.
 
 [[rules]]

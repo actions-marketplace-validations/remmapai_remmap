@@ -49,8 +49,8 @@ MODULES: dict[str, RemMapModule] = {
     ),
     "network": RemMapModule(
         name="network",
-        description="Offline router/firewall/BGP auditing, DMARC XML reports, and live TLS/DNS/DNSSEC/RPKI site checks.",
-        scanners=("network", "dmarc", "site"),
+        description="Offline router/switch/firewall/BGP/DNS/TLS/DMARC/RPKI auditing and SSRF-safe live TLS/DNSSEC/RPKI site checks.",
+        scanners=("network", "bgp", "firewall", "dns", "dmarc", "dnssec", "tls", "rpki", "site"),
         category="Network & Edge",
     ),
     "supply-chain": RemMapModule(
