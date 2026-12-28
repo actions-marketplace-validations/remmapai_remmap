@@ -175,13 +175,16 @@ def build_parser() -> argparse.ArgumentParser:
     # remmap init
     p_init = sub.add_parser(
         "init",
-        help="Install opt-in pre-commit, GitHub Actions, Claude Code hook, and .mcp.json integrations.",
+        help="Install opt-in pre-commit, GitHub Actions, Claude Code hook, and MCP integrations.",
     )
     p_init.add_argument("target", nargs="?", default=".", help="Project root directory (default: .).")
     p_init.add_argument("--pre-commit", action="store_true", help="Configure .pre-commit-config.yaml.")
     p_init.add_argument("--github-action", action="store_true", help="Configure .github/workflows/remmap.yml.")
     p_init.add_argument("--claude-hook", action="store_true", help="Configure .claude/settings.json Stop hook.")
     p_init.add_argument("--mcp", action="store_true", help="Register remmap in .mcp.json.")
+    p_init.add_argument("--cursor", action="store_true", help="Register remmap in .cursor/mcp.json.")
+    p_init.add_argument("--vscode", action="store_true", help="Register remmap in .vscode/mcp.json.")
+    p_init.add_argument("--codex", action="store_true", help="Register remmap in .codex/config.toml.")
     p_init.add_argument("--dry-run", action="store_true", help="Preview files without writing.")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing generated workflow.")
     p_init.add_argument("-f", "--format", choices=("text", "json"), default="text")
@@ -262,6 +265,8 @@ def _handle_watch(args: argparse.Namespace) -> int:
             sys.stdout.write(
                 f"RemMap Watch snapshot: wrote {res['events_written']} event(s) to {res['ocsf_jsonl_path']}\n"
             )
+            if not res.get("enabled"):
+                sys.stdout.write("Watch remains disabled; --once captured a one-shot local snapshot only.\n")
             if res.get("os_log_fallbacks"):
                 for fb in res["os_log_fallbacks"]:
                     sys.stdout.write(f"  [fallback] {fb}\n")
@@ -449,6 +454,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             github_action=args.github_action,
             claude_hook=args.claude_hook,
             mcp=args.mcp,
+            cursor=args.cursor,
+            vscode=args.vscode,
+            codex=args.codex,
             dry_run=args.dry_run,
             force=args.force,
         )

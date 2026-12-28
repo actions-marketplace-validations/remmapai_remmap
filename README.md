@@ -37,7 +37,7 @@ docker run --rm -v "$PWD:/workspace" ghcr.io/remmapai/remmap scan /workspace
 
 ## Built-in MCP Server (`remmap mcp`)
 
-Run RemMap directly inside **Claude Desktop**, **Claude Code**, or **Cursor** as a zero-API-key stdio MCP server with 8 compact tools:
+Run RemMap directly inside **Claude Desktop**, **Claude Code**, **Cursor**, **VS Code**, or **Codex** as a zero-API-key stdio MCP server with 8 compact tools:
 
 - `triage_advisory(query, refresh=False)` — Correlates a CVE ID or AI/MCP keyword across NVD 2.0, FIRST EPSS, CISA KEV, the live [RemMap AI/MCP Threat Feed](https://remmap.com/threats.json), and MITRE ATLAS / OWASP crosswalk with local SQLite caching.
 - `scan_repo(path, min_severity="medium")` — Runs RemMap static security rules locally, including hook-script rule `HOK001` and Code-Mode rules `MCP013`–`MCP016`. Optimization findings stay on `optimize_repo`.
@@ -54,11 +54,34 @@ Run RemMap directly inside **Claude Desktop**, **Claude Code**, or **Cursor** as
 {
   "mcpServers": {
     "remmap": {
-      "command": "uvx",
-      "args": ["remmap", "mcp"]
+      "type": "stdio",
+      "command": "remmap",
+      "args": ["mcp"]
     }
   }
 }
+```
+
+If `remmap` is not on `PATH`, use a pinned ephemeral launcher:
+
+```json
+{
+  "mcpServers": {
+    "remmap": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["remmap==0.4.1", "mcp"]
+    }
+  }
+}
+```
+
+VS Code project config uses `.vscode/mcp.json` with a top-level `servers` object. Codex uses `.codex/config.toml`:
+
+```toml
+[mcp_servers.remmap]
+command = "remmap"
+args = ["mcp"]
 ```
 
 Or if installed via `pip install remmap`:
@@ -109,7 +132,7 @@ Ready-to-run Snowflake SQL templates in [`integrations/snowflake/`](integrations
 ```yaml
 repos:
   - repo: https://github.com/remmapai/remmap
-    rev: v0.4.0
+    rev: v0.4.1
     hooks:
       - id: remmap-scan
 ```
@@ -127,7 +150,7 @@ MIT — [remmap.com](https://remmap.com)
 | `remmap optimize <path>` | Audit MCP tool-schema bloat, prompt efficiency, cache prefixes & agent loop bounds (optional `--ai` local proposals) |
 | `remmap runtime` | Measure local RAM/VRAM, audit localhost Ollama/llama.cpp/vLLM (`RNT001`–`RNT004`), and advise safe model fit |
 | `remmap fix [--apply]` | Dry-run by default; preview or apply safe deterministic fixes with atomic `.remmap.bak` backups |
-| `remmap init` | Install pre-commit, GitHub Actions (SARIF + PR summary), Claude Code hook & `.mcp.json` |
+| `remmap init` | Install pre-commit, GitHub Actions (SARIF + PR summary), Claude Code hook, `.mcp.json`, and Cursor / VS Code / Codex configs when those project directories exist or the matching flag is passed |
 | `remmap watch` | Optional AI & agent host event capture (off by default) writing local OCSF 1.3.0 + OTel GenAI JSONL / local syslog for your existing SIEM agent |
 
 See [docs/INSTALL.md](docs/INSTALL.md) for full installation, `remmap watch` configuration, OS log fallback notes, and copy-paste SIEM handoff configs (`integrations/siem/` and `integrations/snowflake/`).

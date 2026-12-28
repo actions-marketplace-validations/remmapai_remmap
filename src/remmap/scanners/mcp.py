@@ -86,6 +86,46 @@ _MCP_SOURCE_MARKERS = (
 _SOURCE_EXEC_CALL_RE = re.compile(
     r"\b(?:eval|exec|Function|vm\.runInNewContext|vm\.runInContext|vm\.runInThisContext|subprocess\.(?:run|Popen|check_output)|child_process\.(?:exec|execSync|spawn))\s*\(",
 )
+_REGEX_FLAGS = frozenset("dgimsuvy")
+
+
+def _is_regex_literal_exec(text: str, m: re.Match[str]) -> bool:
+    """True when a regex-literal match call is the execution-like call, e.g. /^a+$/i."""
+    if not m.group(0).startswith("exec") or m.start() == 0 or text[m.start() - 1] != ".":
+        return False
+    j = m.start() - 2
+    while j >= 0 and text[j] in _REGEX_FLAGS:
+        j -= 1
+    if j < 1 or text[j] != "/" or text[j - 1] == "/":
+        return False
+    # The closing slash must close a regex literal opened earlier on the same line.
+    ls = text.rfind("\n", 0, j) + 1
+    k = j - 1
+    while k >= ls:
+        if text[k] == "/" and (k == 0 or text[k - 1] != "\\"):
+            # A slash inside a character class, e.g. [^/], does not open the literal.
+            c = k - 1
+            while c >= ls and text[c] == "^":
+                c -= 1
+            if c >= ls and text[c] == "[" and (c == ls or text[c - 1] != "\\"):
+                k -= 1
+                continue
+            opener_prev = text[k - 1] if k > ls else ""
+            return (
+                opener_prev == ""
+                or opener_prev in "(,=:[!&|?{};~+-*%<> \t"
+                or text[max(ls, k - 6):k].rstrip().endswith("return")
+            )
+        k -= 1
+    return False
+
+
+def _first_source_exec_call(text: str) -> re.Match[str] | None:
+    for m in _SOURCE_EXEC_CALL_RE.finditer(text):
+        if not _is_regex_literal_exec(text, m):
+            return m
+    return None
+
 _SOURCE_EXEC_TOOL_RE = re.compile(
     r"(?:def\s+|[\"'])(execute|execute_code|exec_js|exec_py|eval|eval_code|run_code|run_script|code_mode)(?:\s*\(|[\"'])",
     re.IGNORECASE,
@@ -294,7 +334,7 @@ def _audit_mcp_source_code(text: str, rel: str) -> list[Finding]:
     if not any(marker in text for marker in _MCP_SOURCE_MARKERS):
         return findings
     tool_m = _SOURCE_EXEC_TOOL_RE.search(text)
-    exec_m = _SOURCE_EXEC_CALL_RE.search(text)
+    exec_m = _first_source_exec_call(text)
     if not (tool_m and exec_m):
         return findings
 
@@ -353,6 +393,11 @@ def is_mcp_file(path: Path, text: str | None = None) -> bool:
     if name_l in MCP_FILENAMES or ("mcp" in name_l and path.suffix.lower() in (".json", ".yaml", ".yml", ".toml")):
         return True
     suf = path.suffix.lower()
+    if suf == ".toml":
+        if text is None:
+            text = safe_read_text(path)
+        return bool(text) and ("[mcp_servers" in text or "mcp_servers." in text)
+
     if suf in (".py", ".ts", ".js"):
         parts_l = {part.lower() for part in path.parts}
         if (
@@ -567,6 +612,95 @@ def _looks_like_ip(host: str) -> bool:
     return bool(re.match(r"^[0-9a-fA-F:.]+$", host)) and ("." in host or ":" in host)
 
 
+def _parse_mcp_toml(text: str) -> dict[str, Any] | None:
+    """Parse Codex-style [mcp_servers.<name>] tables into the JSON MCP shape."""
+    data: dict[str, Any] | None = None
+    try:
+        import tomllib  # Python 3.11+
+
+        loaded = tomllib.loads(text)
+        if isinstance(loaded, dict):
+            data = loaded
+    except ImportError:
+        data = _parse_mcp_toml_fallback(text)
+    except Exception:
+        data = _parse_mcp_toml_fallback(text)
+    if not isinstance(data, dict):
+        return None
+    servers = data.get("mcp_servers")
+    if isinstance(servers, dict):
+        return {"mcp_servers": servers}
+    return None
+
+
+def _split_toml_dotted_key(section: str) -> list[str]:
+    """Split a TOML dotted key, ignoring dots inside quoted segments."""
+    parts: list[str] = []
+    buf = ""
+    quote = ""
+    for ch in section:
+        if quote:
+            if ch == quote:
+                quote = ""
+            else:
+                buf += ch
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == ".":
+            parts.append(buf.strip())
+            buf = ""
+        else:
+            buf += ch
+    parts.append(buf.strip())
+    return parts
+
+
+def _parse_mcp_toml_fallback(text: str) -> dict[str, Any]:
+    """Minimal TOML reader for [mcp_servers.*] tables on Python 3.10."""
+    servers: dict[str, dict[str, Any]] = {}
+    current: dict[str, Any] | None = None
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i].split("#", 1)[0].strip()
+        i += 1
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            parts = _split_toml_dotted_key(line[1:-1].strip())
+            current = None
+            if len(parts) >= 2 and parts[0] == "mcp_servers":
+                node = servers.setdefault(parts[1], {})
+                for sub in parts[2:]:
+                    child = node.get(sub)
+                    if not isinstance(child, dict):
+                        child = {}
+                        node[sub] = child
+                    node = child
+                current = node
+            continue
+        if current is None or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        # Join arrays that span several lines.
+        while val.startswith("[") and "]" not in val and i < len(lines):
+            val += " " + lines[i].split("#", 1)[0].strip()
+            i += 1
+        if val.startswith("[") and val.endswith("]"):
+            inner = val[1:-1].strip()
+            items = [x.strip().strip("'").strip('"') for x in inner.split(",") if x.strip()]
+            current[key] = items
+        elif (val.startswith("'") and val.endswith("'")) or (val.startswith('"') and val.endswith('"')):
+            current[key] = val[1:-1]
+        elif val.lower() in ("true", "false"):
+            current[key] = val.lower() == "true"
+        else:
+            current[key] = val
+    return {"mcp_servers": servers}
+
+
 def scan_mcp(target: str | Path) -> ScanResult:
     """Audit MCP server/client configurations and tool manifests."""
     result = ScanResult(subcommand="mcp", target=str(target), scanners_run=["mcp"])
@@ -592,6 +726,23 @@ def scan_mcp(target: str | Path) -> ScanResult:
             except json.JSONDecodeError:
                 continue
             result.findings.extend(_audit_mcp_json(parsed, rel))
+        elif suf == ".toml":
+            parsed = _parse_mcp_toml(text)
+            if parsed is not None:
+                result.findings.extend(_audit_mcp_json(parsed, rel))
+            else:
+                m = _POISON_RE.search(text)
+                if m:
+                    ln = line_number_for_offset(text, m.start())
+                    result.findings.append(
+                        make_finding("MCP006", rel, f"Tool poisoning pattern '{m.group(0)}' detected.", line=ln, evidence=line_snippet(text, ln))
+                    )
+                sec = has_hardcoded_secret(text)
+                if sec and not _is_placeholder_secret_value(sec.group(0)):
+                    ln = line_number_for_offset(text, sec.start())
+                    result.findings.append(
+                        make_finding("MCP001", rel, "Hardcoded secret detected in MCP configuration.", line=ln)
+                    )
         elif suf in (".py", ".ts", ".js"):
             result.findings.extend(_audit_mcp_source_code(text, rel))
         else:

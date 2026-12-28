@@ -517,7 +517,7 @@ _register(
         rule_id="SKL003",
         scanner="skill",
         title="Remote Pipe-to-Shell Execution (curl|sh) in Agent Skill",
-        description="A skill instructs the agent to download and execute remote scripts directly via curl|sh, wget|bash, or iwr|iex.",
+        description="A skill instructs the agent to download and execute remote scripts directly via curl|sh, wget|bash, or iwr|iex. Documented HTTPS vendor install lines are reported at high severity.",
         severity=Severity.CRITICAL,
         remediation="Replace pipe-to-shell commands with pinned, checksum-verified packages or local scripts.",
         cwe=("CWE-829",),

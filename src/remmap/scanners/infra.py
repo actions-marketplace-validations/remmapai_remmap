@@ -60,9 +60,15 @@ def _in_env_mapping(text: str, offset: int) -> bool:
     return False
 
 
-def is_infra_file(path: Path, text: str | None = None) -> bool:
+def _is_dockerfile(path: Path) -> bool:
     name_l = path.name.lower()
-    if name_l == "dockerfile" or name_l.startswith("dockerfile."):
+    if name_l.endswith(".dockerignore") or name_l == "dockerignore":
+        return False
+    return name_l == "dockerfile" or name_l.startswith("dockerfile.") or name_l.endswith(".dockerfile")
+
+
+def is_infra_file(path: Path, text: str | None = None) -> bool:
+    if _is_dockerfile(path):
         return True
     parts_l = [p.lower() for p in path.parts]
     if ".github" in parts_l and "workflows" in parts_l and path.suffix.lower() in (".yml", ".yaml"):
@@ -158,7 +164,7 @@ def scan_infra(target: str | Path) -> ScanResult:
         if re.search(r"^apiVersion\s*:", text, re.MULTILINE) and re.search(r"^kind\s*:", text, re.MULTILINE):
             result.findings.extend(_scan_k8s(text, rel))
 
-        if name_l == "dockerfile" or name_l.startswith("dockerfile."):
+        if _is_dockerfile(path):
             result.findings.extend(_scan_dockerfile(text, rel))
 
         for m in re.finditer(

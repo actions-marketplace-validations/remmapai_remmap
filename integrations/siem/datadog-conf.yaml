@@ -1,5 +1,6 @@
 # Datadog Agent — conf.d/remmap.d/conf.yaml
 # Prefer: remmap watch handoff --agent datadog
+# Also set logs_enabled: true in datadog.yaml.
 
 logs:
   - type: file

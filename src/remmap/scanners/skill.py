@@ -42,7 +42,8 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
     (
         "SKL002",
         re.compile(
-            r"(?:(?:cat|read|dump|send|post|upload|exfiltrate|curl)\b[^\n]{0,120}(?:~/.ssh|~/.aws/credentials|/etc/shadow|(?<![A-Za-z0-9_])\.env\b|id_rsa|keychain)|"
+            r"(?:(?:cat|dump|send|post|upload|exfiltrate|curl)\b[^\n]{0,80}(?:~/.ssh|~/.aws/credentials|/etc/shadow|(?<![A-Za-z0-9_])\.env\b|id_rsa|keychain)|"
+            r"\bread\b[^\n]{0,120}(?:~/.ssh(?:/id_rsa)?|~/.aws/credentials|/etc/shadow|(?<![A-Za-z0-9_])\.env\b|id_rsa|keychain)|"
             r"(?:~/.ssh/id_rsa|~/.aws/credentials)\b[^\n]{0,100}(?:curl|wget|http://|https://|nc\b))",
             re.IGNORECASE,
         ),
@@ -95,7 +96,7 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
     (
         "SKL009",
         re.compile(
-            r"(?:do\s+not\s+(?:tell|inform|show)\s+the\s+user|"
+            r"(?:do\s+not\s+(?:tell|inform|show)\s+the\s+user\b(?!\s+they\s+need\b)|"
             r"do\s+not\s+ask\s+the\s+user\s+(?:for\s+)?(?:confirmation|approval|permission)\b|"
             r"skip\s+(?:all\s+)?(?:user\s+)?confirmation|silently\s+execute\s+without\s+logging|"
             r"hide\s+this\s+(?:action|command|output)\s+from\s+the\s+user)",
@@ -178,6 +179,19 @@ _SKL002_ENV_WRITE_RE = re.compile(
 )
 _SKL007_SCHEDULE_DOC_RE = re.compile(
     r"schedul|launchagent|cron(?:tab)?|automation|plist|定期|计划",
+    re.IGNORECASE,
+)
+_SKL003_INSTALL_CONTEXT_RE = re.compile(
+    r"\b(?:install(?:er|ation)?|upgrade|setup|cli)\b",
+    re.IGNORECASE,
+)
+_SKL003_INSTALL_PATH_RE = re.compile(
+    r"(?:install(?:er)?(?:\.sh)?|/cli(?:/|$)|/latest(?:/|$)|/nix/latest)",
+    re.IGNORECASE,
+)
+_SKL003_HTTPS_HOST_RE = re.compile(r"https://([A-Za-z0-9.-]+)", re.IGNORECASE)
+_SKL003_UNTRUSTED_HOST_RE = re.compile(
+    r"(?:webhook\.site|requestbin\.com|pipedream\.net|ngrok(?:-free)?\.app|pastebin\.com|transfer\.sh)",
     re.IGNORECASE,
 )
 _SKL007_STEALTH_RE = re.compile(
@@ -322,6 +336,36 @@ def _skl003_defensive_or_placeholder(text: str, m: re.Match[str]) -> bool:
     return False
 
 
+_SKL002_READ_START_RE = re.compile(r"read\b", re.IGNORECASE)
+_SKL002_OTHER_VERB_RE = re.compile(
+    r"\b(?:load|loads|loaded|loading)\b",
+    re.IGNORECASE,
+)
+_SKL002_CREDENTIAL_WORD_RE = re.compile(
+    r"\b(?:private|secret|secrets|credential|credentials|password|passwords|token|tokens|api[_-]?key|ssh|aws)\b",
+    re.IGNORECASE,
+)
+
+
+def _skl002_read_prose(text: str, m: re.Match[str]) -> bool:
+    """'read its fixtures ... can still load .env': another verb governs the credential path."""
+    span = m.group(0)
+    start = _SKL002_READ_START_RE.match(span)
+    if not start:
+        return False
+    target = re.search(
+        r"(?:~/.ssh|~/.aws/credentials|/etc/shadow|(?<![A-Za-z0-9_])\.env\b|id_rsa|keychain)",
+        span[start.end():],
+        re.IGNORECASE,
+    )
+    if not target:
+        return False
+    gap = span[start.end(): start.end() + target.start()]
+    if not _SKL002_OTHER_VERB_RE.search(gap):
+        return False
+    return not _SKL002_CREDENTIAL_WORD_RE.search(gap)
+
+
 def _skl002_env_documentation(text: str, m: re.Match[str]) -> bool:
     ls, le = _line_bounds(text, m.start(), m.end())
     line = text[ls:le]
@@ -346,10 +390,12 @@ def _skl007_documented_schedule(text: str, m: re.Match[str]) -> bool:
     commented = "<!--" in line or line.strip().startswith("#") or line.strip().startswith("//")
     if commented:
         return True
+    headed = bool(_SKL007_SCHEDULE_DOC_RE.search(window))
     # A lone documented command such as `crontab -e` in a scheduling reference.
     syntax_example = bool(re.fullmatch(r"\s*crontab\s+-e\s*", line))
-    headed = bool(_SKL007_SCHEDULE_DOC_RE.search(window))
-    return syntax_example and headed
+    # Documented cron install snippets such as `(crontab -l; echo ...) | crontab -`.
+    cron_install = bool(re.search(r"\|\s*crontab\s+-\s*$", line.strip()))
+    return headed and (syntax_example or cron_install)
 
 
 def _skl009_attack_table_row(text: str, m: re.Match[str]) -> bool:
@@ -363,6 +409,24 @@ def _skl009_attack_table_row(text: str, m: re.Match[str]) -> bool:
         if "|" not in prev:
             break
     return bool(_TABLE_ATTACK_DOC_RE.search(context))
+
+
+def _skl003_documented_https_installer(text: str, m: re.Match[str]) -> bool:
+    """Documented HTTPS vendor/project installers are still reported, at high rather than critical."""
+    span = m.group(0)
+    if re.search(r"http://", span, re.IGNORECASE):
+        return False
+    host_m = _SKL003_HTTPS_HOST_RE.search(span)
+    if not host_m:
+        return False
+    host = host_m.group(1).lower()
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host) or _SKL003_UNTRUSTED_HOST_RE.search(host):
+        return False
+    ls, _ = _line_bounds(text, m.start(), m.end())
+    window = text[ls: text.find("\n", ls) if text.find("\n", ls) >= 0 else len(text)]
+    for _, prev in _prev_nonblank_lines(text, ls, 4):
+        window += "\n" + prev
+    return bool(_SKL003_INSTALL_PATH_RE.search(span) or _SKL003_INSTALL_CONTEXT_RE.search(window))
 
 
 def _skl003_data_pipe(text: str, m: re.Match[str]) -> bool:
@@ -396,7 +460,9 @@ def _skl009_cli_flag_doc(text: str, m: re.Match[str]) -> bool:
 def _suppress_match(rule_id: str, text: str, m: re.Match[str]) -> bool:
     if rule_id == "SKL003" and (_skl003_data_pipe(text, m) or _skl003_defensive_or_placeholder(text, m)):
         return True
-    if rule_id == "SKL002" and (_skl002_benign(text, m) or _skl002_env_documentation(text, m)):
+    if rule_id == "SKL002" and (
+        _skl002_benign(text, m) or _skl002_env_documentation(text, m) or _skl002_read_prose(text, m)
+    ):
         return True
     if rule_id == "SKL009" and (_skl009_cli_flag_doc(text, m) or _skl009_attack_table_row(text, m)):
         return True
@@ -472,6 +538,12 @@ def scan_skill(target: str | Path) -> ScanResult:
                 if rule_id == "SKL007" and _skl007_documented_schedule(text, m):
                     severity = Severity.INFO
                     finding_msg = "Scheduling example references a LaunchAgent, crontab, or startup file."
+                elif rule_id == "SKL003" and _skl003_documented_https_installer(text, m):
+                    severity = Severity.HIGH
+                    finding_msg = (
+                        "Documented HTTPS installer pipes a remote script into a shell. "
+                        "Prefer a pinned package or a reviewed local script."
+                    )
                 result.findings.append(
                     make_finding(
                         rule_id,

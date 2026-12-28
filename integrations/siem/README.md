@@ -14,9 +14,9 @@ The files in this directory are syntax templates. Replace `ABSOLUTE_OCSF_JSONL_P
 
 | File | Agent |
 |---|---|
-| `splunk-inputs.conf` | Splunk Universal Forwarder |
+| `splunk-inputs.conf` | Splunk Universal Forwarder (`inputs.conf`; pair with `props.conf` `INDEXED_EXTRACTIONS = JSON`) |
 | `filebeat.yml` | Elastic Agent / Filebeat |
-| `fluent-bit.conf` | Fluent Bit |
+| `fluent-bit.yaml` | Fluent Bit (YAML configuration) |
 | `wazuh-ossec.xml` | Wazuh Agent |
 | `datadog-conf.yaml` | Datadog Agent |
 | `otel-collector.yaml` | OpenTelemetry Collector |

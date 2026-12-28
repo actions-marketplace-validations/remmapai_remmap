@@ -1,4 +1,4 @@
-# RemMap Installation & Operations Guide (v0.4.0)
+# RemMap Installation & Operations Guide (v0.4.1)
 
 RemMap is a zero-dependency Python 3.10+ CLI and MCP server for AI security, MCP/prompt optimization, local LLM runtime auditing, and optional host AI event capture.
 
@@ -40,8 +40,9 @@ remmap optimize . --format text
 remmap fix --dry-run
 remmap fix --apply
 
-# 4. Add pre-commit, GitHub Actions CI, Claude Code hook & .mcp.json
+# 4. Add pre-commit, GitHub Actions CI, Claude Code hook & MCP configs
 remmap init
+remmap init --cursor --vscode --codex
 
 # 5. Audit local Ollama / llama.cpp / vLLM & hardware memory headroom
 remmap runtime
@@ -52,6 +53,10 @@ remmap runtime
 `remmap watch` is an **optional module inside flagship `remmap`**, **off by default**. It captures user-selected LLM, agent, and AI-security events into a local OCSF 1.3.0 + OpenTelemetry GenAI JSONL file (and optional local syslog) so the log/SIEM agent already on your host can consume them.
 
 **Explicit boundaries:** RemMap Watch is **not** an EDR. It does not block processes, enforce runtime policy, send alerts, or forward logs remotely.
+
+Watch can see local harness and MCP configs, instruction files, reachable localhost runtimes, new RemMap findings, and opt-in OS logs that already exist and match AI keywords. It cannot see kernel, process, or network activity unless a readable OS log already recorded it, and it cannot read rotated, truncated, or privileged logs the current user cannot open.
+
+`remmap watch --once` writes a one-shot local snapshot even while Watch is disabled. The polling loop stays off until `remmap watch enable`.
 
 ### Enable, configure, and disable
 

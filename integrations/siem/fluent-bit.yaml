@@ -1,0 +1,27 @@
+# Fluent Bit - fluent-bit.yaml (YAML configuration, Fluent Bit 3.2+)
+# Prefer: remmap watch handoff --agent fluentbit
+# Self-contained: the json parser is defined inline in the top-level parsers section.
+# Keep the .yaml extension; Fluent Bit picks the YAML parser from the file name.
+# Classic fluent-bit.conf does not allow a [PARSER] section in the main file.
+
+service:
+  flush: 5
+  log_level: info
+
+parsers:
+  - name: json
+    format: json
+
+pipeline:
+  inputs:
+    - name: tail
+      path: ABSOLUTE_OCSF_JSONL_PATH
+      tag: remmap.ai.ocsf
+      parser: json
+      refresh_interval: 5
+      read_from_head: false
+      skip_long_lines: true
+  outputs:
+    - name: stdout
+      match: remmap.ai.ocsf
+      format: json_lines

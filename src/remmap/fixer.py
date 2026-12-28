@@ -117,6 +117,29 @@ def _fix_ollama_bind(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]
     return new_text, fixes
 
 
+def _json_indent(text: str) -> int:
+    for line in text.splitlines():
+        stripped = line.lstrip(" ")
+        if stripped and stripped != line:
+            return len(line) - len(stripped)
+    return 2
+
+
+def _dump_json_preserving(original: str, data: Any) -> str:
+    dumped = json.dumps(data, indent=_json_indent(original), ensure_ascii=False)
+    if original.endswith("\n"):
+        dumped += "\n"
+    return dumped
+
+
+def _replace_json_string_value(text: str, old: str, new: str) -> str:
+    encoded_old = json.dumps(old, ensure_ascii=False)
+    encoded_new = json.dumps(new, ensure_ascii=False)
+    if encoded_old in text:
+        return text.replace(encoded_old, encoded_new, 1)
+    return text
+
+
 def _fix_mcp_and_a2a_json(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
     if path.suffix.lower() != ".json":
         return text, []
@@ -129,6 +152,7 @@ def _fix_mcp_and_a2a_json(path: Path, text: str) -> tuple[str, list[tuple[str, s
 
     fixes: list[tuple[str, str]] = []
     changed = False
+    cur = text
 
     for key in ("mcpServers", "servers"):
         servers = data.get(key)
@@ -137,7 +161,9 @@ def _fix_mcp_and_a2a_json(path: Path, text: str) -> tuple[str, list[tuple[str, s
             for srv in servers.values():
                 if isinstance(srv, dict) and isinstance(srv.get("url"), str):
                     if _HTTP_NON_LOCAL_RE.match(srv["url"]):
-                        srv["url"] = "https://" + srv["url"][7:]
+                        new_url = "https://" + srv["url"][7:]
+                        cur = _replace_json_string_value(cur, srv["url"], new_url)
+                        srv["url"] = new_url
                         upgraded += 1
             if upgraded:
                 changed = True
@@ -145,7 +171,9 @@ def _fix_mcp_and_a2a_json(path: Path, text: str) -> tuple[str, list[tuple[str, s
 
     if ("skills" in data or "capabilities" in data) and isinstance(data.get("url"), str):
         if _HTTP_NON_LOCAL_RE.match(data["url"]):
-            data["url"] = "https://" + data["url"][7:]
+            new_url = "https://" + data["url"][7:]
+            cur = _replace_json_string_value(cur, data["url"], new_url)
+            data["url"] = new_url
             changed = True
             fixes.append(("FIX-A2A-HTTPS", "Upgrade remote A2A Agent Card url from http:// to https://"))
 
@@ -169,19 +197,37 @@ def _fix_mcp_and_a2a_json(path: Path, text: str) -> tuple[str, list[tuple[str, s
                 if cleaned and cleaned[0].islower():
                     cleaned = cleaned[0].upper() + cleaned[1:]
                 if cleaned != desc and len(cleaned) < len(desc):
+                    cur = _replace_json_string_value(cur, desc, cleaned)
                     tool["description"] = cleaned
                     trimmed += 1
         if strict_added:
             changed = True
             fixes.append(("FIX-MCP-SCHEMA-STRICT", f"Add additionalProperties: false to {strict_added} tool inputSchema(s)"))
+            # Keep original layout when the boolean can be flipped in place.
+            flipped, n = re.subn(
+                r'("additionalProperties"\s*:\s*)true\b',
+                r"\1false",
+                cur,
+                count=strict_added,
+            )
+            if n:
+                cur = flipped
+            else:
+                cur = _dump_json_preserving(text, data)
         if trimmed:
             changed = True
             fixes.append(("FIX-MCP-DESC-TRIM", f"Normalize whitespace/filler in {trimmed} verbose tool description(s)"))
 
     if not changed:
         return text, []
-    new_text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    return new_text, fixes
+    try:
+        parsed = json.loads(cur)
+    except json.JSONDecodeError:
+        cur = _dump_json_preserving(text, data)
+        parsed = data
+    if parsed != data:
+        cur = _dump_json_preserving(text, data)
+    return cur, fixes
 
 
 def _fix_prompt_instructions(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:

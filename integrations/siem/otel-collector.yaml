@@ -1,5 +1,6 @@
 # OpenTelemetry Collector — config.yaml
 # Prefer: remmap watch handoff --agent otel
+# Collector v0.111.0+ uses the debug exporter.
 
 receivers:
   filelog/remmap:
@@ -17,7 +18,7 @@ processors:
         action: upsert
 
 exporters:
-  logging:
+  debug:
     verbosity: basic
 
 service:
@@ -25,4 +26,4 @@ service:
     logs:
       receivers: [filelog/remmap]
       processors: [resource]
-      exporters: [logging]
+      exporters: [debug]

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.1 - 2026-12-27
+
+### Fixed
+
+- Documented HTTPS vendor installer lines that use `curl | sh` remain reported by `SKL003`, at high severity rather than critical.
+- `SKL002` no longer treats ordinary prose such as "read its fixtures" near a later `.env` mention as credential access.
+- `SKL009` no longer reports ordinary guidance such as "do not tell the user they need to adopt an eval framework"; other "do not tell the user" stealth directives are still reported.
+- Documented crontab scheduling examples are reported as informational `SKL007` findings.
+- `Dockerfile.dockerignore` is no longer audited as a Dockerfile.
+- JavaScript `RegExp.prototype.exec()` is no longer treated as MCP code execution.
+- Codex `[mcp_servers.*]` TOML configs are scanned for the same MCP rules as JSON configs.
+- `remmap init` registers a launch command that matches the local install, pins `uvx remmap==<version>` when needed, and can write Cursor, VS Code, and Codex project configs.
+- `remmap fix` preserves JSON indentation for URL, schema, and description edits and is idempotent on a second run.
+- Watch status and `--once` explain that capture is local, optional, and not an EDR, including what OS log readers can and cannot see.
+- SIEM handoff snippets now follow current vendor formats for Splunk JSON extraction, Fluent Bit parsers, OpenTelemetry debug export, OpenSearch tailing, Sentinel text collection of nested OCSF, Datadog log enablement, and Snowflake `PUT`/`COPY INTO`.
+- The GitHub Action step-summary script no longer has a stray indent that broke the summary.
+- `SKL002` keeps detecting credential reads with a longer gap, `SKL009` keeps plain stealth directives that say not to tell the user, and `MCP015`/`MCP016` keep flagging child_process method calls while ignoring RegExp.prototype.exec() on regex literals.
+- `remmap init --codex` recognizes existing remmap entries written with quoted or dotted keys.
+- The Python 3.10 TOML fallback reads nested mcp_servers env tables and multi-line args arrays.
+- The Fluent Bit handoff is a single self-contained YAML config (`integrations/siem/fluent-bit.yaml`, with the json parser defined inline under `parsers:`), because classic fluent-bit.conf rejects a `[PARSER]` section in the main file.
+- `remmap optimize` says "No optimization findings detected." when it finds nothing, while `remmap scan` keeps its wording.
+- `remmap init` keeps the existing indentation (or single-line layout) of JSON configs it edits.
+- The Sentinel handoff JSON-escapes the log path.
+
+### Changed
+
+- `remmap scan` stays security-only. The generated GitHub Actions workflow is named as a security scan.
+
 ## 0.4.0 - 2026-12-27
 
 ### Added

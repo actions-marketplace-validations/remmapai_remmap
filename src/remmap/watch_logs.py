@@ -279,9 +279,11 @@ def read_os_logs(
             else:
                 summary.sources_read.append(key)
                 summary.hits.extend(hits)
-        if "syslog" in linux_sources or "sysmon-linux" in linux_sources:
+        if "syslog" in linux_sources:
+            found_syslog = False
             for candidate in (Path("/var/log/syslog"), Path("/var/log/messages")):
                 if candidate.exists():
+                    found_syslog = True
                     key = "linux:syslog"
                     hits, fb, offsets[key] = _read_tail_file(
                         candidate, key, start_offset=int(offsets.get(key, 0))
@@ -292,6 +294,27 @@ def read_os_logs(
                         summary.sources_read.append(key)
                         summary.hits.extend(hits)
                     break
+            if not found_syslog:
+                summary.fallbacks.append(
+                    "linux:syslog: no readable /var/log/syslog or /var/log/messages; journald may be the only host log"
+                )
+        if "sysmon-linux" in linux_sources:
+            found_sysmon = False
+            for candidate in (Path("/var/log/sysmon/sysmon.log"), Path("/var/log/sysmon.log")):
+                if candidate.exists():
+                    found_sysmon = True
+                    key = "linux:sysmon-linux"
+                    hits, fb, offsets[key] = _read_tail_file(
+                        candidate, key, start_offset=int(offsets.get(key, 0))
+                    )
+                    if fb:
+                        summary.fallbacks.append(fb)
+                    else:
+                        summary.sources_read.append(key)
+                        summary.hits.extend(hits)
+                    break
+            if not found_sysmon:
+                summary.fallbacks.append("linux:sysmon-linux: Sysmon for Linux log not present")
     elif sys_name == "Windows":
         if "sysmon" in windows_sources:
             hits, fb = _read_windows_eventlog("Microsoft-Windows-Sysmon/Operational", "windows:sysmon")

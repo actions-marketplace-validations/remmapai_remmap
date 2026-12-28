@@ -1,5 +1,5 @@
-name: "RemMap AI Security & Optimization Scan"
-description: "Unified AI, MCP, Agentic, ML Model & Snowflake Security + Optimization Scanner with SARIF 2.1.0, OCSF 1.3.0, and PR Summary output."
+name: "RemMap AI Security Scan"
+description: "Unified AI, MCP, Agentic, ML Model & Snowflake Security Scanner with SARIF 2.1.0, OCSF 1.3.0, and PR Summary output."
 author: "RemMap"
 branding:
   icon: "shield"
@@ -83,7 +83,7 @@ try:
 except Exception:
     d = {}
 s = d.get("summary", {})
-print("### RemMap AI Security & Optimization Summary")
+print("### RemMap AI Security Summary")
 print("")
 print("| Critical | High | Medium | Low | Info | Total |")
 print("|---:|---:|---:|---:|---:|---:|")

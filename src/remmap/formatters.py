@@ -40,7 +40,10 @@ def format_text(result: ScanResult) -> str:
 
     if not result.findings:
         lines.append("")
-        lines.append("No security findings detected.")
+        if result.subcommand == "optimize":
+            lines.append("No optimization findings detected.")
+        else:
+            lines.append("No security findings detected.")
         return "\n".join(lines) + "\n"
 
     ordered = sorted(

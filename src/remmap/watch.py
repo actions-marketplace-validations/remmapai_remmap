@@ -588,6 +588,7 @@ def run_watch_once(
 
     return {
         "ok": True,
+        "enabled": cfg.enabled,
         "events_written": len(events),
         "events_pruned": pruned,
         "ocsf_jsonl_path": str(ocsf_path),
@@ -595,6 +596,22 @@ def run_watch_once(
         "syslog_warning": syslog_warn,
         "os_logs_read": log_summary.sources_read,
         "os_log_fallbacks": log_summary.fallbacks,
+        "capabilities": {
+            "can_see": [
+                "local harness and MCP config files",
+                "instruction files in the selected repository",
+                "reachable localhost LLM runtimes",
+                "new RemMap security findings",
+                "opt-in existing OS logs matching AI keywords",
+            ],
+            "cannot_see": [
+                "kernel, process, or network activity not already present in readable logs",
+                "other users, remote hosts, or encrypted application stores",
+                "rotated, truncated, or privileged logs the current user cannot read",
+            ],
+            "not_edr": True,
+            "remote_forwarding": False,
+        },
     }
 
 
@@ -681,4 +698,18 @@ def format_watch_status_text(cfg: WatchConfig, config_path: Path) -> str:
     for cat in EVENT_CATEGORIES:
         mark = "ON " if cfg.events.get(cat) else "OFF"
         lines.append(f"  [{mark}] {cat}")
+    lines.extend(
+        [
+            "",
+            "What Watch can see:",
+            "  - Local harness/MCP config files, instruction files, and reachable localhost runtimes",
+            "  - New RemMap security findings on the selected repository",
+            "  - Opt-in OS logs that already exist and match AI/LLM/agent keywords",
+            "What Watch cannot see:",
+            "  - Kernel, process, or network activity unless an existing OS log already recorded it",
+            "  - Other users' home directories, remote hosts, or encrypted application stores",
+            "  - Events after a log source is rotated, truncated, or unreadable without privilege",
+            "Watch is not an EDR: it does not block processes, enforce policy, or forward logs remotely.",
+        ]
+    )
     return "\n".join(lines) + "\n"

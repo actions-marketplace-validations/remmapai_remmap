@@ -91,7 +91,7 @@ class DoctorReport:
             "next_steps": [
                 "remmap fix --dry-run",
                 "remmap init",
-                "remmap watch enable --preset standard",
+                "remmap watch status  # optional; watch stays off until enabled",
             ],
         }
         return scrub_obj(payload)
@@ -104,11 +104,13 @@ def _candidate_user_harnesses(home: Path) -> list[tuple[str, Path]]:
         ("Claude Code Instructions", home / ".claude" / "CLAUDE.md"),
         ("Claude Desktop (macOS)", home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"),
         ("Claude Desktop (Linux)", home / ".config" / "Claude" / "claude_desktop_config.json"),
+        ("Claude Desktop (Windows)", home / "AppData" / "Roaming" / "Claude" / "claude_desktop_config.json"),
         ("Cursor MCP", home / ".cursor" / "mcp.json"),
         ("Codex Config", home / ".codex" / "config.toml"),
         ("OpenClaw", home / ".openclaw" / "openclaw.json"),
         ("VS Code MCP (macOS)", home / "Library" / "Application Support" / "Code" / "User" / "mcp.json"),
         ("VS Code MCP (Linux)", home / ".config" / "Code" / "User" / "mcp.json"),
+        ("VS Code MCP (Windows)", home / "AppData" / "Roaming" / "Code" / "User" / "mcp.json"),
     ]
 
 
@@ -118,11 +120,23 @@ def _candidate_project_harnesses(root: Path) -> list[tuple[str, Path]]:
         ("Cursor Project MCP", root / ".cursor" / "mcp.json"),
         ("VS Code Project MCP", root / ".vscode" / "mcp.json"),
         ("Claude Project Settings", root / ".claude" / "settings.json"),
+        ("Codex Project Config", root / ".codex" / "config.toml"),
     ]
 
 
 def _count_mcp_servers(path: Path) -> int:
-    if path.suffix.lower() != ".json":
+    suffix = path.suffix.lower()
+    if suffix == ".toml":
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return 0
+        from remmap.scanners.mcp import _parse_mcp_toml
+
+        parsed = _parse_mcp_toml(text) or {}
+        servers = parsed.get("mcp_servers")
+        return len(servers) if isinstance(servers, dict) else 0
+    if suffix != ".json":
         return 0
     try:
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
@@ -130,7 +144,7 @@ def _count_mcp_servers(path: Path) -> int:
         return 0
     if not isinstance(data, dict):
         return 0
-    for key in ("mcpServers", "servers"):
+    for key in ("mcpServers", "servers", "mcp_servers"):
         val = data.get(key)
         if isinstance(val, dict):
             return len(val)
@@ -268,5 +282,5 @@ def format_doctor_text(report: DoctorReport) -> str:
     lines.append("Next Steps:")
     lines.append("  remmap fix --dry-run                 # Preview safe deterministic fixes")
     lines.append("  remmap init                          # Add pre-commit, CI & harness hooks")
-    lines.append("  remmap watch enable --preset standard  # Optional local AI event log for SIEMs")
+    lines.append("  remmap watch status                    # Optional local event log; off by default")
     return "\n".join(lines) + "\n"

@@ -4,12 +4,15 @@ Generates or non-destructively merges opt-in integrations for:
 - Git pre-commit (.pre-commit-config.yaml)
 - GitHub Actions CI (.github/workflows/remmap.yml) with SARIF + PR summary
 - Claude Code hooks (.claude/settings.json)
-- MCP server registration (.mcp.json)
+- MCP server registration (.mcp.json, plus Cursor / VS Code / Codex when requested
+  or when those project directories already exist)
 """
 
 from __future__ import annotations
 
 import json
+import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,7 +25,7 @@ _PRECOMMIT_BLOCK = """  - repo: https://github.com/remmapai/remmap
       - id: remmap-scan
 """
 
-_GHA_WORKFLOW = """name: RemMap AI Security & Optimization
+_GHA_WORKFLOW = """name: RemMap AI Security Scan
 
 on:
   push:
@@ -38,7 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Run RemMap Security & Optimization Scan
+      - name: Run RemMap Security Scan
         uses: remmapai/remmap@v{version}
         with:
           target: "."
@@ -80,6 +83,55 @@ class InitReport:
         }
 
 
+def mcp_launch_command() -> tuple[str, list[str]]:
+    """Prefer the installed remmap CLI; otherwise pin the uvx package version."""
+    if shutil.which("remmap"):
+        return "remmap", ["mcp"]
+    if shutil.which("uvx"):
+        return "uvx", [f"remmap=={__version__}", "mcp"]
+    return "remmap", ["mcp"]
+
+
+def _detect_json_indent(text: str) -> int | str:
+    """Return the indentation unit of an existing JSON document (space count or tab)."""
+    lines = text.splitlines()
+    if len(lines) < 2:
+        return 2
+    fallback: int | None = None
+    for line in lines[1:]:
+        if line.startswith("\t"):
+            return "\t"
+        stripped = line.lstrip(" ")
+        if stripped and stripped != line:
+            width = len(line) - len(stripped)
+            if stripped[0] in "}]":
+                fallback = fallback or width
+                continue
+            return width
+    return fallback or 2
+
+
+def _dump_json_like(data: Any, original: str | None) -> str:
+    """Serialize JSON, keeping the indentation style of the file being edited."""
+    nl = chr(10)
+    if original is None:
+        return json.dumps(data, indent=2) + nl
+    if nl not in original.strip():
+        # Single-line document: keep it on one line.
+        spaced = ", " in original or ": " in original
+        dumped = json.dumps(data, separators=(", ", ": ") if spaced else (",", ":"))
+    else:
+        dumped = json.dumps(data, indent=_detect_json_indent(original))
+    if original.endswith(nl):
+        dumped += nl
+    return dumped
+
+
+def _stdio_server_entry() -> dict[str, Any]:
+    command, args = mcp_launch_command()
+    return {"type": "stdio", "command": command, "args": args}
+
+
 def _init_precommit(root: Path, *, dry_run: bool) -> InitAction:
     p = root / ".pre-commit-config.yaml"
     block = _PRECOMMIT_BLOCK.format(version=__version__)
@@ -113,9 +165,11 @@ def _init_claude_hook(root: Path, *, dry_run: bool) -> InitAction:
     p = root / ".claude" / "settings.json"
     data: dict[str, Any] = {}
     existed = p.exists()
+    original: str | None = None
     if existed:
         try:
-            loaded = json.loads(p.read_text(encoding="utf-8"))
+            original = p.read_text(encoding="utf-8")
+            loaded = json.loads(original)
             if isinstance(loaded, dict):
                 data = loaded
         except (OSError, json.JSONDecodeError):
@@ -144,36 +198,116 @@ def _init_claude_hook(root: Path, *, dry_run: bool) -> InitAction:
     status = ("would_update" if existed else "would_create") if dry_run else ("updated" if existed else "created")
     if not dry_run:
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        p.write_text(_dump_json_like(data, original), encoding="utf-8")
     return InitAction("claude-hook", str(p), status, "Added RemMap Stop hook to .claude/settings.json")
 
 
-def _init_mcp_json(root: Path, *, dry_run: bool) -> InitAction:
-    p = root / ".mcp.json"
+def _merge_mcp_servers_json(
+    path: Path,
+    *,
+    servers_key: str,
+    dry_run: bool,
+    integration: str,
+    created_detail: str,
+) -> InitAction:
     data: dict[str, Any] = {}
-    existed = p.exists()
+    existed = path.exists()
+    original: str | None = None
     if existed:
         try:
-            loaded = json.loads(p.read_text(encoding="utf-8"))
+            original = path.read_text(encoding="utf-8")
+            loaded = json.loads(original)
             if isinstance(loaded, dict):
                 data = loaded
         except (OSError, json.JSONDecodeError):
-            return InitAction("mcp", str(p), "unchanged", "Existing .mcp.json is not valid JSON; skipped")
+            return InitAction(integration, str(path), "unchanged", f"Existing {path.name} is not valid JSON; skipped")
 
-    servers = data.setdefault("mcpServers", {})
+    servers = data.setdefault(servers_key, {})
     if not isinstance(servers, dict):
-        return InitAction("mcp", str(p), "unchanged", "Existing mcpServers is not an object; skipped")
+        return InitAction(integration, str(path), "unchanged", f"Existing {servers_key} is not an object; skipped")
     if "remmap" in servers:
-        return InitAction("mcp", str(p), "unchanged", "remmap MCP server already registered in .mcp.json")
+        return InitAction(integration, str(path), "unchanged", f"remmap MCP server already registered in {path.name}")
 
-    servers["remmap"] = {
-        "command": "uvx",
-        "args": ["remmap", "mcp"],
-    }
+    servers["remmap"] = _stdio_server_entry()
     status = ("would_update" if existed else "would_create") if dry_run else ("updated" if existed else "created")
     if not dry_run:
-        p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    return InitAction("mcp", str(p), status, "Registered remmap MCP server in .mcp.json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_dump_json_like(data, original), encoding="utf-8")
+    return InitAction(integration, str(path), status, created_detail)
+
+
+def _init_mcp_json(root: Path, *, dry_run: bool) -> InitAction:
+    return _merge_mcp_servers_json(
+        root / ".mcp.json",
+        servers_key="mcpServers",
+        dry_run=dry_run,
+        integration="mcp",
+        created_detail="Registered remmap MCP server in .mcp.json",
+    )
+
+
+def _init_cursor_mcp(root: Path, *, dry_run: bool) -> InitAction:
+    return _merge_mcp_servers_json(
+        root / ".cursor" / "mcp.json",
+        servers_key="mcpServers",
+        dry_run=dry_run,
+        integration="cursor-mcp",
+        created_detail="Registered remmap MCP server in .cursor/mcp.json",
+    )
+
+
+def _init_vscode_mcp(root: Path, *, dry_run: bool) -> InitAction:
+    return _merge_mcp_servers_json(
+        root / ".vscode" / "mcp.json",
+        servers_key="servers",
+        dry_run=dry_run,
+        integration="vscode-mcp",
+        created_detail="Registered remmap MCP server in .vscode/mcp.json",
+    )
+
+
+def _codex_has_remmap(text: str) -> bool:
+    """True when a Codex config already defines the remmap MCP server in any TOML spelling."""
+    name = "(?:remmap|\"remmap\"|'remmap')"
+    table = r'^\s*\[\s*mcp_servers\s*\.\s*' + name + r'\s*\]'
+    dotted = r'^\s*mcp_servers\s*\.\s*' + name + r'\s*[.=]'
+    for pat in (table, dotted):
+        if re.search(pat, text, re.MULTILINE):
+            return True
+    # Inline table form: [mcp_servers] followed by remmap = { ... }.
+    m = re.search(r'^\s*\[\s*mcp_servers\s*\]\s*$', text, re.MULTILINE)
+    if m:
+        rest = text[m.end():]
+        nxt = re.search(r'^\s*\[', rest, re.MULTILINE)
+        body = rest[: nxt.start()] if nxt else rest
+        if re.search(r'^\s*' + name + r'\s*=', body, re.MULTILINE):
+            return True
+    return False
+
+def _init_codex_mcp(root: Path, *, dry_run: bool) -> InitAction:
+    p = root / ".codex" / "config.toml"
+    existed = p.exists()
+    text = ""
+    if existed:
+        try:
+            text = p.read_text(encoding="utf-8")
+        except OSError:
+            return InitAction("codex-mcp", str(p), "unchanged", "Existing .codex/config.toml could not be read; skipped")
+        if _codex_has_remmap(text):
+            return InitAction("codex-mcp", str(p), "unchanged", "remmap MCP server already registered in .codex/config.toml")
+
+    command, args = mcp_launch_command()
+    block = (
+        "\n[mcp_servers.remmap]\n"
+        f'command = "{command}"\n'
+        f"args = {json.dumps(args)}\n"
+    )
+    new_text = (text.rstrip() + "\n" + block) if text.strip() else block.lstrip()
+    status = ("would_update" if existed else "would_create") if dry_run else ("updated" if existed else "created")
+    if not dry_run:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(new_text if new_text.endswith("\n") else new_text + "\n", encoding="utf-8")
+    return InitAction("codex-mcp", str(p), status, "Registered remmap MCP server in .codex/config.toml")
 
 
 def run_init(
@@ -183,13 +317,20 @@ def run_init(
     github_action: bool = False,
     claude_hook: bool = False,
     mcp: bool = False,
+    cursor: bool = False,
+    vscode: bool = False,
+    codex: bool = False,
     dry_run: bool = False,
     force: bool = False,
 ) -> InitReport:
-    """Install selected (or all, if none specified) RemMap integrations into target repo."""
+    """Install selected (or all default, if none specified) RemMap integrations into target repo."""
     root = Path(target).resolve()
-    if not (pre_commit or github_action or claude_hook or mcp):
+    explicit = pre_commit or github_action or claude_hook or mcp or cursor or vscode or codex
+    if not explicit:
         pre_commit = github_action = claude_hook = mcp = True
+        cursor = (root / ".cursor").is_dir()
+        vscode = (root / ".vscode").is_dir()
+        codex = (root / ".codex").is_dir()
 
     report = InitReport(target=str(target), dry_run=dry_run)
     if pre_commit:
@@ -200,6 +341,12 @@ def run_init(
         report.actions.append(_init_claude_hook(root, dry_run=dry_run))
     if mcp:
         report.actions.append(_init_mcp_json(root, dry_run=dry_run))
+    if cursor:
+        report.actions.append(_init_cursor_mcp(root, dry_run=dry_run))
+    if vscode:
+        report.actions.append(_init_vscode_mcp(root, dry_run=dry_run))
+    if codex:
+        report.actions.append(_init_codex_mcp(root, dry_run=dry_run))
     return report
 
 
@@ -208,4 +355,6 @@ def format_init_text(report: InitReport) -> str:
     lines = [header, "=" * len(header), f"Target: {report.target}"]
     for act in report.actions:
         lines.append(f"  [{act.status.upper()}] {act.integration}: {act.path} — {act.detail}")
+    command, args = mcp_launch_command()
+    lines.append(f"MCP launch: {command} {' '.join(args)}")
     return "\n".join(lines) + "\n"
