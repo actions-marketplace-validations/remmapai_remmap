@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.4 (2026-12-28)
+
+- **CI Baselines & Policy Config (`.remmap.toml`, `.remmapignore`, `--baseline`, `--write-baseline`, `--ignore-rule`, `--exclude`)**: Adopt `remmap` incrementally in existing repositories by snapshotting pre-existing findings into a deterministic baseline file (`--write-baseline .remmap-baseline.json`) and failing CI only on newly introduced findings (`--baseline .remmap-baseline.json --fail-on high`).
+- **10/10 OWASP MCP Top 10 Coverage (`MCP017` & `MCP018`)**: Added `MCP017` (`OWASP MCP09` Shadow or Ephemeral Tunnel MCP Server Endpoint) and `MCP018` (`OWASP MCP10` Overly Broad Environment or Cross-Session Context Sharing in MCP Config), bringing RemMap to **147 built-in rules** covering **10/10 OWASP Agentic Top 10 (`ASI01`–`ASI10`)** and **10/10 OWASP MCP Top 10 (`MCP01`–`MCP10`)**.
+- **Markdown Security Posture Reports (`--format markdown`)**: Added `-f markdown` output with a severity summary table, an OWASP Agentic Top 10 & OWASP MCP Top 10 posture matrix, and a structured findings table for PR comments and audit artifacts.
+- **GitHub Action Policy Inputs**: Extended `action.yml` with `baseline`, `ignore-rules`, `exclude`, and `config` inputs (applied consistently to both scan output and `GITHUB_STEP_SUMMARY`).
+
 ## 0.4.3 - 2026-12-27
 
 ### Fixed

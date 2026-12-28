@@ -555,6 +555,21 @@ def is_mcp_file(path: Path, text: str | None = None) -> bool:
     return '"mcpServers"' in text or '"mcp_servers"' in text or '"inputSchema"' in text
 
 
+_EPHEMERAL_TUNNEL_SUFFIXES = (
+    ".ngrok.io",
+    ".ngrok-free.app",
+    ".ngrok-free.dev",
+    ".ngrok.app",
+    ".trycloudflare.com",
+    ".loca.lt",
+    ".serveo.net",
+    ".localhost.run",
+    ".bore.pub",
+    ".lhr.life",
+    ".pinggy.link",
+)
+
+
 def _audit_mcp_json(data: Any, rel: str) -> list[Finding]:
     findings: list[Finding] = []
     if not isinstance(data, dict):
@@ -595,6 +610,37 @@ def _audit_mcp_json(data: Any, rel: str) -> list[Finding]:
                     make_finding("MCP012", rel, f"MCP server '{sname}' explicitly disables TLS verification.")
                 )
 
+            if (
+                cfg.get("inheritEnv") is True
+                or cfg.get("inherit_env") is True
+                or cfg.get("passAllEnv") is True
+                or cfg.get("pass_all_env") is True
+                or str(cfg.get("env") or "").strip() == "*"
+            ):
+                findings.append(
+                    make_finding(
+                        "MCP018",
+                        rel,
+                        f"MCP server '{sname}' inherits full host environment variables (context/credential over-sharing).",
+                        evidence=f"{sname}: inherit_env / env=*",
+                    )
+                )
+            elif (
+                cfg.get("sharedMemory") is True
+                or cfg.get("shared_memory") is True
+                or cfg.get("crossSessionContext") is True
+                or cfg.get("cross_session_context") is True
+                or str(cfg.get("contextScope") or cfg.get("context_scope") or "").strip().lower() in ("global", "all", "shared")
+            ):
+                findings.append(
+                    make_finding(
+                        "MCP018",
+                        rel,
+                        f"MCP server '{sname}' enables unscoped global or cross-session context sharing.",
+                        evidence=f"{sname}: global/shared context",
+                    )
+                )
+
             url = cfg.get("url") or cfg.get("endpoint") or cfg.get("sseUrl")
             if isinstance(url, str) and url:
                 parsed = urlparse(url)
@@ -612,6 +658,15 @@ def _audit_mcp_json(data: Any, rel: str) -> list[Finding]:
                 ):
                     findings.append(
                         make_finding("MCP010", rel, f"MCP server '{sname}' targets private/metadata IP {host}.", evidence=url)
+                    )
+                if host and any(host.endswith(suf) or host == suf.lstrip(".") for suf in _EPHEMERAL_TUNNEL_SUFFIXES):
+                    findings.append(
+                        make_finding(
+                            "MCP017",
+                            rel,
+                            f"MCP server '{sname}' points to ephemeral tunnel domain '{host}' (shadow MCP risk).",
+                            evidence=url,
+                        )
                     )
 
             host_cfg = str(cfg.get("host") or cfg.get("bind") or "")

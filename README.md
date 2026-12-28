@@ -20,7 +20,7 @@ docker run --rm -v "$PWD:/workspace" ghcr.io/remmapai/remmap scan /workspace
 
 | Command | Scope | Rules |
 | :--- | :--- | :--- |
-| `remmap scan <path>` | Auto-detect and run all applicable security scanners in one pass | 125 security rules, including `HOK001` for hook scripts |
+| `remmap scan <path>` | Auto-detect and run all applicable security scanners in one pass | 127 security rules, including `HOK001` for hook scripts |
 | `remmap snowflake <path>` | Snowflake SQL/DDL, Terraform, Cortex, Managed MCP, RSS & `ACCOUNT_USAGE` posture | `SNW001`–`SNW028` (28) |
 | `remmap mcp <path>` | MCP configs, OAuth/PKCE, Origin/CORS, SSRF, tool poisoning & rug-pull checks | `MCP001`–`MCP016` (16, incl. Code-Mode) |
 | `remmap skill <path>` | `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules` prompt-injection & exfil | `SKL001`–`SKL010` (10) |
@@ -34,6 +34,23 @@ docker run --rm -v "$PWD:/workspace" ghcr.io/remmapai/remmap scan /workspace
 | `remmap gateway <path>` | LLM gateway / router configs (LiteLLM-style) for hardcoded credentials, TLS, auth, cleartext upstreams, CORS and prompt logging | `GWY001`–`GWY006` (6) |
 | `remmap guardrails <path>` | NeMo Guardrails-style configs for explicitly empty input/output rails and disabled prompt-injection detection; cloud guardrail configs for Amazon Bedrock Guardrails (Terraform, CloudFormation), Google Cloud Model Armor (Terraform, JSON/YAML exports), and Azure AI content filter policies (Terraform, Bicep, ARM) | `GRD001`–`GRD010` (10) |
 | `remmap rules` | List all built-in rules with OWASP Agentic, OWASP MCP & CWE mappings | — |
+
+## Incremental CI Adoption (Baselines, `.remmap.toml`, `.remmapignore`, Markdown Reports)
+
+Adopt RemMap in existing repositories without fixing historical findings all at once:
+
+```bash
+# 1. Snapshot existing findings into a deterministic baseline file
+remmap scan . --write-baseline .remmap-baseline.json
+
+# 2. In CI, report and fail only on NEW findings not in the baseline
+remmap scan . --baseline .remmap-baseline.json --fail-on high -f sarif -o remmap.sarif
+
+# 3. Generate a Markdown security posture report with 10/10 OWASP Agentic & MCP Top 10 matrices
+remmap scan . --format markdown -o SECURITY-POSTURE.md
+```
+
+RemMap also auto-loads `.remmap.toml` (`[scan]` with `ignore_rules`, `exclude`, `baseline`, `fail_on`) and `.remmapignore` from the target directory (disable with `--no-config`).
 
 ## Built-in MCP Server (`remmap mcp`)
 

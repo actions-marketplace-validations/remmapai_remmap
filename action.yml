@@ -15,7 +15,7 @@ inputs:
     required: false
     default: "scan"
   format:
-    description: "Output format (text, json, jsonl, sarif, ocsf)"
+    description: "Output format (text, json, jsonl, sarif, ocsf, markdown)"
     required: false
     default: "sarif"
   fail-on:
@@ -34,6 +34,22 @@ inputs:
     description: "Write a Markdown findings summary table to GITHUB_STEP_SUMMARY"
     required: false
     default: "true"
+  baseline:
+    description: "Optional path to a RemMap baseline JSON file to suppress pre-existing findings"
+    required: false
+    default: ""
+  ignore-rules:
+    description: "Optional comma-separated rule IDs to suppress (e.g. INF002,MCP017)"
+    required: false
+    default: ""
+  exclude:
+    description: "Optional comma-separated glob patterns to exclude"
+    required: false
+    default: ""
+  config:
+    description: "Optional path to a .remmap.toml policy file"
+    required: false
+    default: ""
 
 outputs:
   output-file:
@@ -63,12 +79,29 @@ runs:
         REMMAP_FAIL_ON: ${{ inputs.fail-on }}
         REMMAP_OUTPUT_FILE: ${{ inputs.output-file }}
         REMMAP_PR_SUMMARY: ${{ inputs.pr-summary }}
+        REMMAP_BASELINE: ${{ inputs.baseline }}
+        REMMAP_IGNORE_RULES: ${{ inputs.ignore-rules }}
+        REMMAP_EXCLUDE: ${{ inputs.exclude }}
+        REMMAP_CONFIG: ${{ inputs.config }}
       run: |
         set +e
+        EXTRA_ARGS=()
+        if [ -n "${REMMAP_BASELINE:-}" ]; then EXTRA_ARGS+=(--baseline "$REMMAP_BASELINE"); fi
+        if [ -n "${REMMAP_IGNORE_RULES:-}" ]; then EXTRA_ARGS+=(--ignore-rule "$REMMAP_IGNORE_RULES"); fi
+        if [ -n "${REMMAP_CONFIG:-}" ]; then EXTRA_ARGS+=(--config "$REMMAP_CONFIG"); fi
+        if [ -n "${REMMAP_EXCLUDE:-}" ]; then
+          IFS=',' read -r -a _ex_arr <<< "$REMMAP_EXCLUDE"
+          for _pat in "${_ex_arr[@]}"; do
+            _pat="${_pat#"${_pat%%[![:space:]]*}"}"
+            _pat="${_pat%"${_pat##*[![:space:]]}"}"
+            if [ -n "$_pat" ]; then EXTRA_ARGS+=(--exclude "$_pat"); fi
+          done
+        fi
         remmap "$REMMAP_SUBCOMMAND" "$REMMAP_TARGET" \
           --format "$REMMAP_FORMAT" \
           --fail-on "$REMMAP_FAIL_ON" \
-          --output "$REMMAP_OUTPUT_FILE"
+          --output "$REMMAP_OUTPUT_FILE" \
+          "${EXTRA_ARGS[@]}"
         EXIT_CODE=$?
         echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
         if [ "$REMMAP_FORMAT" = "text" ] && [ -f "$REMMAP_OUTPUT_FILE" ]; then
@@ -77,7 +110,7 @@ runs:
         if [ "$REMMAP_PR_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
           summary_json="${RUNNER_TEMP:-/tmp}/remmap-summary.json"
           summary_status="$EXIT_CODE"
-          remmap "$REMMAP_SUBCOMMAND" "$REMMAP_TARGET" --format json > "$summary_json" 2>/dev/null
+          remmap "$REMMAP_SUBCOMMAND" "$REMMAP_TARGET" --format json "${EXTRA_ARGS[@]}" > "$summary_json" 2>/dev/null
           SUMMARY_EXIT=$?
           # Exit 0 (clean) and 1 (findings at or above fail-on) mean the scan ran.
           if [ "$SUMMARY_EXIT" != "0" ] && [ "$SUMMARY_EXIT" != "1" ]; then

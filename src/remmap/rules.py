@@ -487,6 +487,28 @@ _register(
         owasp_mcp=("MCP05", "MCP08"),
         mitre_atlas=("AML.T0029",),
     ),
+    RuleMetadata(
+        rule_id="MCP017",
+        scanner="mcp",
+        title="Shadow or Ephemeral Tunnel MCP Server Endpoint",
+        description="An MCP server configuration points to a public ephemeral tunnel or preview domain (such as ngrok, trycloudflare, loca.lt, serveo, or localhost.run), exposing unvetted shadow MCP infrastructure outside organizational governance.",
+        severity=Severity.MEDIUM,
+        remediation="Host remote MCP servers on a managed, TLS-authenticated organizational domain with explicit allowlisting instead of ephemeral developer tunnels.",
+        cwe=("CWE-1104", "CWE-829"),
+        owasp_agentic=("ASI04",),
+        owasp_mcp=("MCP09",),
+    ),
+    RuleMetadata(
+        rule_id="MCP018",
+        scanner="mcp",
+        title="Overly Broad Environment or Cross-Session Context Sharing in MCP Config",
+        description="An MCP server configuration inherits the entire host environment or enables unscoped global/cross-session context sharing, risking credential leakage and cross-tenant context contamination.",
+        severity=Severity.HIGH,
+        remediation="Pass only the minimal explicit environment variables required by the MCP server and scope persistent memory or context stores strictly per session or tenant.",
+        cwe=("CWE-200", "CWE-668"),
+        owasp_agentic=("ASI06",),
+        owasp_mcp=("MCP10",),
+    ),
 )
 
 # ---------------------------------------------------------------------------

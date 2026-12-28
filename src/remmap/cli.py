@@ -16,6 +16,7 @@ from remmap.formatters import SUPPORTED_FORMATS, format_result
 from remmap.init_cmd import format_init_text, run_init
 from remmap.mcp_server import run_stdio_server
 from remmap.models import Severity
+from remmap.policy import apply_policy, load_baseline, load_policy, write_baseline
 from remmap.rules import list_rules
 from remmap.runtime import (
     audit_runtime,
@@ -76,6 +77,38 @@ def _add_common_flags(
         "--output",
         default=None,
         help="Write formatted output to a file path instead of stdout.",
+    )
+    parser.add_argument(
+        "--ignore-rule",
+        action="append",
+        default=[],
+        help="Suppress a rule ID (repeatable or comma-separated, e.g. --ignore-rule INF002,MCP017).",
+    )
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        help="Exclude file/directory glob pattern (repeatable; merges with .remmapignore and .remmap.toml).",
+    )
+    parser.add_argument(
+        "--baseline",
+        default=None,
+        help="Path to a RemMap baseline JSON file; suppress already-recorded findings so only new findings appear.",
+    )
+    parser.add_argument(
+        "--write-baseline",
+        default=None,
+        help="Write current findings as a RemMap baseline JSON file at this path.",
+    )
+    parser.add_argument(
+        "--config",
+        default=None,
+        help="Path to a .remmap.toml policy file (auto-discovered in target directory by default).",
+    )
+    parser.add_argument(
+        "--no-config",
+        action="store_true",
+        help="Disable auto-loading .remmap.toml and .remmapignore from the target directory.",
     )
 
 
@@ -380,6 +413,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 and args.format is None
                 and args.fail_on is None
                 and args.output is None
+                and not getattr(args, 'baseline', None)
+                and not getattr(args, 'write_baseline', None)
             )
         )
         if wants_server:
@@ -509,15 +544,44 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.subcommand == "site":
         result = scan_site(args.url)
+        policy_target = "."
     else:
         result = dispatch[args.subcommand](args.target)
+        policy_target = args.target
+
+    try:
+        policy = load_policy(
+            policy_target,
+            config_path=getattr(args, "config", None),
+            no_config=bool(getattr(args, "no_config", False)),
+            cli_ignore_rules=getattr(args, "ignore_rule", []) or [],
+            cli_exclude=getattr(args, "exclude", []) or [],
+            cli_baseline=getattr(args, "baseline", None),
+        )
+        baseline_fps: set[str] = set()
+        if policy.baseline_path and not getattr(args, "write_baseline", None):
+            baseline_fps = load_baseline(policy.baseline_path)
+    except (OSError, ValueError) as exc:
+        sys.stderr.write(f"Policy/baseline error: {exc}\n")
+        return 2
+
+    if getattr(args, "write_baseline", None):
+        apply_policy(result, policy, baseline_fps=set())
+        count = write_baseline(result, args.write_baseline)
+        sys.stderr.write(f"Wrote {count} finding(s) to baseline: {args.write_baseline}\n")
+    else:
+        apply_policy(result, policy, baseline_fps=baseline_fps)
+
+    effective_fail_on = args.fail_on
+    if effective_fail_on == "none" and policy.fail_on:
+        effective_fail_on = policy.fail_on
 
     rendered = format_result(result, args.format)
     _write_output(rendered, args.output)
 
     if result.errors and not result.findings and result.files_scanned == 0:
         return 2
-    if result.should_fail(args.fail_on):
+    if result.should_fail(effective_fail_on):
         return 1
     return 0
 

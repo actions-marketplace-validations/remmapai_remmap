@@ -12,7 +12,7 @@ from remmap.models import Finding, ScanResult, Severity
 from remmap.rules import RULES
 
 
-SUPPORTED_FORMATS = ("text", "json", "jsonl", "sarif", "ocsf")
+SUPPORTED_FORMATS = ("text", "json", "jsonl", "sarif", "ocsf", "markdown")
 
 
 def _finding_uid(finding: Finding) -> str:
@@ -30,6 +30,7 @@ def format_text(result: ScanResult) -> str:
         f"Findings: {summary['total']} "
         f"(critical={summary['critical']}, high={summary['high']}, "
         f"medium={summary['medium']}, low={summary['low']}, info={summary['info']})"
+        + (f" | Suppressed: {result.suppressed}" if result.suppressed else "")
     )
 
     if result.errors:
@@ -262,6 +263,84 @@ def format_ocsf(result: ScanResult) -> str:
     )
 
 
+
+
+_OWASP_AGENTIC_IDS = tuple(f"ASI{i:02d}" for i in range(1, 11))
+_OWASP_MCP_IDS = tuple(f"MCP{i:02d}" for i in range(1, 11))
+
+
+def _md_escape(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ").strip()
+
+
+def format_markdown(result: ScanResult) -> str:
+    """Format findings as a Markdown security posture report with OWASP coverage matrices."""
+    summary = result.summary()
+    lines: list[str] = [
+        f"# RemMap Security Posture Report (v{__version__})",
+        "",
+        f"- **Subcommand:** `{result.subcommand}`",
+        f"- **Target:** `{result.target}`",
+        f"- **Scanners:** {', '.join(result.scanners_run) or 'none'}",
+        f"- **Files scanned:** {result.files_scanned}",
+    ]
+    if result.suppressed:
+        lines.append(f"- **Suppressed (baseline/policy):** {result.suppressed}")
+    lines.extend([
+        "",
+        "## Severity Summary",
+        "",
+        "| Critical | High | Medium | Low | Info | Total |",
+        "|---:|---:|---:|---:|---:|---:|",
+        f"| {summary['critical']} | {summary['high']} | {summary['medium']} | {summary['low']} | {summary['info']} | **{summary['total']}** |",
+        "",
+    ])
+
+    asi_counts = {k: 0 for k in _OWASP_AGENTIC_IDS}
+    mcp_counts = {k: 0 for k in _OWASP_MCP_IDS}
+    for f in result.findings:
+        for tag in f.owasp_agentic:
+            if tag in asi_counts:
+                asi_counts[tag] += 1
+        for tag in f.owasp_mcp:
+            if tag in mcp_counts:
+                mcp_counts[tag] += 1
+
+    lines.extend([
+        "## OWASP Top 10 Posture Matrix",
+        "",
+        "| OWASP Agentic (2026) | Status | OWASP MCP Top 10 | Status |",
+        "|---|---|---|---|",
+    ])
+    for asi, mcp in zip(_OWASP_AGENTIC_IDS, _OWASP_MCP_IDS):
+        asi_s = "PASS" if asi_counts[asi] == 0 else f"{asi_counts[asi]} finding(s)"
+        mcp_s = "PASS" if mcp_counts[mcp] == 0 else f"{mcp_counts[mcp]} finding(s)"
+        lines.append(f"| `{asi}` | {asi_s} | `{mcp}` | {mcp_s} |")
+    lines.append("")
+
+    if not result.findings:
+        lines.append("No findings detected.")
+        return "\n".join(lines) + "\n"
+
+    ordered = sorted(
+        result.findings,
+        key=lambda f: (-f.severity.rank, f.rule_id, f.target, f.line),
+    )
+    lines.extend([
+        "## Findings",
+        "",
+        "| Severity | Rule | Location | Title | Tags |",
+        "|---|---|---|---|---|",
+    ])
+    for f in ordered:
+        tags = ", ".join(list(f.owasp_agentic) + list(f.owasp_mcp) + list(f.cwe)) or "-"
+        lines.append(
+            f"| **{f.severity.value.upper()}** | `{f.rule_id}` | `{_md_escape(f.target)}:{f.line}` | {_md_escape(f.title)} | {_md_escape(tags)} |"
+        )
+    lines.append("")
+    return "\n".join(lines) + "\n"
+
+
 def format_result(result: ScanResult, fmt: str) -> str:
     if fmt == "text":
         return format_text(result)
@@ -273,4 +352,6 @@ def format_result(result: ScanResult, fmt: str) -> str:
         return format_sarif(result)
     if fmt == "ocsf":
         return format_ocsf(result)
+    if fmt == "markdown":
+        return format_markdown(result)
     raise ValueError(f"Unsupported output format: {fmt}")
