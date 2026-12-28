@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.12.0] - 2026-12-28
+
+### Added (Wave 3 — AI-Security & FinOps Full Rule-Parity Consolidation)
+- **742 built-in deterministic rules** (+171 deduplicated Wave 3 rules across the modular \`ai-security\` and \`finops\` modules) and **18 MCP tools** (added \`audit_ai_security\` and \`guard_check\`), zero external dependencies.
+- **Deep A2A Agent Card Auditor (\`remmap a2a\`, \`A2A001\`-\`A2A022\`)**: preserved \`A2A001\`-\`A2A010\` and added full Agent Card parity (\`A2A011\`-\`A2A022\`) including signature verification, streaming bounds, hidden Unicode, MIME validation, cross-origin mismatch, and SSRF-protected \`--live\` URL auditing.
+- **Deep Agent Skill Auditor (\`remmap skill\`, \`SKL001\`-\`SKL037\`)**: preserved \`SKL001\`-\`SKL010\` and added Python AST taint analysis (\`SKL030\`-\`SKL032\`), shell/JS script analyzers (\`SKL033\`-\`SKL034\`), frontmatter, capability checks, homoglyphs, and zip-slip protection (\`SKL011\`-\`SKL037\`).
+- **Deep MCP & IoT/OT Tool Auditor (\`remmap mcp\`, \`MCP001\`-\`MCP028\`)**: preserved \`MCP001\`-\`MCP018\` and added hidden Unicode, directive markup, cross-tool shadowing, schema checks, and IoT/OT physical-actuation safety rules (\`MCP019\`-\`MCP028\`).
+- **MCP OAuth 2.1 & Auth Auditor (\`remmap mcp-auth\`, \`AUTH001\`-\`AUTH018\`)**: Protected Resource Metadata, Authorization Server Metadata, PKCE S256, JWT header/claim checks, JWKS private-key leak detection, and SSRF-protected \`--live\` auditing.
+- **xMCP HTTP Header & Gateway Guard (\`remmap xmcp\`, \`XMCP001\`-\`XMCP020\`)**: \`X-Mesh-Mcp-Tool\` / \`X-Mcp-Tool\` allowlist enforcement, CRLF/control-char injection, CORS/Origin/Host validation, \`Mcp-Session-Id\` strength, header sanitization, and SSRF-protected \`--live\` checks.
+- **Deep ML Model Security Scanner (\`remmap model\`, \`MDL001\`-\`MDL037\`)**: preserved \`MDL001\`-\`MDL010\` and added full pickle opcode VM, PyTorch ZIP/TorchScript, Keras/HDF5, SafeTensors header/offset/overlap, GGUF binary/Jinja2, NumPy \`dtype=object\`, and ONNX protobuf/custom-op parity (\`MDL011\`-\`MDL037\`).
+- **Deep Agent Trace & OTLP Auditor (\`remmap trace\`, \`TRC001\`-\`TRC026\`)**: preserved \`TRC001\`-\`TRC008\` and added OTLP protobuf/JSON/JSONL cost-budget, prompt-cache miss, retry storm, fan-out, latency outlier, MCP tool-poisoning, and cross-agent delegation loop rules (\`TRC009\`-\`TRC026\`).
+- **Runtime Prompt & Tool-Output Guardrails (\`remmap guard\`, \`RG-INJ/EXF/STR/OBF/CLS\`)**: deterministic local prompt-injection, role-spoofing, exfiltration beacon, and Unicode/BiDi obfuscation detection and sanitization (13 rules + \`guard_check\` MCP tool).
+- **MCP Protocol Conformance Auditor (\`remmap mcp-conformance\`, \`MCONF001\`-\`MCONF014\`)**: JSON-RPC 2.0 handshake, tool-list schema, ID fidelity, error/stack-trace leakage, security headers, and latency SLA checks offline or with SSRF-protected \`--live\`.
+- **MCP Drift & Rug-Pull Monitor (\`remmap mcp-monitor\`, \`MMON001\`-\`MMON006\`)**: offline baseline-vs-current tool inventory and schema SHA-256 mutation diffing plus SSRF-protected \`--live\` endpoint probing.
+- **Full Agent FinOps & Optimization Parity (\`remmap optimize\`, 26 \`finops\` rules)**: added \`OPT-COST-002\`, \`OPT-COST-004\`, \`OPT-HEALTH-005\`, \`OPT-HEALTH-006\`, \`OPT-MCP-004\`, \`OPT-PROMPT-004\`, and \`OPT-PROMPT-006\`.
+- **Strict SSRF Protection**: all live checks (\`a2a\`, \`mcp-auth\`, \`xmcp\`, \`mcp-conformance\`, \`mcp-monitor\`) are offline by default and block loopback, RFC 1918, link-local, metadata (\`169.254.169.254\`), and CGNAT (\`100.64.0.0/10\`).
+
 ## [0.11.0] - 2026-12-28
 
 ### Added (Wave 2 — Network, DNS, TLS & DMARC Full Rule-Parity Consolidation)
