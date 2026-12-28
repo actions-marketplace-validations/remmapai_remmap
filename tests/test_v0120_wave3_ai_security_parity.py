@@ -31,7 +31,7 @@ from remmap.scanners.xmcp import sanitize_xmcp_headers, scan_xmcp, scan_xmcp_liv
 
 
 def test_v0120_version_rules_modules_and_mcp_tools() -> None:
-    assert __version__ == "0.14.0"
+    assert __version__ == "0.15.0"
     assert len(RULES) == 880
     assert len(MODULES) == 10
 

@@ -26,7 +26,7 @@ from remmap.scanners.tls import scan_tls, scan_tls_live
 
 
 def test_v0110_version_rule_counts_and_network_module() -> None:
-    assert __version__ == "0.14.0"
+    assert __version__ == "0.15.0"
     assert len(RULES) == 880
     assert len(WAVE2_RULES) == 180
 
