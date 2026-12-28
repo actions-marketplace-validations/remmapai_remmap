@@ -18,6 +18,9 @@ from remmap.scanners import (
     scan_optimize,
     scan_skill,
     scan_snowflake,
+    scan_dmarc,
+    scan_network,
+    scan_sbom,
     scan_trace,
 )
 
@@ -34,6 +37,9 @@ _SNIPPET_DISPATCH = {
     "a2a": scan_a2a,
     "gateway": scan_gateway,
     "guardrails": scan_guardrails,
+    "sbom": scan_sbom,
+    "network": scan_network,
+    "dmarc": scan_dmarc,
 }
 
 MAX_SNIPPET_BYTES = 2 * 1024 * 1024  # 2 MiB cap for in-memory scanning

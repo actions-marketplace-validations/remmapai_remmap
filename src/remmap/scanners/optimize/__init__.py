@@ -13,6 +13,7 @@ from ._compat import ToolSchemaStats
 from .cost_cache import scan_cost_file
 from .mcp_bloat import scan_mcp_json
 from .prompt_eff import is_prompt_instruction_file, scan_prompt_file
+from .a2a_eff import scan_a2a_efficiency
 from .runtime_health import scan_health_file
 
 _SKIP_DIRS: set[str] = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build", ".eggs", ".tox", "coverage", "target"}
@@ -84,6 +85,7 @@ def scan_optimize_with_metrics(target_path: str | Path) -> tuple[ScanResult, Opt
         metrics.estimated_prompt_tokens += p_tokens
         findings.extend(scan_cost_file(fpath, rel_path, text))
         findings.extend(scan_health_file(fpath, rel_path, text))
+        findings.extend(scan_a2a_efficiency(fpath, text, rel_path))
     findings = deduplicate_findings(findings)
     findings.sort(key=lambda f: (-f.severity.rank, f.target, f.line, f.rule_id))
     result.findings = findings

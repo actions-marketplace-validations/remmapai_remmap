@@ -39,6 +39,9 @@ from remmap.scanners import (
     scan_site,
     scan_skill,
     scan_snowflake,
+    scan_dmarc,
+    scan_network,
+    scan_sbom,
     scan_trace,
 )
 from remmap.watch import (
@@ -182,6 +185,9 @@ def build_parser() -> argparse.ArgumentParser:
         ("a2a", "Audit A2A Agent Cards and multi-agent manifests for transport, auth, signature & injection risks."),
         ("gateway", "Audit LLM gateway / AI router configs (LiteLLM-style) for secrets, TLS, auth, CORS & prompt logging."),
         ("guardrails", "Audit NeMo Guardrails-style configs & cloud guardrails (Bedrock, Model Armor, Azure AI content filters)."),
+        ("sbom", "Validate CycloneDX/SPDX SBOM provenance, hashes, and open-source license compliance."),
+        ("network", "Audit router, switch, firewall (iptables/nftables/pf/ACL), and BGP configurations offline."),
+        ("dmarc", "Audit DMARC XML aggregate reports for policy enforcement, alignment, and spoofing spikes."),
     ]
     for name, help_text in path_commands:
         p = sub.add_parser(name, help=help_text)
@@ -631,6 +637,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "a2a": scan_a2a,
         "gateway": scan_gateway,
         "guardrails": scan_guardrails,
+        "sbom": scan_sbom,
+        "network": scan_network,
+        "dmarc": scan_dmarc,
     }
 
     if args.subcommand == "site":

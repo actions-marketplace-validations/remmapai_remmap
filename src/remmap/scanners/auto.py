@@ -16,6 +16,9 @@ from remmap.scanners.mcp import is_mcp_file, scan_mcp
 from remmap.scanners.model import is_model_file, scan_model
 from remmap.scanners.skill import is_skill_file, scan_skill
 from remmap.scanners.snowflake import is_snowflake_file, scan_snowflake
+from remmap.scanners.dmarc import is_dmarc_file, scan_dmarc
+from remmap.scanners.network import is_network_file, scan_network
+from remmap.scanners.sbom import is_sbom_file, scan_sbom
 from remmap.scanners.trace import is_trace_file, scan_trace
 
 
@@ -56,6 +59,12 @@ def scan_auto(target: str | Path) -> ScanResult:
             needed.add("gateway")
         if is_guardrails_file(path, text) or is_cloud_guardrails_file(path, text):
             needed.add("guardrails")
+        if is_sbom_file(path, text):
+            needed.add("sbom")
+        if is_network_file(path, text):
+            needed.add("network")
+        if is_dmarc_file(path, text):
+            needed.add("dmarc")
 
     scanner_order = [
         ("snowflake", scan_snowflake),
@@ -69,6 +78,9 @@ def scan_auto(target: str | Path) -> ScanResult:
         ("gateway", scan_gateway),
         ("guardrails", scan_guardrails),
         ("hooks", scan_hooks),
+        ("sbom", scan_sbom),
+        ("network", scan_network),
+        ("dmarc", scan_dmarc),
     ]
 
     for name, fn in scanner_order:

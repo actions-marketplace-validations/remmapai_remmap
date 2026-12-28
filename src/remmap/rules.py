@@ -1592,6 +1592,239 @@ _register(
 )
 
 
+
+
+# ---------------------------------------------------------------------------
+# SBOM & License Compliance (SBM001 - SBM007)
+# ---------------------------------------------------------------------------
+_register(
+    RuleMetadata(
+        rule_id="SBM001",
+        scanner="sbom",
+        title="SBOM Missing Required Provenance Metadata",
+        description="CycloneDX or SPDX SBOM is missing required specVersion/spdxVersion, creation timestamp, or supplier/creator provenance metadata.",
+        severity=Severity.HIGH,
+        remediation="Populate specVersion, creation timestamp, and supplier/tool provenance fields to satisfy NTIA Minimum Elements and EU CRA SBOM requirements.",
+        cwe=("CWE-1357",),
+    ),
+    RuleMetadata(
+        rule_id="SBM002",
+        scanner="sbom",
+        title="SBOM Component Missing Version or Package URL (purl)",
+        description="One or more SBOM components lack a pinned version or standardized Package URL (purl), preventing reliable vulnerability matching.",
+        severity=Severity.MEDIUM,
+        remediation="Ensure every SBOM component includes an exact version and valid purl (e.g. pkg:pypi/requests@2.32.3).",
+        cwe=("CWE-1357",),
+    ),
+    RuleMetadata(
+        rule_id="SBM003",
+        scanner="sbom",
+        title="SBOM Component Missing Cryptographic Integrity Hash",
+        description="SBOM components lack SHA-256/SHA-512 cryptographic hashes or checksums, preventing tamper verification.",
+        severity=Severity.MEDIUM,
+        remediation="Generate SHA-256 hashes for all components during SBOM creation (e.g. syft, cdxgen, or CycloneDX plugins).",
+        cwe=("CWE-354",),
+    ),
+    RuleMetadata(
+        rule_id="SBM004",
+        scanner="sbom",
+        title="Strong Copyleft or Source-Available Restricted License",
+        description="Detected a strong copyleft or restricted source-available license (AGPL, SSPL, BUSL, GPL, Commons-Clause) that may carry viral distribution or commercial restrictions.",
+        severity=Severity.HIGH,
+        remediation="Review legal compatibility with your distribution model, replace with a permissive alternative (MIT/Apache-2.0/BSD), or obtain a commercial license.",
+        cwe=("CWE-1357",),
+    ),
+    RuleMetadata(
+        rule_id="SBM005",
+        scanner="sbom",
+        title="Missing or Unknown License Declaration",
+        description="A package manifest or SBOM component has no declared license or uses NOASSERTION/UNKNOWN, creating compliance uncertainty.",
+        severity=Severity.MEDIUM,
+        remediation="Declare an explicit SPDX license identifier on all packages and resolve NOASSERTION entries before release.",
+        cwe=("CWE-1357",),
+    ),
+    RuleMetadata(
+        rule_id="SBM006",
+        scanner="sbom",
+        title="Weak Copyleft License Requiring Attribution Review",
+        description="Detected a weak copyleft license (LGPL, MPL-2.0, EPL, CPL) that typically requires attribution notices and preserving dynamic linking or file-level disclosures.",
+        severity=Severity.MEDIUM,
+        remediation="Include required license texts and attribution notices in your NOTICE/THIRD_PARTY_LICENSES bundle.",
+        cwe=("CWE-1357",),
+    ),
+    RuleMetadata(
+        rule_id="SBM007",
+        scanner="sbom",
+        title="Floating or Unpinned Dependency Version",
+        description="A manifest or SBOM specifies an unpinned floating version (*, latest, or unbounded >=), breaking reproducible builds and increasing supply-chain hijack risk.",
+        severity=Severity.HIGH,
+        remediation="Pin dependencies to exact versions or bounded ranges and commit lockfiles with cryptographic integrity hashes.",
+        cwe=("CWE-1104",),
+    ),
+)
+
+# ---------------------------------------------------------------------------
+# Offline Network, Firewall & BGP Security (NET001 - NET008)
+# ---------------------------------------------------------------------------
+_register(
+    RuleMetadata(
+        rule_id="NET001",
+        scanner="network",
+        title="Insecure Cleartext Management Protocol Enabled",
+        description="Router or switch configuration enables cleartext Telnet or unencrypted HTTP management, exposing credentials and control-plane sessions.",
+        severity=Severity.CRITICAL,
+        remediation="Disable Telnet and HTTP management; enforce SSHv2 only ('transport input ssh') and HTTPS with strong TLS.",
+        cwe=("CWE-319",),
+    ),
+    RuleMetadata(
+        rule_id="NET002",
+        scanner="network",
+        title="Weak or Default SNMP Community String",
+        description="Network device uses default ('public'/'private') or read-write SNMPv1/v2c community strings.",
+        severity=Severity.CRITICAL,
+        remediation="Remove default and RW SNMPv1/v2c communities; migrate to SNMPv3 with authPriv (SHA-256 + AES) and management ACLs.",
+        cwe=("CWE-798",),
+    ),
+    RuleMetadata(
+        rule_id="NET003",
+        scanner="network",
+        title="Cleartext or Reversible Type-7 Network Device Password",
+        description="Configuration stores cleartext (type 0) or trivially reversible Cisco type-7 passwords.",
+        severity=Severity.HIGH,
+        remediation="Replace 'enable password' and type-0/type-7 secrets with 'enable secret' (scrypt/PBKDF2 type 8/9) and centralized AAA.",
+        cwe=("CWE-256",),
+    ),
+    RuleMetadata(
+        rule_id="NET004",
+        scanner="network",
+        title="Overly Permissive Firewall or ACL Rule",
+        description="Firewall or ACL permits unrestricted 'any any' traffic or exposes sensitive admin/database ports (22, 3389, 5432, 3306, 6379) to 0.0.0.0/0.",
+        severity=Severity.CRITICAL,
+        remediation="Restrict ingress rules to explicit source CIDRs, bastion/VPN ranges, and least-privilege destination ports.",
+        cwe=("CWE-284",),
+    ),
+    RuleMetadata(
+        rule_id="NET005",
+        scanner="network",
+        title="Firewall Default-Accept Policy",
+        description="Firewall input/forward chain defaults to ACCEPT, allowing unintended traffic whenever explicit rules are absent.",
+        severity=Severity.HIGH,
+        remediation="Set default policy to DROP/REJECT on INPUT and FORWARD chains and allowlist required flows explicitly.",
+        cwe=("CWE-276",),
+    ),
+    RuleMetadata(
+        rule_id="NET006",
+        scanner="network",
+        title="BGP Session Missing Peer Authentication",
+        description="BGP peering configuration does not enforce MD5 or TCP-AO authentication, leaving sessions vulnerable to TCP reset and route injection attacks.",
+        severity=Severity.HIGH,
+        remediation="Configure TCP-AO or strong MD5 passwords ('neighbor <ip> password ...') and GTSM/TTL security on all eBGP sessions.",
+        cwe=("CWE-306",),
+    ),
+    RuleMetadata(
+        rule_id="NET007",
+        scanner="network",
+        title="BGP Missing Prefix-Limit or RPKI Origin Validation",
+        description="BGP configuration omits maximum-prefix limits and/or RPKI origin validation, increasing exposure to route leaks and prefix hijacks.",
+        severity=Severity.HIGH,
+        remediation="Configure 'maximum-prefix' per neighbor and enable RPKI-RTR validation to drop invalid origin announcements.",
+        cwe=("CWE-20",),
+    ),
+    RuleMetadata(
+        rule_id="NET008",
+        scanner="network",
+        title="Network Device Missing Remote Syslog Auditing",
+        description="Router or switch configuration does not forward logs to a remote syslog server, hindering incident detection and forensics.",
+        severity=Severity.MEDIUM,
+        remediation="Configure remote syslog forwarding ('logging host <siem-ip>') over TLS/management VRF with NTP-synchronized timestamps.",
+        cwe=("CWE-778",),
+    ),
+)
+
+# ---------------------------------------------------------------------------
+# DMARC Aggregate Report Security (DMR001 - DMR005)
+# ---------------------------------------------------------------------------
+_register(
+    RuleMetadata(
+        rule_id="DMR001",
+        scanner="dmarc",
+        title="DMARC Policy Unenforced (p=none)",
+        description="DMARC aggregate report shows p=none, meaning spoofed emails failing SPF/DKIM are still delivered to recipients.",
+        severity=Severity.HIGH,
+        remediation="Advance DMARC policy from p=none to p=quarantine and then p=reject once legitimate senders pass alignment.",
+        cwe=("CWE-290",),
+    ),
+    RuleMetadata(
+        rule_id="DMR002",
+        scanner="dmarc",
+        title="DMARC Partial Enforcement (pct < 100 or sp=none)",
+        description="DMARC policy applies to less than 100% of messages or leaves subdomains unprotected with sp=none.",
+        severity=Severity.MEDIUM,
+        remediation="Set pct=100 and sp=reject (or sp=quarantine) in your _dmarc TXT record to protect all subdomains.",
+        cwe=("CWE-290",),
+    ),
+    RuleMetadata(
+        rule_id="DMR003",
+        scanner="dmarc",
+        title="DMARC Unaligned Authentication Failures Detected",
+        description="DMARC aggregate report contains messages failing both DKIM and SPF alignment, indicating active spoofing or misconfigured legitimate senders.",
+        severity=Severity.HIGH,
+        remediation="Investigate failing source IPs; authorize legitimate senders via DKIM/SPF and enforce p=reject to block spoofers.",
+        cwe=("CWE-290",),
+    ),
+    RuleMetadata(
+        rule_id="DMR004",
+        scanner="dmarc",
+        title="DMARC Relaxed DKIM/SPF Alignment",
+        description="DMARC report shows relaxed alignment (adkim=r or aspf=r), allowing organizational-domain cousin subdomains to satisfy alignment.",
+        severity=Severity.MEDIUM,
+        remediation="Tighten alignment to strict mode (adkim=s; aspf=s) once all legitimate sending services use exact-domain alignment.",
+        cwe=("CWE-290",),
+    ),
+    RuleMetadata(
+        rule_id="DMR005",
+        scanner="dmarc",
+        title="DMARC High-Volume Quarantined or Rejected Mail Spike",
+        description="DMARC report records 10 or more quarantined/rejected messages, indicating either active spoofing abuse or a broken production mail stream.",
+        severity=Severity.HIGH,
+        remediation="Audit the rejected source IPs immediately to distinguish spoofed phishing campaigns from unauthenticated internal/SaaS senders.",
+        cwe=("CWE-290",),
+    ),
+)
+
+# ---------------------------------------------------------------------------
+# AI-for-AI Agent Efficiency & Cost Routing (OPT-A2A-001, OPT-A2A-002, OPT-COST-006)
+# ---------------------------------------------------------------------------
+_register(
+    RuleMetadata(
+        rule_id="OPT-A2A-001",
+        scanner="optimize",
+        title="Loose Agent/MCP Tool Schema (Missing additionalProperties:false & required)",
+        description="Tool or A2A skill JSON input schema defines multiple properties without 'required' or 'additionalProperties: false', causing hallucinated arguments and wasted retry turns.",
+        severity=Severity.MEDIUM,
+        remediation="Add explicit 'required' fields and 'additionalProperties: false' to tool/skill JSON schemas for deterministic structured tool calling.",
+        owasp_mcp=("MCP05",),
+    ),
+    RuleMetadata(
+        rule_id="OPT-A2A-002",
+        scanner="optimize",
+        title="Unbudgeted Multi-Agent Handoff or Delegation",
+        description="Multi-agent handoff/delegation code lacks explicit max_tokens, max_turns, max_steps, or timeout guardrails, risking runaway cross-agent token burn.",
+        severity=Severity.MEDIUM,
+        remediation="Pass explicit max_turns/max_steps, token_budget/max_tokens, and wall-clock timeouts on every subagent delegation or handoff.",
+        owasp_agentic=("ASI08",),
+    ),
+    RuleMetadata(
+        rule_id="OPT-COST-006",
+        scanner="optimize",
+        title="Frontier/Reasoning Model Hardcoded in High-Frequency Loop or Router",
+        description="A high-cost frontier/reasoning model is hardcoded inside a routing, classification, triage, or batch extraction loop without tiered small-model fallback.",
+        severity=Severity.MEDIUM,
+        remediation="Route high-frequency classification, triage, and extraction tasks to a fast/small or local model and escalate to frontier models only on hard cases.",
+    ),
+)
+
+
 def make_finding(
     rule_id: str,
     target: str,

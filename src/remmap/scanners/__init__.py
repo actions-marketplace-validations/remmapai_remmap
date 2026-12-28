@@ -13,6 +13,9 @@ from remmap.scanners.optimize import scan_optimize
 from remmap.scanners.site import scan_site
 from remmap.scanners.skill import scan_skill
 from remmap.scanners.snowflake import scan_snowflake
+from remmap.scanners.dmarc import scan_dmarc
+from remmap.scanners.network import scan_network
+from remmap.scanners.sbom import scan_sbom
 from remmap.scanners.trace import scan_trace
 
 __all__ = [
@@ -29,5 +32,8 @@ __all__ = [
     "scan_site",
     "scan_skill",
     "scan_snowflake",
+    "scan_dmarc",
+    "scan_network",
+    "scan_sbom",
     "scan_trace",
 ]

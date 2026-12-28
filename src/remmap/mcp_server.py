@@ -634,7 +634,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "name": "scan_repo",
         "description": (
             "Run RemMap's unified static security scanner (MCP, Code-Mode, AI skills, ML models, "
-            "Snowflake, OpenAPI, traces, infra) on a local file or directory."
+            "Snowflake, OpenAPI, traces, infra, SBOM/licenses, network/firewall/BGP, DMARC) on a local file or directory."
         ),
         "inputSchema": {
             "type": "object",
@@ -794,7 +794,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 },
                 "subcommand": {
                     "type": "string",
-                    "enum": ["scan", "mcp", "skill", "infra", "api", "a2a", "gateway", "guardrails", "snowflake", "trace", "optimize"],
+                    "enum": ["scan", "mcp", "skill", "infra", "api", "a2a", "gateway", "guardrails", "snowflake", "trace", "optimize", "sbom", "network", "dmarc"],
                     "description": "Scanner to run (default: scan for auto-detection).",
                 },
                 "min_severity": {
