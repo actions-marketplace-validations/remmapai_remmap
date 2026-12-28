@@ -239,7 +239,16 @@ def _scan_tool(tool: ExtractedTool, file_path: str) -> list[Finding]:
             )
         )
 
-    exfil_match = _EXFIL_RE.search(tool.description)
+    _NEGATION_PREFIX_RE = re.compile(
+        r"\b(?:do\s+not|don't|never|must\s+not|mustn't|should\s+not|shouldn't|cannot|can't|not\s+to|avoid|without|no|refrain\s+from)\s+$",
+        re.IGNORECASE,
+    )
+    exfil_match = None
+    for _cand in _EXFIL_RE.finditer(tool.description):
+        _prefix = tool.description[max(0, _cand.start() - 40) : _cand.start()]
+        if not _NEGATION_PREFIX_RE.search(_prefix):
+            exfil_match = _cand
+            break
     if exfil_match:
         findings.append(
             _make_finding(
@@ -594,10 +603,17 @@ def scan_path(
 
         file_findings: list[Finding] = []
 
+        _disp_low = display_path.lower()
+        _is_test_or_example = (
+            any(seg in _disp_low.split("/") for seg in ("test", "tests", "__tests__", "tests_integ", "fixtures", "examples", "cookbook", "samples", "docs", "docs_src", "doc", "site"))
+            or ".test." in _disp_low
+            or ".spec." in _disp_low
+            or Path(_disp_low).name.startswith("test_")
+        )
         seen_tools: set[str] = set()
         for tool in artifact.tools:
             result.tools_inspected += 1
-            if tool.name in seen_tools:
+            if tool.name in seen_tools and not _is_test_or_example:
                 file_findings.append(
                     _make_finding(
                         "MCP005",

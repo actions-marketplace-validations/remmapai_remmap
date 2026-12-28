@@ -397,7 +397,8 @@ def scan_iot_tool(tool: ExtractedTool, file_path: str, make: MakeFinding) -> lis
             target_like = True
         if not target_like:
             continue
-        if not (iot or _TOPIC_PARAM_RE.search(pname) or _REGISTER_PARAM_RE.search(pname)):
+        explicit_iot_topic = bool(re.search(r"(?:mqtt|coap|broker|iot|telemetry)[_-]?topic", pname, re.IGNORECASE))
+        if not (iot or explicit_iot_topic or _REGISTER_PARAM_RE.search(pname)):
             continue
         is_topic = bool(_TOPIC_PARAM_RE.search(pname))
         bulk_hits = sorted({v for v in _constraint_values(prop) if _is_bulk_value(v)})

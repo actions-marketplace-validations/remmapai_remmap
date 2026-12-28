@@ -262,6 +262,18 @@ def evaluate_component(
 
     # LIC009: Missing / NOASSERTION / NONE
     if not raw_expr or raw_expr.upper() in {"NOASSERTION", "NONE"}:
+        src_name = Path(comp.source_file).name.lower() if comp.source_file else ""
+        is_licenseless_manifest = (
+            src_name in {
+                "requirements.txt", "requirements-dev.txt", "requirements-test.txt",
+                "uv.lock", "poetry.lock", "cargo.lock", "go.mod", "go.sum",
+                "yarn.lock", "pnpm-lock.yaml", "pipfile.lock",
+            }
+            or (src_name.startswith("requirements") and src_name.endswith(".txt"))
+            or (src_name == "pyproject.toml" and not comp.is_root)
+        )
+        if not raw_expr and is_licenseless_manifest:
+            return findings
         findings.append(
             _make_finding(
                 "LIC009",

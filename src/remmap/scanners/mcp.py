@@ -722,8 +722,40 @@ def _audit_mcp_json(data: Any, rel: str, raw_text: str = "") -> list[Finding]:
             cmd_base = Path(cmd).name.lower() if cmd else ""
 
             if cmd_base in ("npx", "uvx", "pipx"):
-                pkg_args = [a for a in args if not a.startswith("-")]
-                if pkg_args and not _PINNED_PKG_RE.search(pkg_args[0]) and not _SHA_PINNED_SOURCE_RE.search(pkg_args[0]):
+                _value_flags = {
+                    "--prefix", "--cache", "--userconfig", "--python", "--index-url",
+                    "--extra-index-url", "--directory", "--project", "--with", "--with-requirements",
+                    "-p", "--package", "--from",
+                }
+                pkg_args: list[str] = []
+                pinned_from = False
+                skip_val = False
+                for _idx, _a in enumerate(args):
+                    if skip_val:
+                        skip_val = False
+                        continue
+                    if _a in _value_flags:
+                        if _a == "--from" and _idx + 1 < len(args):
+                            _fv = args[_idx + 1]
+                            if _PINNED_PKG_RE.search(_fv) or _SHA_PINNED_SOURCE_RE.search(_fv) or _fv.endswith(".whl"):
+                                pinned_from = True
+                        skip_val = True
+                        continue
+                    if _a.startswith("--from="):
+                        _fv = _a.split("=", 1)[1]
+                        if _PINNED_PKG_RE.search(_fv) or _SHA_PINNED_SOURCE_RE.search(_fv) or _fv.endswith(".whl"):
+                            pinned_from = True
+                        continue
+                    if _a.startswith("-"):
+                        continue
+                    pkg_args.append(_a)
+                if (
+                    pkg_args
+                    and not pinned_from
+                    and not pkg_args[0].endswith(".whl")
+                    and not _PINNED_PKG_RE.search(pkg_args[0])
+                    and not _SHA_PINNED_SOURCE_RE.search(pkg_args[0])
+                ):
                     findings.append(
                         make_finding(
                             "MCP007",

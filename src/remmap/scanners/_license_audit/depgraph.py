@@ -374,8 +374,27 @@ def _leaf_ids(expr: str) -> list[str]:
     return [leaf.license_id for leaf in extract_license_nodes(ast)]
 
 
+def _has_non_strong_or_branch(expr: str) -> bool:
+    """Return True if an SPDX OR expression has at least one branch free of strong/network copyleft."""
+    if not re.search(r"\bOR\b", expr or "", re.IGNORECASE):
+        return False
+    cleaned = (expr or "").strip()
+    while cleaned.startswith("(") and cleaned.endswith(")"):
+        cleaned = cleaned[1:-1].strip()
+    branches = re.split(r"\s+OR\s+", cleaned, flags=re.IGNORECASE)
+    if len(branches) < 2:
+        return False
+    for br in branches:
+        cats = _categories(br.strip())
+        if cats and not (cats & _STRONG):
+            return True
+    return False
+
+
 def propagation_conflicts(child_expr: str, parent_expr: str) -> str | None:
     """Return a reason if a strong/network-copyleft child propagates into an incompatible parent."""
+    if _has_non_strong_or_branch(child_expr):
+        return None
     child_cats = _categories(child_expr)
     if not (child_cats & _STRONG):
         return None

@@ -376,7 +376,10 @@ def parse_terraform_dns(text: str) -> Tuple[str, List[DNSRecord]]:
 
 
 def parse_json_snapshot(text: str) -> List[Tuple[str, List[DNSRecord]]]:
-    data = json.loads(text)
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return []
     zones_out: List[Tuple[str, List[DNSRecord]]] = []
 
     def _convert_records(zone_name: str, items: List[Dict[str, Any]]) -> Tuple[str, List[DNSRecord]]:

@@ -13,11 +13,18 @@ from remmap.scanners._telemetry_lint import scrub as _tl_scrub
 from remmap.scanners.common import deduplicate_findings, iter_files, rel_target, safe_read_text
 
 _OTEL_CONFIG_HINTS = ("OTEL_", "CLAUDE_CODE_ENABLE_TELEMETRY", "otel_exporter", "otlp", "gen_ai.")
+_OTEL_CONFIG_EXTS = {".env", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".sh", ".plist"}
+_OTEL_NON_CONFIG_EXTS = {".md", ".mdx", ".rst", ".txt", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".rb"}
 
 
 def is_telemetry_file(path: Path, text: str | None = None) -> bool:
     name = path.name.lower()
-    if name.endswith(".env") or name == ".env" or "otel" in name or "telemetry" in name:
+    ext = path.suffix.lower()
+    if ext in _OTEL_NON_CONFIG_EXTS or ".test." in name or ".spec." in name:
+        return False
+    if name == ".env" or name.startswith(".env.") or name.endswith(".env") or (
+        ("otel" in name or "telemetry" in name) and ext in _OTEL_CONFIG_EXTS
+    ):
         if text is None or any(h in text for h in _OTEL_CONFIG_HINTS):
             return True
     if path.suffix.lower() in (".jsonl", ".ndjson") and text:

@@ -659,15 +659,15 @@ def scan_pytorch_file(
         detected_imports.extend(res.imports)
         if res.protocol is not None:
             metadata["pickle_protocol"] = res.protocol
-        findings.append(
-            _make_finding(
-                "MS014",
-                file_str,
-                "Legacy raw pickle PyTorch checkpoint detected; migrate to Safetensors.",
-                "stream",
-                fmt,
+            findings.append(
+                _make_finding(
+                    "MS014",
+                    file_str,
+                    "Legacy raw pickle PyTorch checkpoint detected; migrate to Safetensors.",
+                    "stream",
+                    fmt,
+                )
             )
-        )
 
     mbom = ModelBOM(
         file_path=file_str,

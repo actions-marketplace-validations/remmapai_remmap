@@ -59,7 +59,7 @@ SECRET_VALUE_RE = re.compile(
 )
 
 PLACEHOLDER_RE = re.compile(
-    r"^(?:\$\{?[\w.-]+\}?|<[^>]+>|CHANGE_?ME|REPLACE_?ME|YOUR_[\w]+|DUMMY|EXAMPLE|TEST|NONE|NULL)$",
+    r"^(?:\$\{?[\w.-]+\}?|<[^>]+>|CHANGE[-_]?ME|REPLACE[-_]?ME|YOUR[-_][\w-]+|(?:INTEGRATION[-_])?TEST[-_][\w-]+|EXAMPLE[-_][\w-]+|DUMMY[-_][\w-]+|PLACEHOLDER[\w-]*|[\w-]+[-_]HERE|DUMMY|EXAMPLE|TEST|NONE|NULL)$",
     re.IGNORECASE,
 )
 

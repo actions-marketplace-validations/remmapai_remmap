@@ -263,7 +263,14 @@ def _check_common(
         stripped = cmd.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if SECRET_PRINT_RE.search(stripped):
+        _piped_to_consumer = bool(
+            re.search(
+                r"\|\s*(?:gpg|docker\s+login|openssl|kubectl|base64|ssh-add|gh|aws|helm|npm|twine|vault|tr|sed|awk|xargs)\b|>>?\s*[~./\w-]+",
+                stripped,
+                re.I,
+            )
+        )
+        if SECRET_PRINT_RE.search(stripped) and not _piped_to_consumer:
             _add(
                 findings,
                 ignores,
