@@ -174,4 +174,6 @@ Output formats include `text`, `json`, `jsonl`, `sarif`, `ocsf`, `ecs`, `cef`, `
 
 See [docs/INSTALL.md](docs/INSTALL.md) for full installation, `remmap watch` configuration, OS log fallback notes, and copy-paste SIEM handoff configs (`integrations/siem/` and `integrations/snowflake/`).
 
+[![remmapai/remmap MCP server](https://glama.ai/mcp/servers/remmapai/remmap/badges/score.svg)](https://glama.ai/mcp/servers/remmapai/remmap)
+
 <!-- mcp-name: com.remmap/remmap -->
