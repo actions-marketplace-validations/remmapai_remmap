@@ -60,9 +60,36 @@ def test_api_clean_spec(tmp_path: Path):
         "paths": {
             "/v1/webhooks/events": {
                 "post": {
+                    "operationId": "receiveWebhookEvent",
+                    "description": "Receive a cryptographically signed webhook event with HMAC verification.",
                     "parameters": [
-                        {"name": "X-Webhook-Signature", "in": "header", "schema": {"type": "string"}}
-                    ]
+                        {
+                            "name": "X-Webhook-Signature",
+                            "in": "header",
+                            "description": "HMAC-SHA256 signature header for payload authenticity.",
+                            "schema": {"type": "string", "maxLength": 128},
+                            "example": "sha256=abcdef0123456789",
+                        }
+                    ],
+                    "responses": {
+                        "200": {
+                            "description": "Event accepted.",
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "additionalProperties": False,
+                                        "properties": {"status": {"type": "string", "maxLength": 32}},
+                                    },
+                                    "example": {"status": "accepted"},
+                                }
+                            },
+                        },
+                        "400": {"description": "Invalid event payload."},
+                        "401": {"description": "Unauthorized caller."},
+                        "403": {"description": "Forbidden caller."},
+                        "429": {"description": "Rate limit exceeded."},
+                    },
                 }
             }
         },

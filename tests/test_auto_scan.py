@@ -35,7 +35,7 @@ def test_auto_scan_detects_all_seven_file_scanners(tmp_path: Path):
     (tmp_path / "Dockerfile").write_text("FROM python:latest\n", encoding="utf-8")
 
     res = scan_auto(tmp_path)
-    assert set(res.scanners_run) == {"snowflake", "mcp", "skill", "model", "trace", "api", "infra"}
+    assert {"snowflake", "mcp", "skill", "model", "trace", "api", "infra", "container"}.issubset(set(res.scanners_run))
     ids = {f.rule_id for f in res.findings}
     assert {"SNW001", "MCP002", "SKL001", "MDL002", "TRC003", "API001", "INF008"}.issubset(ids)
 

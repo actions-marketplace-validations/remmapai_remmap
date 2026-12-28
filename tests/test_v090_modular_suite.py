@@ -21,7 +21,7 @@ from remmap.site_deep import scan_site_deep
 
 
 def test_modular_registry_and_profiles() -> None:
-    assert len(RULES) == 183
+    assert len(RULES) == 391
     summary = list_modules_summary()
     names = {m["name"] for m in summary}
     assert {"ai-security", "finops", "redteam", "compliance", "infra", "network", "supply-chain", "secrets", "runtime"}.issubset(names)
@@ -33,7 +33,7 @@ def test_modular_registry_and_profiles() -> None:
 
     mods2, scanners2 = resolve_modules(modules=["supply-chain", "network"], disable_modules=["network"])
     assert mods2 == ["supply-chain"]
-    assert scanners2 == {"sbom"}
+    assert scanners2 == {"sbom", "license"}
 
 
 def test_finops_mcp_minifier_and_cache_busting(tmp_path: Path) -> None:

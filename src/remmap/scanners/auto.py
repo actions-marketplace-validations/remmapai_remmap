@@ -19,6 +19,11 @@ from remmap.scanners.snowflake import is_snowflake_file, scan_snowflake
 from remmap.scanners.dmarc import is_dmarc_file, scan_dmarc
 from remmap.scanners.network import is_network_file, scan_network
 from remmap.scanners.sbom import is_sbom_file, scan_sbom
+from remmap.scanners.ci import is_ci_file, scan_ci
+from remmap.scanners.container import is_container_file, scan_container
+from remmap.scanners.iam import is_iam_file, scan_iam
+from remmap.scanners.k8s_iac import is_k8s_iac_file, scan_k8s_iac
+from remmap.scanners.license import is_license_file, scan_license
 from remmap.scanners.trace import is_trace_file, scan_trace
 
 
@@ -65,6 +70,16 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
             needed.add("network")
         if is_dmarc_file(path, text):
             needed.add("dmarc")
+        if is_iam_file(path, text):
+            needed.add("iam")
+        if is_k8s_iac_file(path, text):
+            needed.add("k8s_iac")
+        if is_ci_file(path, text):
+            needed.add("ci")
+        if is_container_file(path, text):
+            needed.add("container")
+        if is_license_file(path, text):
+            needed.add("license")
 
     scanner_order = [
         ("snowflake", scan_snowflake),
@@ -81,6 +96,11 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
         ("sbom", scan_sbom),
         ("network", scan_network),
         ("dmarc", scan_dmarc),
+        ("iam", scan_iam),
+        ("k8s_iac", scan_k8s_iac),
+        ("ci", scan_ci),
+        ("container", scan_container),
+        ("license", scan_license),
     ]
 
     for name, fn in scanner_order:

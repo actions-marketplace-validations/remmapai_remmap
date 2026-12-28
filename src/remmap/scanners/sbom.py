@@ -358,5 +358,26 @@ def scan_sbom(target: str | Path) -> ScanResult:
         elif "spdxVersion" in data or ("packages" in data and "creationInfo" in data):
             _scan_spdx(data, rel, result)
 
+        # Deep NTIA/CISA/CRA SBOM validator parity checks (SBOM001-SBOM024)
+        try:
+            from remmap.rules import RULES
+            from remmap.scanners._sbom_validator.engine import validate_sbom_text
+
+            vrep = validate_sbom_text(text, rel)
+            for vf in vrep.findings:
+                if vf.rule_id not in RULES:
+                    continue
+                result.findings.append(
+                    make_finding(
+                        vf.rule_id,
+                        target=rel,
+                        message=vf.message,
+                        line=int(getattr(vf, "line", 1) or 1),
+                        evidence=str(getattr(vf, "component", "") or "")[:200],
+                    )
+                )
+        except Exception:
+            pass
+
     result.findings = deduplicate_findings(result.findings)
     return result

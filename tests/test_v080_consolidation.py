@@ -34,15 +34,35 @@ def test_sbom_cyclonedx_clean_has_zero_findings(tmp_path: Path) -> None:
     bom = {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
-        "metadata": {"timestamp": "2026-12-28T00:00:00Z", "supplier": {"name": "RemMap"}},
+        "serialNumber": "urn:uuid:11111111-2222-4333-8444-555555555555",
+        "version": 1,
+        "metadata": {
+            "timestamp": "2026-12-28T00:00:00Z",
+            "tools": [{"vendor": "RemMap", "name": "remmap-bom", "version": "1.0.0"}],
+            "supplier": {"name": "RemMap"},
+            "component": {
+                "type": "application",
+                "bom-ref": "app-root",
+                "name": "remmap-app",
+                "version": "1.0.0",
+                "purl": "pkg:pypi/remmap-app@1.0.0",
+            },
+        },
         "components": [
             {
+                "type": "library",
+                "bom-ref": "pkg-httpx",
                 "name": "httpx",
                 "version": "0.28.1",
                 "purl": "pkg:pypi/httpx@0.28.1",
+                "supplier": {"name": "Encode"},
                 "hashes": [{"alg": "SHA-256", "content": "a" * 64}],
                 "licenses": [{"license": {"id": "BSD-3-Clause"}}],
             }
+        ],
+        "dependencies": [
+            {"ref": "app-root", "dependsOn": ["pkg-httpx"]},
+            {"ref": "pkg-httpx", "dependsOn": []},
         ],
     }
     (tmp_path / "bom.json").write_text(json.dumps(bom), encoding="utf-8")

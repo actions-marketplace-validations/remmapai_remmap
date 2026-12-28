@@ -834,6 +834,23 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["path"],
         },
     },
+    {
+        "name": "threat_feed",
+        "description": "Query the public RemMap AI & MCP Security Threat Feed (url, list, check, or stix) with strict HTTPS and SSRF/private-IP blocking.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["url", "list", "check", "stix"], "default": "url", "description": "Action: 'url' (offline), 'list', 'check', or 'stix'."},
+                "format": {"type": "string", "enum": ["json", "atom", "rss", "jsonfeed", "stix", "opml"], "default": "json"},
+                "severity": {"type": "string", "description": "Optional exact severity filter."},
+                "min_severity": {"type": "string", "description": "Optional minimum severity filter."},
+                "package": {"type": "string", "description": "Optional package or title substring filter."},
+                "kev": {"type": "boolean", "default": False, "description": "Only known exploited advisories."},
+                "window": {"type": "string", "enum": ["15d", "30d", "30plus", "60plus", "all"], "description": "Optional time window."},
+                "base": {"type": "string", "default": "https://remmap.com", "description": "HTTPS feed base URL (SSRF/private-IP blocked)."},
+            },
+        },
+    },
 ]
 
 
@@ -1000,6 +1017,40 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any]
             "findings_count": len(res.findings),
             "findings": [f.to_dict() for f in res.findings],
         }, False
+
+    if name == "threat_feed":
+        from remmap.threats import DEFAULT_BASE, feed_url, fetch_feed, fetch_stix, filter_advisories, summarize
+        action = str(arguments.get("action", "url")).strip().lower()
+        base = str(arguments.get("base") or DEFAULT_BASE)
+        fmt = str(arguments.get("format") or "json")
+        sev = arguments.get("severity")
+        min_sev = arguments.get("min_severity")
+        pkg = arguments.get("package")
+        kev = bool(arguments.get("kev", False))
+        window = arguments.get("window")
+        try:
+            if action == "url":
+                return {"action": "url", "url": feed_url(fmt, base=base, severity=sev, window=window, kev=kev)}, False
+            if action == "stix":
+                return fetch_stix(base=base, window=window), False
+            if action in ("list", "check"):
+                feed = fetch_feed(base=base, window=window)
+                items = filter_advisories(
+                    feed.get("advisories"),
+                    min_severity=min_sev or ("critical" if action == "check" else None),
+                    package=pkg,
+                    kev=kev,
+                    severity=sev,
+                )
+                return {
+                    "action": action,
+                    "failed": bool(action == "check" and items),
+                    "summary": summarize(items),
+                    "advisories": items[:100],
+                }, False
+            return {"error": f"Unsupported threat_feed action: {action!r}"}, True
+        except Exception as exc:
+            return {"error": str(exc)}, True
 
     return {"error": f"Unknown tool: {name}"}, True
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.10.0] - 2026-12-28
+
+### Added — Wave 1 Full Rule-Parity Consolidation (391 rules, 9 modules, 15 MCP tools)
+- **Cloud IAM Auditor (`remmap iam`, `IAM001`–`IAM022`)**: Full AWS, GCP, and Azure IAM policy, trust, and RBAC auditing in the `infra` module (22 rules).
+- **Deep Kubernetes, Terraform, CloudFormation, Helm, Kustomize & PQC Auditor (`remmap k8s` / `remmap iac`)**: 55 rules (`K8S000`–`K8S022`, `IAC001`–`IAC024`, `CFN001`–`CFN002`, `HLM001`–`HLM002`, `PQC001`–`PQC004`) in the `infra` module.
+- **Multi-Platform CI/CD Pipeline Auditor (`remmap ci`, `CI001`–`CI036`)**: 36 rules covering GitHub Actions, GitLab CI, CircleCI, Azure Pipelines, and Bitbucket Pipelines with taint analysis in the `infra` module.
+- **Deep Container & Compose Auditor (`remmap container`, `CTR001`–`CTR024`)**: 24 Dockerfile, Containerfile, Docker Compose, and OCI rules (including sensitive host-path mount detection) in the `infra` module.
+- **Deep OpenAPI / Swagger Auditor (`API009`–`API036`)**: 28 additional API security & agent-readiness rules integrated into `remmap api` (36 total API rules, preserving `API001`–`API008`).
+- **Granular NTIA / CISA / CRA SBOM Validator (`SBOM001`–`SBOM024`)**: 24 deep CycloneDX & SPDX validation rules integrated into `remmap sbom` (31 total SBOM rules, preserving `SBM001`–`SBM007`).
+- **SPDX License Compliance & Transitive Copyleft Auditor (`remmap license`, `LIC001`–`LIC019`)**: 19 SPDX expression, policy, waiver, NOTICE, and transitive copyleft rules in the `supply-chain` module.
+- **Threat Feed CLI & MCP Tool (`remmap threats` + `threat_feed` MCP tool)**: Public RemMap AI & MCP Security Threat Feed client (`list`, `check`, `url`, `stix`) with strict HTTPS + SSRF/private-IP/CGNAT blocking and offline-safe defaults (15 total MCP tools).
+
 ## [0.7.0] - 2026-12-28
 
 ### Added

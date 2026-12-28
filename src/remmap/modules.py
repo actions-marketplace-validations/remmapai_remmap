@@ -43,8 +43,8 @@ MODULES: dict[str, RemMapModule] = {
     ),
     "infra": RemMapModule(
         name="infra",
-        description="Kubernetes, Terraform, Dockerfiles, GitHub Actions, OpenAPI specs, and Snowflake posture.",
-        scanners=("infra", "snowflake", "api"),
+        description="Cloud IAM (AWS/GCP/Azure), Kubernetes, Terraform/CFN/Helm/PQC, CI/CD pipelines, Docker/Compose, OpenAPI specs, and Snowflake posture.",
+        scanners=("infra", "iam", "k8s_iac", "ci", "container", "snowflake", "api"),
         category="Infrastructure",
     ),
     "network": RemMapModule(
@@ -55,8 +55,8 @@ MODULES: dict[str, RemMapModule] = {
     ),
     "supply-chain": RemMapModule(
         name="supply-chain",
-        description="CycloneDX/SPDX SBOM provenance, cryptographic hashes, and open-source license compliance.",
-        scanners=("sbom",),
+        description="CycloneDX/SPDX SBOM NTIA/CRA validation, cryptographic hashes, SPDX license expressions, and transitive copyleft compliance.",
+        scanners=("sbom", "license"),
         category="Supply Chain",
     ),
     "secrets": RemMapModule(

@@ -50,6 +50,11 @@ from remmap.scanners import (
     scan_sbom,
     scan_trace,
 )
+from remmap.scanners.ci import scan_ci
+from remmap.scanners.container import scan_container
+from remmap.scanners.iam import scan_iam
+from remmap.scanners.k8s_iac import scan_k8s_iac
+from remmap.scanners.license import scan_license
 from remmap.watch import (
     EVENT_CATEGORIES,
     PRESETS,
@@ -194,6 +199,12 @@ def build_parser() -> argparse.ArgumentParser:
         ("sbom", "Validate CycloneDX/SPDX SBOM provenance, hashes, and open-source license compliance."),
         ("network", "Audit router, switch, firewall (iptables/nftables/pf/ACL), and BGP configurations offline."),
         ("dmarc", "Audit DMARC XML aggregate reports for policy enforcement, alignment, and spoofing spikes."),
+        ("iam", "Audit AWS, GCP, and Azure IAM policy, trust, and RBAC configurations (IAM001-IAM022)."),
+        ("k8s", "Audit Kubernetes, Terraform, CloudFormation, Helm, Kustomize, and PQC configs (K8S/IAC/CFN/HLM/PQC)."),
+        ("iac", "Alias for 'remmap k8s' — deep Kubernetes, Terraform, CloudFormation, Helm, and PQC auditor."),
+        ("ci", "Audit GitHub Actions, GitLab CI, CircleCI, Azure, and Bitbucket pipelines (CI001-CI036)."),
+        ("container", "Audit Dockerfiles, Containerfiles, Docker Compose, and OCI configs (CTR001-CTR024)."),
+        ("license", "Audit open-source SPDX licenses, policy compliance, and transitive copyleft (LIC001-LIC019)."),
     ]
     for name, help_text in path_commands:
         p = sub.add_parser(name, help=help_text)
@@ -349,6 +360,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument("-o", "--output", default=None)
 
     p_red = sub.add_parser("redteam", help="Run offline deterministic AI red-team adversarial probes.")
+    p_threats = sub.add_parser("threats", help="Query the public RemMap AI & MCP Security Threat Feed (list|check|url|stix).")
+    p_threats.add_argument("action", choices=["list", "check", "url", "stix"], help="Threat feed action.")
+    p_threats.add_argument("--severity", default=None, help="Exact severity filter (critical, high, medium, low).")
+    p_threats.add_argument("--min-severity", default=None, help="Minimum severity filter.")
+    p_threats.add_argument("--fail-on", default="critical", choices=["critical", "high", "medium", "low"], help="Severity threshold for 'check'.")
+    p_threats.add_argument("--package", default=None, help="Filter by package or title substring.")
+    p_threats.add_argument("--kev", action="store_true", help="Filter to known exploited vulnerabilities only.")
+    p_threats.add_argument("--region", default=None, help="Optional region filter.")
+    p_threats.add_argument("--window", default=None, choices=["15d", "30d", "30plus", "60plus", "all"], help="Time window filter.")
+    p_threats.add_argument("--format", default="json", choices=["json", "atom", "rss", "jsonfeed", "stix", "opml"], help="Feed format for 'url'.")
+    p_threats.add_argument("--base", default="https://remmap.com", help="HTTPS threat feed base URL (SSRF/private-IP blocked).")
+    p_threats.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output.")
     p_red.add_argument("target", nargs="?", default=".", help="File or directory to probe (default: .).")
     _add_common_flags(p_red)
 
@@ -576,6 +599,35 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sys.stdout.write(f"{r.rule_id} ({r.severity.value.upper():8s}) [{r.scanner}] {r.title}{tag_s}\n")
         return 0
 
+    if args.subcommand == "threats":
+        from remmap.threats import feed_url, fetch_feed, fetch_stix, filter_advisories, summarize
+        try:
+            if args.action == "url":
+                print(feed_url(args.format, args.base, args.severity, args.region, None, args.window, args.kev))
+                return 0
+            if args.action == "stix":
+                print(json.dumps(fetch_stix(base=args.base, window=args.window), indent=2))
+                return 0
+            feed = fetch_feed(base=args.base, region=args.region, window=args.window)
+            items = filter_advisories(
+                feed.get("advisories"),
+                min_severity=args.min_severity or (args.fail_on if args.action == "check" else None),
+                package=args.package,
+                kev=args.kev,
+                severity=args.severity,
+            )
+            summary = summarize(items)
+            if args.as_json:
+                print(json.dumps({"command": args.action, "summary": summary, "advisories": items[:200]}, indent=2, ensure_ascii=False))
+            else:
+                print(f"RemMap AI & MCP Threat Feed: {summary['total']} advisories (known exploited {summary['known_exploited']})")
+                for it in items[:20]:
+                    print(f"- [{it.get('severity')}] {it.get('id')} {it.get('title')}")
+            return 1 if args.action == "check" and items else 0
+        except Exception as exc:
+            sys.stderr.write(f"Threat feed error: {exc}\n")
+            return 2
+
     if args.subcommand == "doctor":
         rep = run_doctor(
             args.target,
@@ -699,6 +751,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "sbom": scan_sbom,
         "network": scan_network,
         "dmarc": scan_dmarc,
+        "iam": scan_iam,
+        "k8s": scan_k8s_iac,
+        "iac": scan_k8s_iac,
+        "ci": scan_ci,
+        "container": scan_container,
+        "license": scan_license,
         "redteam": scan_redteam,
     }
 

@@ -2003,6 +2003,10 @@ def make_finding(
     )
 
 
+from remmap.rules_wave1 import WAVE1_RULES
+RULES.update(WAVE1_RULES)
+
+
 def get_rule(rule_id: str) -> RuleMetadata:
     return RULES[rule_id]
 

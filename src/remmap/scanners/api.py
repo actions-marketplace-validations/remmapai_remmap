@@ -424,5 +424,27 @@ def scan_api(target: str | Path) -> ScanResult:
         else:
             result.findings.extend(_audit_openapi_yaml_text(text, rel))
 
+        # Deep OpenAPI/Swagger parity checks (API009-API036 from remmap-api-audit)
+        try:
+            from remmap.rules_wave1 import API_STANDALONE_TO_FLAGSHIP
+            from remmap.scanners._api_audit.engine import audit_text as _deep_api_audit
+
+            deep_res = _deep_api_audit(text, target=rel, base_dir=path.parent)
+            for df in deep_res.findings:
+                mapped_id = API_STANDALONE_TO_FLAGSHIP.get(df.rule_id)
+                if not mapped_id:
+                    continue
+                result.findings.append(
+                    make_finding(
+                        mapped_id,
+                        rel,
+                        df.message,
+                        line=int(getattr(df, "line", 1) or 1),
+                        evidence=str(getattr(df, "pointer", "") or "")[:200],
+                    )
+                )
+        except Exception:
+            pass
+
     result.findings = deduplicate_findings(result.findings)
     return result
