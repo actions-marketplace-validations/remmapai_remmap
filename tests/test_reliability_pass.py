@@ -232,14 +232,12 @@ def test_handoff_configs_match_documented_shapes(tmp_path: Path):
 def test_action_yml_step_summary_python_compiles():
     import re as _re
 
-    text = (Path(__file__).resolve().parents[1] / "action.yml").read_text(encoding="utf-8")
-    lines = text.splitlines()
-    start = next(i for i, line in enumerate(lines) if "<<'PY'" in line)
-    end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "PY")
-    block = lines[start + 1 : end]
-    indent = min(len(line) - len(line.lstrip()) for line in block if line.strip())
-    body = "\n".join(line[indent:] for line in block)
-    compile(body, "action.yml", "exec")
+    root = Path(__file__).resolve().parents[1]
+    text = (root / "action.yml").read_text(encoding="utf-8")
+    # The summary renderer lives in scripts/pr_summary.py so action.yml stays valid YAML.
+    assert "scripts/pr_summary.py" in text
+    script = root / "scripts" / "pr_summary.py"
+    compile(script.read_text(encoding="utf-8"), str(script), "exec")
     assert _re.search(r"^name:", text, _re.MULTILINE)
 
 

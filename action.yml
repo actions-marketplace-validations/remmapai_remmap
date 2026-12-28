@@ -75,20 +75,9 @@ runs:
           cat "$REMMAP_OUTPUT_FILE"
         fi
         if [ "$REMMAP_PR_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-          remmap "$REMMAP_SUBCOMMAND" "$REMMAP_TARGET" --format json > /tmp/remmap-summary.json || true
-          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-import json
-try:
-    d = json.load(open("/tmp/remmap-summary.json", encoding="utf-8"))
-except Exception:
-    d = {}
-s = d.get("summary", {})
-print("### RemMap AI Security Summary")
-print("")
-print("| Critical | High | Medium | Low | Info | Total |")
-print("|---:|---:|---:|---:|---:|---:|")
-print(f"| {s.get('critical',0)} | {s.get('high',0)} | {s.get('medium',0)} | {s.get('low',0)} | {s.get('info',0)} | {s.get('total',0)} |")
-PY
+          summary_json="${RUNNER_TEMP:-/tmp}/remmap-summary.json"
+          remmap "$REMMAP_SUBCOMMAND" "$REMMAP_TARGET" --format json > "$summary_json" || true
+          python3 "${GITHUB_ACTION_PATH}/scripts/pr_summary.py" "$summary_json" >> "$GITHUB_STEP_SUMMARY"
         fi
         exit 0
 

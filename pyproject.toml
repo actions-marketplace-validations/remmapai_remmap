@@ -41,7 +41,10 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = [
+    "pytest>=8.0",
+    "pyyaml>=6.0",
+]
 
 [project.scripts]
 remmap = "remmap.cli:main"
