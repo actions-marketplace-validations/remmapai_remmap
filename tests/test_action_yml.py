@@ -212,7 +212,8 @@ def test_pr_summary_script_renders_table(tmp_path: Path):
         capture_output=True, text=True, timeout=30,
     )
     assert bad.returncode == 0
-    assert "| 0 | 0 | 0 | 0 | 0 | 0 |" in bad.stdout
+    assert "summary unavailable" in bad.stdout
+    assert "| 0 | 0 | 0 | 0 | 0 | 0 |" not in bad.stdout
 
 
 def _extract_run_step(name: str) -> str:
@@ -257,3 +258,181 @@ def test_run_remmap_step_writes_summary_and_exit_code(tmp_path: Path):
     text = summary.read_text(encoding="utf-8")
     assert "### RemMap AI Security Summary" in text
     assert re.search(r"\| \d+ \| \d+ \| \d+ \| \d+ \| \d+ \| \d+ \|", text), text
+
+PINNED_USES = {
+    "actions/setup-python": "a26af69be951a213d495a4c3e4e4022e16d87065",  # v5.6.0
+    "github/codeql-action/upload-sarif": "107d1bed955603d0450c957e04541fd3660ec063",  # v3.39.7
+}
+SHA_USE_RE = re.compile(
+    r"^\s*(?:-\s+)?uses:\s+(?P<action>[^@\s]+)@(?P<sha>[0-9a-f]{40})\s+#\s+(?P<version>v\d+\.\d+\.\d+)\s*$",
+    re.M,
+)
+
+
+def test_run_scripts_have_no_expression_interpolation():
+    data = _load()
+    for step in _run_steps(data):
+        script = step.get("run")
+        if script is None:
+            continue
+        assert "${{" not in script, f"run script interpolates an expression: {step.get('name')}"
+
+
+def test_shell_inputs_and_step_outputs_are_passed_through_env():
+    data = _load()
+    steps = {step.get("name"): step for step in _run_steps(data)}
+    run_env = steps["Run RemMap"].get("env") or {}
+    for name in ("subcommand", "target", "format", "fail-on", "output-file", "pr-summary"):
+        assert any(f"inputs.{name}" in str(v) for v in run_env.values()), name
+    enforce = steps["Enforce fail-on threshold"]
+    env = enforce.get("env") or {}
+    assert any("inputs.fail-on" in str(v) for v in env.values()), "fail-on must reach the last step via env"
+    assert any("steps.remmap-run.outputs.exit_code" in str(v) for v in env.values())
+    install = steps["Install RemMap"]["run"]
+    assert "$GITHUB_ACTION_PATH" in install
+
+
+def test_third_party_actions_are_pinned_to_release_shas():
+    text = ACTION.read_text(encoding="utf-8")
+    pinned = {m.group("action"): (m.group("sha"), m.group("version")) for m in SHA_USE_RE.finditer(text)}
+    for action, sha in PINNED_USES.items():
+        assert action in pinned, f"{action} is not pinned to a full commit SHA with a version comment"
+        assert pinned[action][0] == sha, (action, pinned[action])
+    data = _load()
+    for step in _run_steps(data):
+        uses = step.get("uses")
+        if not uses or uses.startswith("./"):
+            continue
+        action, _, ref = uses.partition("@")
+        assert re.fullmatch(r"[0-9a-f]{40}", ref), f"{uses} is not pinned to a full commit SHA"
+
+
+def test_target_description_says_site_needs_a_url():
+    desc = _load()["inputs"]["target"]["description"].lower()
+    assert "site" in desc and "url" in desc, desc
+
+
+def test_ci_runs_the_local_action_against_a_fixture():
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    local = [
+        (job_name, step)
+        for job_name, job in jobs.items()
+        for step in job.get("steps", [])
+        if step.get("uses") == "./"
+    ]
+    assert local, "CI must run the local Action with uses: ./"
+    for job_name, step in local:
+        with_ = step.get("with") or {}
+        assert str(with_.get("upload-sarif", "")).lower() == "false", "local Action job must not upload SARIF"
+        target = with_.get("target", ".")
+        assert (ROOT / target).exists(), f"fixture {target} is missing"
+        perms = jobs[job_name].get("permissions") or workflow.get("permissions") or {}
+        assert "security-events" not in perms
+
+
+def test_changelog_action_line_is_short_and_user_facing():
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    section = text.split("## 0.4.2", 1)[1].split("\n## ", 1)[0]
+    lines = [line for line in section.splitlines() if "action.yml" in line or "GitHub Action" in line]
+    assert lines, section
+    joined = "\n".join(lines)
+    assert "Marketplace" not in joined
+    assert "0.4.0" in joined and "0.4.1" in joined
+    assert "commit SHAs" in joined
+
+
+def _summary_script(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "pr_summary.py"), *args],
+        capture_output=True, text=True, timeout=30,
+    )
+
+
+def test_pr_summary_reports_unavailable_instead_of_zeros(tmp_path: Path):
+    good = tmp_path / "good.json"
+    good.write_text(
+        '{"summary": {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0, "total": 0}}',
+        encoding="utf-8",
+    )
+    ok = _summary_script(str(good), "0")
+    assert ok.returncode == 0
+    assert "| 0 | 0 | 0 | 0 | 0 | 0 |" in ok.stdout
+
+    findings = _summary_script(str(good), "1")
+    assert "### RemMap AI Security Summary" in findings.stdout
+
+    failed = _summary_script(str(good), "2")
+    assert failed.returncode == 0
+    assert "summary unavailable" in failed.stdout
+    assert "| 0 | 0 | 0 | 0 | 0 | 0 |" not in failed.stdout
+
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text("not json", encoding="utf-8")
+    bad = _summary_script(str(invalid), "0")
+    assert "summary unavailable" in bad.stdout
+    assert "| 0 | 0 | 0 | 0 | 0 | 0 |" not in bad.stdout
+
+    no_summary = tmp_path / "nosummary.json"
+    no_summary.write_text('{"tool": "remmap"}', encoding="utf-8")
+    missing_summary = _summary_script(str(no_summary), "0")
+    assert "summary unavailable" in missing_summary.stdout
+
+
+def _run_action_step(tmp_path: Path, target: str, shim_body: str | None = None) -> str:
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    shim = bindir / "remmap"
+    if shim_body is None:
+        shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m remmap "$@"\n', encoding="utf-8")
+    else:
+        shim.write_text(shim_body, encoding="utf-8")
+    shim.chmod(0o755)
+    script = tmp_path / "step.sh"
+    script.write_text(_extract_run_step("Run RemMap"), encoding="utf-8")
+    out = tmp_path / "gh_output"
+    summary = tmp_path / "gh_summary"
+    out.touch()
+    summary.touch()
+    env = dict(os.environ)
+    env.update(
+        PATH=f"{bindir}{os.pathsep}{env.get('PATH', '')}",
+        PYTHONPATH=str(ROOT / "src"),
+        GITHUB_OUTPUT=str(out),
+        GITHUB_STEP_SUMMARY=str(summary),
+        GITHUB_ACTION_PATH=str(ROOT),
+        RUNNER_TEMP=str(tmp_path),
+        REMMAP_SUBCOMMAND="scan",
+        REMMAP_TARGET=target,
+        REMMAP_FORMAT="sarif",
+        REMMAP_FAIL_ON="none",
+        REMMAP_OUTPUT_FILE=str(tmp_path / "results.sarif"),
+        REMMAP_PR_SUMMARY="true",
+    )
+    proc = subprocess.run(["bash", str(script)], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    return summary.read_text(encoding="utf-8")
+
+
+def test_run_step_summary_unavailable_when_scan_fails(tmp_path: Path):
+    text = _run_action_step(tmp_path, str(tmp_path / "does-not-exist"))
+    assert "summary unavailable" in text, text
+    assert "| 0 | 0 | 0 | 0 | 0 | 0 |" not in text
+
+
+def test_run_step_summary_unavailable_when_remmap_cannot_run(tmp_path: Path):
+    text = _run_action_step(tmp_path, str(ROOT), shim_body="#!/bin/sh\nexit 127\n")
+    assert "summary unavailable" in text, text
+    assert "| 0 | 0 | 0 | 0 | 0 | 0 |" not in text
+
+
+def test_enforce_step_uses_env_and_propagates_exit_code(tmp_path: Path):
+    script = tmp_path / "enforce.sh"
+    script.write_text(_extract_run_step("Enforce fail-on threshold"), encoding="utf-8")
+    env = dict(os.environ, REMMAP_EXIT_CODE="1", REMMAP_FAIL_ON="high")
+    failed = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=30)
+    assert failed.returncode == 1
+    assert "fail-on=high" in failed.stdout
+    env["REMMAP_EXIT_CODE"] = "0"
+    passed = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=30)
+    assert passed.returncode == 0

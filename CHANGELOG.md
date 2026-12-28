@@ -33,7 +33,7 @@
 - MCP013-MCP016 no longer treat audit, inspect, compile, verify, or validate tools that accept a code parameter as dynamic code execution.
 - SKL002 ignores reads of a named non-secret identifier from .env when the identifier or path is wrapped in bold or code Markdown. Reads of secret-named identifiers are still reported.
 - Deeply nested JSON no longer aborts `remmap scan` with a recursion error; the file is reported as too deeply nested to audit.
-- The root `action.yml` is valid YAML again. The PR summary renderer moved from an unindented inline Python heredoc into `scripts/pr_summary.py`, so the GitHub Action loads and can be listed on GitHub Marketplace. A regression test parses `action.yml`, checks the composite-action schema, and verifies the subcommands and options it passes exist in the CLI.
+- Fixed the GitHub Action definition, which could not be loaded in 0.4.0 and 0.4.1, and pinned its dependencies to commit SHAs.
 
 ### Changed
 

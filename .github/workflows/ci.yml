@@ -37,3 +37,20 @@ jobs:
         run: |
           remmap --version
           remmap rules --format json > /dev/null
+
+  action:
+    name: Run the local GitHub Action
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run the local RemMap Action
+        uses: ./
+        with:
+          target: tests/fixtures/action
+          fail-on: none
+          upload-sarif: "false"
+
+      - name: Check the Action wrote its SARIF output
+        run: test -s remmap-results.sarif
