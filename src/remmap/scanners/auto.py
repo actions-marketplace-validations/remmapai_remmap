@@ -40,6 +40,7 @@ from remmap.scanners.schema_audit import is_schema_file, scan_schema
 from remmap.scanners.crawl_log import is_crawl_log_file, scan_crawl_log
 from remmap.scanners.telemetry import is_telemetry_file, scan_telemetry
 from remmap.scanners.triage import is_triage_snapshot, scan_triage
+from remmap.scanners.deps import is_deps_file, scan_deps
 
 
 def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -> ScanResult:
@@ -123,6 +124,8 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
             needed.add("crawl_log")
         if is_telemetry_file(path, text):
             needed.add("telemetry")
+        if is_deps_file(path, text):
+            needed.add("deps")
 
     if root.is_dir() and is_triage_snapshot(root):
         needed.add("triage")
@@ -162,6 +165,7 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
         ("crawl_log", scan_crawl_log),
         ("telemetry", scan_telemetry),
         ("triage", scan_triage),
+        ("deps", scan_deps),
     ]
 
     for name, fn in scanner_order:

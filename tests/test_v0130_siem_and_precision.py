@@ -288,7 +288,7 @@ def test_mcp_siem_config_tool() -> None:
     list_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 98, "method": "tools/list", "params": {}})
     assert list_resp is not None
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    assert len(tool_names) == 24
+    assert len(tool_names) == 25
     assert "siem_config" in tool_names
 
     resp = handle_jsonrpc_message({
@@ -393,7 +393,7 @@ def test_mcp007_reports_exact_line_number_in_json(tmp_path: Path) -> None:
 def test_skl038_floating_latest_package_execution(tmp_path: Path) -> None:
     assert "SKL038" in RULES
     assert RULES["SKL038"].severity == Severity.LOW
-    assert len(RULES) == 864
+    assert len(RULES) == 880
 
     skill = tmp_path / "SKILL.md"
     skill.write_text(

@@ -43,7 +43,7 @@ POLICY_PROFILES: dict[str, dict[str, Any]] = {
     },
     "enterprise-compliance": {
         "description": "Enterprise governance profile with full 7-framework crosswalk, EU CRA, SBOM, IAM, and SIEM output.",
-        "modules": ["ai-security", "infra", "supply-chain", "secrets", "compliance", "network"],
+        "modules": ["ai-security", "infra", "supply-chain", "deps", "secrets", "compliance", "network"],
         "fail_on": "high",
     },
     "network-edge": {

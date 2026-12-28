@@ -991,6 +991,28 @@ MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "audit_deps",
+        "description": "Audit package manifests, lockfiles, and registry configs (npm, Python, Rust, Go) for install-script malware, dependency confusion, typosquatting, integrity hashes, credential leaks (redacted), AI/MCP SDK floors, and optional passive OSV.dev CVE lookups (DEP001-DEP016).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Local repository or file path to audit (default: '.').",
+                },
+                "live": {
+                    "type": "boolean",
+                    "description": "Enable opt-in passive HTTPS OSV.dev CVE lookup for resolved dependencies (default: false).",
+                },
+                "min_severity": {
+                    "type": "string",
+                    "enum": ["critical", "high", "medium", "low", "info"],
+                    "description": "Minimum severity to include in results (default: low).",
+                },
+            },
+        },
+    },
 ]
 
 
@@ -1365,6 +1387,26 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any]
             return {"error": f"Unknown cra_and_packs action: {action!r}"}, True
         except Exception as exc:
             return {"error": str(exc)}, True
+
+    if name == "audit_deps":
+        from remmap.scanners.deps import scan_deps
+        target = str(arguments.get("path") or ".").strip() or "."
+        live = bool(arguments.get("live", False))
+        min_sev_s = str(arguments.get("min_severity") or "low").strip().lower()
+        res = scan_deps(target, live=live)
+        try:
+            min_sev = Severity.from_str(min_sev_s)
+            filtered = [f for f in res.findings if f.severity.rank >= min_sev.rank]
+        except Exception:
+            filtered = list(res.findings)
+        return scrub_obj({
+            "target": res.target,
+            "live": live,
+            "files_scanned": res.files_scanned,
+            "summary": res.summary(),
+            "errors": res.errors,
+            "findings": [f.to_dict() for f in filtered[:100]],
+        }), bool(res.errors and not res.files_scanned)
 
     return {"error": f"Unknown tool: {name}"}, True
 
