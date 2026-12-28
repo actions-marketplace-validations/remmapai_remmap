@@ -154,3 +154,5 @@ MIT — [remmap.com](https://remmap.com)
 | `remmap watch` | Optional AI & agent host event capture (off by default) writing local OCSF 1.3.0 + OTel GenAI JSONL / local syslog for your existing SIEM agent |
 
 See [docs/INSTALL.md](docs/INSTALL.md) for full installation, `remmap watch` configuration, OS log fallback notes, and copy-paste SIEM handoff configs (`integrations/siem/` and `integrations/snowflake/`).
+
+<!-- mcp-name: com.remmap/remmap -->

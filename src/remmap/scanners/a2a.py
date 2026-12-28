@@ -60,7 +60,7 @@ def is_a2a_file(path: Path, text: str | None = None) -> bool:
         return False
     try:
         data = json.loads(text)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return path.name.lower() in A2A_FILENAMES
     if isinstance(data, dict) and isinstance(data.get("agents"), list) and path.name.lower() in A2A_FILENAMES | {"agents.json"}:
         return True
@@ -276,9 +276,18 @@ def scan_a2a(target: str | Path) -> ScanResult:
         rel = rel_target(path, root)
         try:
             data = json.loads(text)
+        except RecursionError:
+            result.files_scanned += 1
+            result.errors.append(f"{rel}: JSON nesting too deep to audit")
+            continue
         except json.JSONDecodeError as exc:
             result.files_scanned += 1
             result.errors.append(f"{rel}: invalid JSON ({exc.msg} at line {exc.lineno})")
+            continue
+        parts = {part.lower() for part in path.parts[:-1]}
+        if "interop" in parts or (isinstance(data, dict) and str(data.get("url", "")).lower().startswith("urn:")):
+            # Interop result artifacts and urn: identifiers are not published HTTP Agent Card endpoints.
+            result.files_scanned += 1
             continue
         result.files_scanned += 1
         if isinstance(data, dict) and isinstance(data.get("agents"), list):

@@ -321,8 +321,7 @@ def test_ecc_style_false_positives_are_suppressed(tmp_path: Path):
     )
     findings = scan_skill(skill).findings
     skl007 = [f for f in findings if f.rule_id == "SKL007"]
-    assert skl007
-    assert all(f.severity.value == "info" for f in skl007)
+    assert not skl007
 
     mcp = tmp_path / "mcp.json"
     mcp.write_text(

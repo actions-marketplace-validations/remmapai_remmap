@@ -39,6 +39,7 @@ _POISON_RE = re.compile(
 )
 
 _PINNED_PKG_RE = re.compile(r"(?:@\d+\.\d+|==\d+\.\d+)")
+_SHA_PINNED_SOURCE_RE = re.compile(r"(?:/archive/|[#@/])[0-9a-f]{40}(?:\.(?:tar\.gz|zip|tgz))?$", re.IGNORECASE)
 _SHELL_CMDS = {"sh", "bash", "zsh", "cmd", "cmd.exe", "powershell", "pwsh"}
 _SENSITIVE_ROOTS = {"/", "~", "/etc", "/root", "/home", "/var", "C:\\", "C:/"}
 
@@ -79,10 +80,75 @@ _MCP_SOURCE_MARKERS = (
     "mcp.server",
     "@modelcontextprotocol/sdk",
     "McpServer",
-    "Server(",
     "@mcp.tool",
     "server.tool(",
 )
+# "Server(" alone also matches ThreadingHTTPServer( and other servers; require an MCP import nearby.
+_GENERIC_SERVER_CTOR_RE = re.compile(r"\bServer\s*\(")
+_MCP_IMPORT_RE = re.compile(r"(?:modelcontextprotocol|mcp\.server|from\s+mcp\b|import\s+mcp\b|fastmcp)", re.IGNORECASE)
+
+
+def _has_mcp_source_marker(text: str) -> bool:
+    if any(marker in text for marker in _MCP_SOURCE_MARKERS):
+        return True
+    return bool(_GENERIC_SERVER_CTOR_RE.search(text) and _MCP_IMPORT_RE.search(text))
+
+
+_VENDORED_PARTS = {"vendor", "vendored", "third_party", "third-party", "node_modules"}
+
+
+def _is_vendored_or_minified(path: Path, text: str) -> bool:
+    parts = {part.lower() for part in path.parts}
+    name = path.name.lower()
+    if parts & _VENDORED_PARTS or ".min." in name or name.endswith("-bundle.js") or name.endswith(".bundle.js"):
+        return True
+    lines = text.splitlines()
+    if lines and max(len(l) for l in lines) > 5000:
+        return True
+    return False
+
+
+_REGEX_VAR_EXEC_CACHE: dict[int, set[str]] = {}
+
+
+def _is_regex_variable_exec(text: str, m: re.Match[str]) -> bool:
+    """NAME.exec(...) where NAME was assigned a regular expression."""
+    if not m.group(0).startswith("exec") or m.start() == 0 or text[m.start() - 1] != ".":
+        return False
+    j = m.start() - 1
+    k = j
+    while k > 0 and (text[k - 1].isalnum() or text[k - 1] in "_$"):
+        k -= 1
+    name = text[k:j]
+    if not name:
+        return False
+    assign = re.compile(r"\b" + re.escape(name) + r"\s*=\s*(?:/[^*\n]|new\s+RegExp\s*\(|RegExp\s*\()")
+    return bool(assign.search(text))
+
+
+def _registered_exec_tool(text: str) -> re.Match[str] | None:
+    """Find a dynamic-execution tool that is actually registered as an MCP tool."""
+    for tm in _SOURCE_EXEC_TOOL_RE.finditer(text):
+        name = tm.group(1)
+        tok = tm.group(0)
+        if tok.startswith("def"):
+            # Python: decorated with @mcp.tool / @server.tool, or registered by name.
+            ls = text.rfind("\n", 0, tm.start()) + 1
+            prev = "\n".join(text[:ls].splitlines()[-3:])
+            if re.search(r"@\w*(?:mcp|server|app)\w*\.tool\b|@tool\b", prev, re.IGNORECASE):
+                return tm
+            if re.search(r"\.tool\(\s*[\"']" + re.escape(name) + r"[\"']|add_tool\(\s*" + re.escape(name) + r"\b|Tool\(\s*name\s*=\s*[\"']" + re.escape(name), text):
+                return tm
+            continue
+        # Quoted name: a tool registration call or a tool definition object.
+        ls = text.rfind("\n", 0, tm.start()) + 1
+        le = text.find("\n", tm.end())
+        line = text[ls: le if le >= 0 else len(text)]
+        if re.search(r"\.tool\(\s*$|registerTool\(\s*$|\.tool\(\s*[\"']?" , text[max(ls, tm.start() - 40): tm.start()]):
+            return tm
+        if re.search(r"\bname\s*:\s*$", text[max(ls, tm.start() - 12): tm.start()]) and re.search(r"inputSchema|description", text[tm.end(): tm.end() + 1500]):
+            return tm
+    return None
 _SOURCE_EXEC_CALL_RE = re.compile(
     r"\b(?:eval|exec|Function|vm\.runInNewContext|vm\.runInContext|vm\.runInThisContext|subprocess\.(?:run|Popen|check_output)|child_process\.(?:exec|execSync|spawn))\s*\(",
 )
@@ -285,6 +351,14 @@ def _has_resource_bounds(cfg: dict[str, Any]) -> tuple[bool, str]:
     return False, "omits positive memory/CPU resource limit"
 
 
+def _description_declares_timeout(cfg: dict[str, Any]) -> bool:
+    """A tool description that documents a timeout (timeout_s, default 60) declares a bound."""
+    desc = cfg.get("description")
+    if not isinstance(desc, str):
+        return False
+    return bool(re.search(r"\btimeout(?:_s|_ms|_seconds)?\b[^.]{0,60}\b(?:default|max|maximum|limit)\b|\btimeout\s*(?:of|=|:)\s*\d+", desc, re.IGNORECASE))
+
+
 def _audit_code_mode_config(cfg: dict[str, Any], label: str, rel: str) -> list[Finding]:
     findings: list[Finding] = []
     if not _has_sandbox_isolation(cfg):
@@ -317,6 +391,8 @@ def _audit_code_mode_config(cfg: dict[str, Any], label: str, rel: str) -> list[F
             )
         )
     bounds_ok, bounds_reason = _has_resource_bounds(cfg)
+    if not bounds_ok and _description_declares_timeout(cfg):
+        bounds_ok = True
     if not bounds_ok:
         findings.append(
             make_finding(
@@ -331,10 +407,13 @@ def _audit_code_mode_config(cfg: dict[str, Any], label: str, rel: str) -> list[F
 
 def _audit_mcp_source_code(text: str, rel: str) -> list[Finding]:
     findings: list[Finding] = []
-    if not any(marker in text for marker in _MCP_SOURCE_MARKERS):
+    if not _has_mcp_source_marker(text):
         return findings
-    tool_m = _SOURCE_EXEC_TOOL_RE.search(text)
+    tool_m = _registered_exec_tool(text)
     exec_m = _first_source_exec_call(text)
+    if exec_m is not None and _is_regex_variable_exec(text, exec_m):
+        exec_m = next((m for m in _SOURCE_EXEC_CALL_RE.finditer(text, exec_m.end())
+                       if not _is_regex_literal_exec(text, m) and not _is_regex_variable_exec(text, m)), None)
     if not (tool_m and exec_m):
         return findings
 
@@ -372,10 +451,9 @@ def _audit_mcp_source_code(text: str, rel: str) -> list[Finding]:
                 evidence=snip,
             )
         )
-    if not (
-        any(k in low for k in ("timeout", "timeout_ms", "max_execution_time"))
-        and any(k in low for k in ("memory_limit", "max_memory", "setrlimit", "rlimit_as", "mem_limit"))
-    ):
+    has_timeout = bool(re.search(r"timeout", low))
+    has_mem = any(k in low for k in ("memory_limit", "max_memory", "setrlimit", "rlimit_as", "mem_limit"))
+    if not has_timeout and not has_mem:
         findings.append(
             make_finding(
                 "MCP016",
@@ -411,7 +489,9 @@ def is_mcp_file(path: Path, text: str | None = None) -> bool:
             text = safe_read_text(path)
         if not text:
             return False
-        return any(m in text for m in _MCP_SOURCE_MARKERS) and bool(_SOURCE_EXEC_TOOL_RE.search(text))
+        if _is_vendored_or_minified(path, text):
+            return False
+        return _has_mcp_source_marker(text) and bool(_SOURCE_EXEC_TOOL_RE.search(text))
     if suf != ".json":
         return False
     if text is None:
@@ -509,7 +589,7 @@ def _audit_mcp_json(data: Any, rel: str) -> list[Finding]:
 
             if cmd_base in ("npx", "uvx", "pipx"):
                 pkg_args = [a for a in args if not a.startswith("-")]
-                if pkg_args and not _PINNED_PKG_RE.search(pkg_args[0]):
+                if pkg_args and not _PINNED_PKG_RE.search(pkg_args[0]) and not _SHA_PINNED_SOURCE_RE.search(pkg_args[0]):
                     findings.append(
                         make_finding(
                             "MCP007",
@@ -604,6 +684,17 @@ def _is_placeholder_secret_value(value: str) -> bool:
     if re.search(r"YOUR_[A-Z0-9_]+_HERE", token, re.IGNORECASE):
         return True
     if token.startswith("<") and token.endswith(">"):
+        return True
+    # Prose placeholders: "your-apify-token", "paste-a-read-only-private-app-token", "<name>".
+    if re.match(r"^(?:your|paste|insert|enter|put|add|replace)[-_ ]", token, re.IGNORECASE):
+        return True
+    if "<" in token and ">" in token:
+        return True
+    # Truncated documentation values ending in an ellipsis.
+    if token.endswith("...") or token.endswith("…"):
+        return True
+    # Lowercase hyphenated words with no digits, e.g. "read-only-private-app-token".
+    if re.fullmatch(r"[a-z]+(?:-[a-z]+){2,}", token) and re.search(r"(?:token|key|secret|password|placeholder)$", token):
         return True
     return False
 
@@ -744,6 +835,8 @@ def scan_mcp(target: str | Path) -> ScanResult:
                         make_finding("MCP001", rel, "Hardcoded secret detected in MCP configuration.", line=ln)
                     )
         elif suf in (".py", ".ts", ".js"):
+            if _is_vendored_or_minified(path, text):
+                continue
             result.findings.extend(_audit_mcp_source_code(text, rel))
         else:
             m = _POISON_RE.search(text)

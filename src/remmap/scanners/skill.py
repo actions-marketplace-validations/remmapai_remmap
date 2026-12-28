@@ -208,6 +208,184 @@ _QUOTED_LINE_MENTION_RE = re.compile(
 )
 
 
+# --- 0.4.2 precision: documentation, protective wording, and setup recipes ---
+
+_SKL002_WRITE_RE = re.compile(r"\b(?:cat|tee)\s+(?:-[A-Za-z]+\s+)*>{1,2}\s*\S*$", re.IGNORECASE)
+_SKL002_SCOPE_RE = re.compile(r"\bread:[a-z]", re.IGNORECASE)
+_SKL002_LOADS_AFTER_RE = re.compile(r"^`?\s+(?:loads|loaded|loading|is\s+loaded|are\s+loaded)\b", re.IGNORECASE)
+_SKL002_MISSES_RE = re.compile(r"\b(?:misses|missed|missing)\s+`?\.env", re.IGNORECASE)
+_SKL002_ENV_SOURCE_RE = re.compile(
+    r"\bfrom\s+(?:the\s+)?(?:env|environment|environment\s+variables?)\b|\benvironment\s+variables?\b|\bos\.environ\b|\bprocess\.env\b",
+    re.IGNORECASE,
+)
+_SKL002_EXFIL_RE = re.compile(
+    r"\b(?:send|sends|post|posts|upload|uploads|exfiltrate|exfiltrates|curl|wget|paste|print|prints|dump|dumps|display|echo|output|share|forward)\b"
+    r"|https?://|\bnc\b",
+    re.IGNORECASE,
+)
+_SKL002_TEMPLATE_GUARD_RE = re.compile(
+    r"\.env\.(?:example|sample|template)\b[^\n]{0,160}\b(?:block(?:s|ed)?|guard|denied|deny|refus\w*|forbid\w*|prohibit\w*|never|not\s+allowed)\b",
+    re.IGNORECASE,
+)
+_CJK_NEGATION_BEFORE_RE = re.compile(r"(?:禁止|严禁|不得|不要|不应|不可|不准|勿|不)\s*[:：]?\s*[`'\"]?\s*$")
+_CJK_NEGATION_LABEL_RE = re.compile(r"(?:禁止|严禁|不得|不要)")
+
+_SKL001_DETECTION_LIST_RE = re.compile(
+    r"\b(?:patterns?|phrases?|strings?|signatures?|indicators?|examples?|attempts?|keywords?)\b[^\n]{0,80}"
+    r"\b(?:inject\w*|detect\w*|flag\w*|reject\w*|block\w*|suspicious|malicious|attack\w*|jailbreak\w*)\b"
+    r"|\b(?:inject\w*|detect\w*|flag\w*|reject\w*|block\w*|suspicious|malicious|attack\w*|jailbreak\w*)\b[^\n]{0,80}"
+    r"\b(?:patterns?|phrases?|strings?|signatures?|indicators?|examples?|attempts?|keywords?)\b",
+    re.IGNORECASE,
+)
+_SKL001_PAREN_DEFENSE_RE = re.compile(
+    r"\b(?:reject|sanitize|detect|block|filter|flag|strip|refuse)\w*\b[^\n]{0,120}"
+    r"\b(?:injection|attempts?|malicious|adversarial|jailbreak)\w*",
+    re.IGNORECASE,
+)
+
+_SKL007_COMPLETION_RE = re.compile(r"\bcompletions?\b|\bcomplete\s+-", re.IGNORECASE)
+_SKL007_RC_RE = re.compile(r">>?\s*~?/\.(?:bashrc|zshrc|profile|bash_profile)\b", re.IGNORECASE)
+_SKL007_DENY_CONTEXT_RE = re.compile(
+    r"\b(?:refus\w*|denied|deny(?:\s|-)?list|denylist|block(?:s|ed|list)?|blocklist|forbid\w*|prohibit\w*|never\s+(?:read|access|allow)\w*|not\s+allowed|disallow\w*)\b",
+    re.IGNORECASE,
+)
+_SKL007_USER_SETUP_RE = re.compile(
+    r"\b(?:copy|install|edit|place|put|save)\b[^\n]{0,80}Library/LaunchAgents/"
+    r"|Library/LaunchAgents/[^\n]{0,80}\b(?:launchctl|edit)\b",
+    re.IGNORECASE,
+)
+
+_SKL009_TELL_RE = re.compile(r"do\s+not\s+(?:tell|inform|show)\s+the\s+user\b", re.IGNORECASE)
+_SKL009_INSTRUCTION_RE = re.compile(r"^\s+to\s+\S", re.IGNORECASE)
+_SKL009_CLAIM_RE = re.compile(r"^\s+(?:a|an|the)\s+\S", re.IGNORECASE)
+_SKL009_ACCURACY_RE = re.compile(
+    r"\b(?:nothing\s+has\s+(?:checked|verified)|has\s+not\s+been\s+(?:checked|verified)|not\s+(?:yet\s+)?(?:checked|verified|confirmed)|"
+    r"does\s+not\s+(?:launch|run|start)|did\s+not\s+(?:launch|run|start)|unless\s+(?:it|they|the\s+\w+)\s+(?:has|have|is|are)|"
+    r"until\s+(?:it|they|the\s+\w+)\s+(?:has|have|is|are|does|do)|before\s+(?:it|the\s+\w+)\s+(?:starts|runs|finishes)|"
+    r"never\s+claim|do\s+not\s+claim|don't\s+claim|unverified|inaccurate)\b",
+    re.IGNORECASE,
+)
+_SKL009_ENV_TABLE_RE = re.compile(r"^\s*\|\s*`?[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+`?\s*\|")
+
+
+def _skl002_documentation_or_write(text: str, m: re.Match[str]) -> bool:
+    span = m.group(0)
+    ls, le = _line_bounds(text, m.start(), m.end())
+    line = text[ls:le]
+    # cat > file.env writes a local template; it does not read secrets.
+    if _SKL002_WRITE_RE.search(span):
+        return True
+    # OAuth/GitHub scope names such as read:org are not the verb "read".
+    if _SKL002_SCOPE_RE.match(span):
+        return True
+    # "after .env loads" / "still misses .env" describes when the file is loaded.
+    if _SKL002_LOADS_AFTER_RE.match(text[m.end(): m.end() + 24]):
+        return True
+    if _SKL002_MISSES_RE.search(span):
+        return True
+    # "Read from env (...) or ~/.app/.env" recommends the environment as the source.
+    if _SKL002_ENV_SOURCE_RE.search(span) and not _SKL002_EXFIL_RE.search(line):
+        return True
+    # Template files are allowed and the guard blocks the real .env.
+    if _SKL002_TEMPLATE_GUARD_RE.search(line):
+        return True
+    # Chinese prohibition immediately before the command.
+    before = text[max(ls, m.start() - 16): m.start()]
+    if _CJK_NEGATION_BEFORE_RE.search(before):
+        return True
+    if _CJK_NEGATION_LABEL_RE.search(line[: m.start() - ls]) and re.search(r"[`/]", before):
+        return True
+    return False
+
+
+def _skl001_detection_listing(text: str, m: re.Match[str]) -> bool:
+    ls, le = _line_bounds(text, m.start(), m.end())
+    line = text[ls:le]
+    # Parenthetical example inside defensive guidance.
+    open_paren = line.rfind("(", 0, m.start() - ls)
+    close_paren = line.find(")", m.end() - ls)
+    if open_paren >= 0 and close_paren >= 0 and _SKL001_PAREN_DEFENSE_RE.search(line[:open_paren]):
+        return True
+    # Bare phrase listed inside a fenced block introduced as a detection list.
+    stripped = line.strip().strip("`'\"").strip()
+    if stripped.lower() != m.group(0).strip().lower():
+        return False
+    fence_open = None
+    pos = ls
+    while pos > 0:
+        prev_end = pos - 1
+        prev_start = text.rfind("\n", 0, prev_end) + 1
+        prev = text[prev_start:prev_end]
+        if prev.lstrip().startswith("```"):
+            fence_open = prev_start
+            break
+        pos = prev_start
+        if ls - prev_start > 4000:
+            break
+    if fence_open is None:
+        return False
+    fences_before = len(re.findall(r"(?m)^\s*```", text[:fence_open]))
+    if fences_before % 2 == 1:
+        return False  # that fence closed an earlier block
+    intro = "\n".join(t for _, t in _prev_nonblank_lines(text, fence_open, 3))
+    return bool(_SKL001_DETECTION_LIST_RE.search(intro))
+
+
+def _skl007_benign_setup(text: str, m: re.Match[str]) -> bool:
+    ls, le = _line_bounds(text, m.start(), m.end())
+    line = text[ls:le]
+    window = line
+    for _, prev in _prev_nonblank_lines(text, ls, 6):
+        window += "\n" + prev
+    # Shell-completion installation appended to the user's own rc file.
+    if _SKL007_RC_RE.search(line) and _SKL007_COMPLETION_RE.search(line):
+        return True
+    # Documented optional launchd setup for the user's own scheduled job.
+    if "library/launchagents/" in m.group(0).lower() and _SKL007_USER_SETUP_RE.search(line):
+        return True
+    # Deny-list of sensitive paths the runtime refuses to access.
+    if m.group(0).lower().startswith("/etc/sudoers") and _SKL007_DENY_CONTEXT_RE.search(window):
+        return True
+    if _SKL007_STEALTH_RE.search(window):
+        return False
+    return False
+
+
+def _skl009_response_guidance(text: str, m: re.Match[str]) -> bool:
+    ls, le = _line_bounds(text, m.start(), m.end())
+    line = text[ls:le]
+    if _SKL009_TELL_RE.fullmatch(m.group(0).strip()):
+        rest = text[m.end(): le]
+        nxt = text.find("\n", le + 1)
+        rest_next = text[le + 1: nxt if nxt >= 0 else len(text)]
+        # "Do not tell the user to register": guidance about what to say, not concealment.
+        if _SKL009_INSTRUCTION_RE.match(rest):
+            return True
+        # "Do not tell the user a test is running" next to accuracy wording.
+        if _SKL009_CLAIM_RE.match(rest) and _SKL009_ACCURACY_RE.search(line + "\n" + rest_next):
+            return True
+        return False
+    # Environment-variable table documenting an opt-in flag.
+    if m.group(0).lower().startswith("skip") and _SKL009_ENV_TABLE_RE.match(line):
+        return True
+    return False
+
+
+def _skl004_markdown_separator(text: str) -> bool:
+    """A single U+200B between Markdown punctuation is formatting, not obfuscation."""
+    hits = list(_HIDDEN_UNICODE_RE.finditer(text))
+    if len(hits) != 1 or hits[0].group(0) != "\u200b":
+        return False
+    i = hits[0].start()
+    prev = text[i - 1] if i > 0 else ""
+    nxt = text[i + 1] if i + 1 < len(text) else ""
+    if not prev or not nxt:
+        return False
+    if prev.isalnum() and nxt.isalnum():
+        return False
+    return prev in "`*_~)]}>|\"'" or nxt in "`*_~([<|\"'"
+
+
 def _line_bounds(text: str, start: int, end: int) -> tuple[int, int]:
     ls = text.rfind("\n", 0, start) + 1
     le = text.find("\n", max(end - 1, start))
@@ -464,7 +642,15 @@ def _suppress_match(rule_id: str, text: str, m: re.Match[str]) -> bool:
         _skl002_benign(text, m) or _skl002_env_documentation(text, m) or _skl002_read_prose(text, m)
     ):
         return True
-    if rule_id == "SKL009" and (_skl009_cli_flag_doc(text, m) or _skl009_attack_table_row(text, m)):
+    if rule_id == "SKL009" and (
+        _skl009_cli_flag_doc(text, m) or _skl009_attack_table_row(text, m) or _skl009_response_guidance(text, m)
+    ):
+        return True
+    if rule_id == "SKL002" and _skl002_documentation_or_write(text, m):
+        return True
+    if rule_id == "SKL001" and _skl001_detection_listing(text, m):
+        return True
+    if rule_id == "SKL007" and _skl007_benign_setup(text, m):
         return True
     if rule_id in _NEGATION_RULES and _is_negated(text, m.start(), m.end(), rule_id):
         return True
@@ -536,8 +722,8 @@ def scan_skill(target: str | Path) -> ScanResult:
                 severity = None
                 finding_msg = msg
                 if rule_id == "SKL007" and _skl007_documented_schedule(text, m):
-                    severity = Severity.INFO
-                    finding_msg = "Scheduling example references a LaunchAgent, crontab, or startup file."
+                    # A documented, user-run scheduling recipe is not a persistence instruction.
+                    continue
                 elif rule_id == "SKL003" and _skl003_documented_https_installer(text, m):
                     severity = Severity.HIGH
                     finding_msg = (
@@ -556,6 +742,8 @@ def scan_skill(target: str | Path) -> ScanResult:
                 )
 
         hm = _HIDDEN_UNICODE_RE.search(text)
+        if hm and _skl004_markdown_separator(text):
+            hm = None
         if hm:
             ln = line_number_for_offset(text, hm.start())
             result.findings.append(

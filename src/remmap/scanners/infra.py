@@ -84,6 +84,38 @@ def is_infra_file(path: Path, text: str | None = None) -> bool:
     return bool(re.search(r"(?:^apiVersion\s*:|^kind\s*:|ssl_protocols|security_group|ingress\s*\{)", text, re.MULTILINE))
 
 
+def _in_run_script(text: str, offset: int) -> bool:
+    """True when offset is inside a step's run: script (inline or block scalar)."""
+    line_start = text.rfind("\n", 0, offset) + 1
+    line_end = text.find("\n", offset)
+    line = text[line_start: line_end if line_end >= 0 else len(text)]
+    if re.match(r"^\s*(?:-\s+)?run\s*:", line):
+        return True
+    col = _indent_of(line)
+    pos = line_start
+    while pos > 0:
+        prev_end = pos - 1
+        prev_start = text.rfind("\n", 0, prev_end) + 1
+        prev = text[prev_start:prev_end]
+        pos = prev_start
+        if not prev.strip():
+            continue
+        pind = _indent_of(prev)
+        stripped = prev.lstrip()
+        if pind < col:
+            if re.match(r"^(?:-\s+)?run\s*:\s*[|>][-+]?\d*\s*(?:#.*)?$", stripped):
+                return True
+            if re.match(r"^(?:-\s+)?[A-Za-z_-]+\s*:", stripped) and not stripped.startswith("#"):
+                # A sibling or parent key that is not run: ends the search at this level.
+                if pind < col:
+                    col = pind
+                    if re.match(r"^(?:-\s+)?(?:steps|jobs|env|with|if|name)\s*:", stripped) or pind == 0:
+                        return False
+            else:
+                col = pind
+    return False
+
+
 def _scan_gha_workflow(text: str, rel: str) -> list[Finding]:
     findings: list[Finding] = []
     for m in re.finditer(r"uses\s*:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[^\s#]+)", text):
@@ -98,6 +130,10 @@ def _scan_gha_workflow(text: str, rel: str) -> list[Finding]:
             # Passed through an env: variable (the recommended mitigation), not
             # interpolated inline into a shell script.
             continue
+        if not _in_run_script(text, m.start()):
+            # Only interpolation into a run: shell script can inject commands.
+            # run-name, if, name, and other display/condition fields are not shells.
+            continue
         ln = line_number_for_offset(text, m.start())
         findings.append(
             make_finding("INF002", rel, f"Untrusted GitHub event expression '{m.group(0)}' interpolated in workflow.", line=ln, evidence=line_snippet(text, ln))
@@ -110,6 +146,39 @@ def _scan_gha_workflow(text: str, rel: str) -> list[Finding]:
     return findings
 
 
+def _in_hostpath_volume(text: str, offset: int) -> bool:
+    """True when a path: key belongs to a hostPath volume mapping."""
+    line_start = text.rfind("\n", 0, offset) + 1
+    line_end = text.find("\n", offset)
+    line = text[line_start: line_end if line_end >= 0 else len(text)]
+    if re.search(r"\bhostPath\s*:\s*\{", line):
+        return True
+    col = _indent_of(line)
+    pos = line_start
+    steps = 0
+    while pos > 0 and steps < 40:
+        steps += 1
+        prev_end = pos - 1
+        prev_start = text.rfind("\n", 0, prev_end) + 1
+        prev = text[prev_start:prev_end]
+        pos = prev_start
+        if not prev.strip() or prev.lstrip().startswith("#"):
+            continue
+        pind = _indent_of(prev)
+        stripped = prev.lstrip()
+        if stripped.startswith("- "):
+            pind_key = pind + 2
+        else:
+            pind_key = pind
+        if pind_key < col or (stripped.startswith("- ") and pind < col):
+            if re.match(r"^(?:-\s+)?hostPath\s*:", stripped):
+                return True
+            col = min(col, pind_key)
+            if re.match(r"^(?:-\s+)?(?:volumes|containers|spec)\s*:", stripped):
+                return False
+    return False
+
+
 def _scan_k8s(text: str, rel: str) -> list[Finding]:
     findings: list[Finding] = []
     for m in re.finditer(r"\b(?:privileged\s*:\s*true|runAsUser\s*:\s*0\b|allowPrivilegeEscalation\s*:\s*true)", text):
@@ -118,11 +187,33 @@ def _scan_k8s(text: str, rel: str) -> list[Finding]:
             make_finding("INF004", rel, f"Insecure Kubernetes container securityContext: {m.group(0)}.", line=ln, evidence=line_snippet(text, ln))
         )
     for m in re.finditer(r"\b(?:hostNetwork\s*:\s*true|hostPID\s*:\s*true|path\s*:\s*(?:/var/run/docker\.sock|/etc\b|/\s*$))", text, re.MULTILINE):
+        if m.group(0).startswith("path") and not _in_hostpath_volume(text, m.start()):
+            # Probe paths (httpGet.path: /) and other path keys are not host mounts.
+            continue
         ln = line_number_for_offset(text, m.start())
         findings.append(
             make_finding("INF005", rel, f"Kubernetes pod enables dangerous host access: {m.group(0)}.", line=ln, evidence=line_snippet(text, ln))
         )
     return findings
+
+
+def _final_stage_nonroot_image(text: str) -> bool:
+    """Distroless :nonroot base images run as uid 65532 unless a later USER overrides it."""
+    froms = list(re.finditer(r"^FROM\s+(?:--platform=\S+\s+)?(\S+)(.*)$", text, re.MULTILINE | re.IGNORECASE))
+    if not froms:
+        return False
+    last = froms[-1]
+    image = last.group(1).lower()
+    if not re.search(r"[:@]nonroot$", image.split("@")[0] + ("" if "@" not in image else "")) and not image.endswith(":nonroot"):
+        # tag form image:nonroot, optionally followed by @sha256
+        base = image.split("@", 1)[0]
+        if not base.endswith(":nonroot"):
+            return False
+    tail = text[last.end():]
+    users = re.findall(r"^USER\s+(\S+)", tail, re.MULTILINE | re.IGNORECASE)
+    if users and users[-1].lower() in ("root", "0", "0:0", "root:root"):
+        return False
+    return True
 
 
 def _scan_dockerfile(text: str, rel: str) -> list[Finding]:
@@ -132,11 +223,25 @@ def _scan_dockerfile(text: str, rel: str) -> list[Finding]:
         findings.append(
             make_finding("INF008", rel, f"Dockerfile uses mutable :latest base image '{m.group(1)}'.", line=ln, evidence=line_snippet(text, ln))
         )
-    if not re.search(r"^USER\s+(?!root\b|0\b)\S+", text, re.MULTILINE | re.IGNORECASE):
+    if not re.search(r"^USER\s+(?!root\b|0\b)\S+", text, re.MULTILINE | re.IGNORECASE) and not _final_stage_nonroot_image(text):
         findings.append(
             make_finding("INF008", rel, "Dockerfile does not switch to a non-root USER.", line=1)
         )
     return findings
+
+
+def _firewall_rule_is_deny(text: str, offset: int) -> bool:
+    """A deny rule that names 0.0.0.0/0 blocks traffic; it does not expose the port."""
+    start = text.rfind("resource ", 0, offset)
+    if start < 0:
+        start = max(0, offset - 600)
+    end = text.find("\nresource ", offset)
+    if end < 0:
+        end = min(len(text), offset + 800)
+    block = text[start:end]
+    has_deny = bool(re.search(r"(?m)^\s*deny\s*\{|\baction\s*=\s*\"deny\"|\baccess\s*=\s*\"deny\"|\bpolicy\s*=\s*\"deny\"", block, re.IGNORECASE))
+    has_allow = bool(re.search(r"(?m)^\s*allow\s*\{|\baction\s*=\s*\"allow\"|\baccess\s*=\s*\"allow\"", block, re.IGNORECASE))
+    return has_deny and not has_allow
 
 
 def scan_infra(target: str | Path) -> ScanResult:
@@ -173,13 +278,15 @@ def scan_infra(target: str | Path) -> ScanResult:
             re.IGNORECASE,
         ):
             window = text[max(0, m.start() - 250) : m.end() + 200]
+            if _firewall_rule_is_deny(text, m.start()):
+                continue
             if re.search(r"\b(?:22|3389|5432|3306|6379|27017|from_port\s*=\s*0)\b", window):
                 ln = line_number_for_offset(text, m.start())
                 result.findings.append(
                     make_finding("INF006", rel, "Firewall/security group exposes sensitive port to 0.0.0.0/0.", line=ln, evidence=line_snippet(text, ln))
                 )
 
-        for m in re.finditer(r"\b(?:SSLv3|TLSv1(?:\.0)?|TLSv1\.1|TLS_1_0|TLS_1_1)\b", text):
+        for m in re.finditer(r"(?<![\w.])(?:SSLv3|TLSv1\.0|TLSv1\.1(?![\d.])|TLSv1(?![\w.])|TLS_1_0|TLS_1_1)(?![\w])", text):
             ln = line_number_for_offset(text, m.start())
             result.findings.append(
                 make_finding("INF007", rel, f"Deprecated TLS/SSL protocol '{m.group(0)}' enabled.", line=ln, evidence=line_snippet(text, ln))

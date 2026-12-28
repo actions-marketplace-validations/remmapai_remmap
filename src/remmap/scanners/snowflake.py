@@ -350,8 +350,12 @@ def _scan_yaml_semantic_or_mcp(text: str, target_rel: str) -> list[Finding]:
                     line=1,
                 )
             )
-    if re.search(r"\b(?:mcp_server|snowflake_mcp)\s*:", text, re.IGNORECASE) or (
-        re.search(r"\btools\s*:", text, re.IGNORECASE) and _SNOWFLAKE_YAML_HINT_RE.search(text)
+    openapi_doc = bool(re.search(r"(?m)^(?:openapi|swagger)\s*:", text))
+    snowflake_specific = bool(re.search(r"(?i)SNOWFLAKE|CORTEX|RESTRICTED_SESSION_SCOPE", text))
+    if openapi_doc and not snowflake_specific:
+        pass
+    elif re.search(r"(?m)^\s*(?:mcp_server|snowflake_mcp)\s*:", text, re.IGNORECASE) or (
+        re.search(r"(?m)^\s*tools\s*:", text, re.IGNORECASE) and _SNOWFLAKE_YAML_HINT_RE.search(text)
     ):
         if not re.search(r"restricted_session_scope|session_scope", text, re.IGNORECASE):
             findings.append(

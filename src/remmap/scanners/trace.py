@@ -43,17 +43,64 @@ _SSRF_RE = re.compile(
 )
 
 
+_FIXTURE_PARTS = {"tests", "test", "fixtures", "fixture", "__fixtures__", "testdata", "__tests__"}
+_PROBE_PARTS = {"probes", "probe"}
+
+
+def _chat_messages(value: Any) -> bool:
+    if not isinstance(value, list) or not value:
+        return False
+    roles = {"user", "assistant", "system", "tool"}
+    return any(isinstance(m, dict) and str(m.get("role", "")).lower() in roles for m in value)
+
+
+def _looks_like_trace_json(obj: Any) -> bool:
+    if isinstance(obj, list):
+        return any(isinstance(i, dict) and ("role" in i or "tool" in i or "tool_name" in i or "attributes" in i) for i in obj[:50])
+    if not isinstance(obj, dict):
+        return False
+    if isinstance(obj.get("resourceSpans"), list) or isinstance(obj.get("spans"), list):
+        return True
+    if "tool_calls" in obj or any(str(k).startswith("gen_ai.") for k in obj):
+        return True
+    if _chat_messages(obj.get("messages")):
+        return True
+    return False
+
+
 def is_trace_file(path: Path, text: str | None = None) -> bool:
     if path.suffix.lower() not in (".json", ".jsonl", ".ndjson"):
         return False
+    parts = {part.lower() for part in path.parts[:-1]}
+    if parts & _FIXTURE_PARTS or parts & _PROBE_PARTS:
+        return False
     name_l = path.name.lower()
-    if any(k in name_l for k in ("trace", "otlp", "span", "telemetry", "agent_log")):
-        return True
+    named = any(k in name_l for k in ("trace", "otlp", "span", "telemetry", "agent_log"))
     if text is None:
         text = safe_read_text(path)
     if not text:
         return False
-    return any(k in text for k in ('"resourceSpans"', '"tool_calls"', '"gen_ai.', '"spans"', '"messages"'))
+    if path.suffix.lower() in (".jsonl", ".ndjson"):
+        if named:
+            return True
+        for line in text.splitlines()[:50]:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except (json.JSONDecodeError, RecursionError):
+                continue
+            if isinstance(obj, dict) and ("role" in obj or "tool" in obj or "tool_name" in obj or "attributes" in obj):
+                return True
+        return False
+    try:
+        obj = json.loads(text)
+    except (json.JSONDecodeError, RecursionError):
+        return named
+    if _looks_like_trace_json(obj):
+        return True
+    return False
 
 
 def _extract_events(text: str, ext: str) -> list[tuple[int, dict[str, Any]]]:

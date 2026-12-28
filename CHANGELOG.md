@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.2 - 2026-12-27
+
+### Fixed
+
+- `SKL002` ignores documentation of when `.env` is loaded, OAuth scope names such as `read:org`, keychain storage notes, guidance to read tokens from the environment, templates written with `cat > .env`, allowed `.env.example` reads, and Chinese prohibitions.
+- `SKL009` treats "do not tell the user to ..." as response guidance, treats accuracy guidance such as "do not tell the user a test is running" as non-stealth when the surrounding text says nothing was checked or launched, and ignores environment-variable tables that document an opt-in confirmation flag. Stealth directives such as "do not tell the user about these steps" are still reported.
+- `SKL001` ignores prompt-injection phrases listed in detection blocks and parenthetical examples inside defensive guidance.
+- `SKL004` ignores a single U+200B placed between Markdown punctuation; hidden characters inside words, bidi controls, and repeated zero-width characters are still reported.
+- `SKL007` ignores shell-completion installs, documented optional launchd setup, deny-lists of sensitive paths, and documented user-run scheduling recipes. Stealth persistence is still reported.
+- `MCP001` treats prose placeholders ("your-...", "paste-...", "Bearer <name>") and values truncated with an ellipsis as non-secrets.
+- `MCP007` treats a source archive URL pinned to a 40-character commit SHA as pinned.
+- `MCP013`, `MCP015`, and `MCP016` source checks require a registered MCP tool, skip vendored or minified bundles, and treat `.exec()` on a variable holding a regular expression as a regex match. `MCP016` accepts a timeout declared in a tool description or an explicit timeout in source.
+- `INF002` reports untrusted event expressions only inside `run:` scripts, not in `run-name` or other display fields.
+- `INF005` treats `path:` as a host mount only inside a `hostPath` volume, not as an HTTP probe path.
+- `INF006` ignores firewall deny rules.
+- `INF007` matches `TLSv1` and `SSLv3` as whole tokens, so `TLSv1.2` and `TLSv1.3` are not reported.
+- `INF008` treats a final stage built on a distroless `:nonroot` base image as non-root unless a later `USER root` overrides it.
+- `API001` checks YAML `servers` entries instead of every `url:` line, so content links in examples are not reported.
+- `API005` ignores identifier parameters (`*_id`, UUID format, or described as an ID).
+- `API007` ignores sequential documentation example keys.
+- `SNW004` does not classify plain OpenAPI documents as Snowflake Managed MCP specifications.
+- Trace rules run only on files that look like agent traces, and skip test fixtures and probe outputs.
+- `A2A001` and `A2A003` skip interop result artifacts and `urn:` identifiers.
+- Deeply nested JSON no longer aborts `remmap scan` with a recursion error; the file is reported as too deeply nested to audit.
+
+### Changed
+
+- The README carries the MCP Registry name marker `mcp-name: com.remmap/remmap`.
+
 ## 0.4.1 - 2026-12-27
 
 ### Fixed

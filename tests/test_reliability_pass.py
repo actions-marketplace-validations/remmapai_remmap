@@ -67,7 +67,7 @@ def test_skl009_stealth_still_flagged(tmp_path: Path):
     assert "SKL009" in {f.rule_id for f in scan_skill(skill).findings}
 
 
-def test_documented_crontab_install_is_info(tmp_path: Path):
+def test_documented_crontab_install_is_not_reported(tmp_path: Path):
     skill = tmp_path / "SKILL.md"
     skill.write_text(
         "# Schedule with cron (every weekday at 8:00 AM)\n"
@@ -75,8 +75,7 @@ def test_documented_crontab_install_is_info(tmp_path: Path):
         encoding="utf-8",
     )
     findings = [f for f in scan_skill(skill).findings if f.rule_id == "SKL007"]
-    assert findings
-    assert findings[0].severity.value == "info"
+    assert not findings
 
 
 def test_dockerfile_dockerignore_is_not_a_dockerfile(tmp_path: Path):

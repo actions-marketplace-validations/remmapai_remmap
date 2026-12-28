@@ -25,6 +25,79 @@ _MUTATING_GET_RE = re.compile(r"/(?:delete|remove|destroy|drop|reset|exec|execut
 _SIG_HEADER_RE = re.compile(r"(?:signature|hmac|x-hub-signature|x-webhook-signature|x-remmap-signature)", re.IGNORECASE)
 
 
+_ID_PARAM_NAME_RE = re.compile(r"(?:^|_)(?:id|ids|uuid|guid)$", re.IGNORECASE)
+_ID_DESC_RE = re.compile(r"\b(?:id|identifier|uuid)\b", re.IGNORECASE)
+
+
+def _is_identifier_param(prm: dict, pname: str) -> bool:
+    """Identifier parameters (webhook_id, a UUID subscription id) are not URLs."""
+    if _ID_PARAM_NAME_RE.search(pname.strip()):
+        return True
+    schema = prm.get("schema") if isinstance(prm.get("schema"), dict) else {}
+    fmt = str(schema.get("format") or prm.get("format") or "").lower()
+    if fmt in ("uuid", "uuid4"):
+        return True
+    desc = str(prm.get("description") or "")
+    if _ID_DESC_RE.search(desc) and not re.search(r"\burl\b|\buri\b|https?://", desc, re.IGNORECASE):
+        return True
+    return False
+
+
+_YAML_SERVER_URL_RE = re.compile(r"(?:^|[-\s])url\s*:\s*['\"]?(http://(?!localhost|127\.0\.0\.1)[^\s'\"]+)", re.IGNORECASE)
+
+
+def _yaml_servers_http_urls(text: str):
+    """Yield (offset, url) for http:// URLs that are OpenAPI server URLs, not content links."""
+    lines = text.splitlines(keepends=True)
+    pos = 0
+    in_servers = False
+    servers_indent = 0
+    for ln in lines:
+        stripped = ln.strip()
+        indent = len(ln) - len(ln.lstrip(" "))
+        if re.match(r"^servers\s*:", ln):
+            in_servers = True
+            servers_indent = indent
+            pos += len(ln)
+            continue
+        if in_servers and stripped and indent <= servers_indent and not stripped.startswith("-"):
+            in_servers = False
+        if in_servers:
+            m = _YAML_SERVER_URL_RE.search(ln)
+            if m:
+                yield pos + m.start(1), m.group(1)
+        pos += len(ln)
+
+
+def _sequential_example_token(tok: str) -> bool:
+    """Documentation examples such as sk-ant-12345678901234567890 or repeated characters."""
+    body = re.sub(r"^(?:sk-ant-|sk-|gh[pousr]_|xox[baprs]-|AKIA|ASIA)", "", tok)
+    if len(body) < 8:
+        return False
+    if len(set(body.lower())) <= 2:
+        return True
+    digits = re.sub(r"[^0-9]", "", body)
+    if len(digits) >= 10 and len(digits) >= 0.8 * len(body):
+        seq = "0123456789" * 4
+        rev = "9876543210" * 4
+        if digits in seq or digits in rev:
+            return True
+    return False
+
+
+def _first_real_api_secret(text: str):
+    from remmap.scanners.common import SECRET_PATTERNS
+    best = None
+    for pat in SECRET_PATTERNS:
+        for m in pat.finditer(text):
+            if _sequential_example_token(m.group(0)):
+                continue
+            if best is None or m.start() < best.start():
+                best = m
+            break
+    return best
+
+
 def is_api_file(path: Path, text: str | None = None) -> bool:
     if path.suffix.lower() not in (".json", ".yaml", ".yml"):
         return False
@@ -110,7 +183,7 @@ def _audit_openapi_json(spec: dict[str, Any], rel: str, raw_text: str) -> list[F
                         pname = str(prm.get("name", ""))
                         if str(prm.get("in", "")).lower() == "header" and _SIG_HEADER_RE.search(pname):
                             has_sig_header = True
-                        if _URL_PARAM_RE.search(pname):
+                        if _URL_PARAM_RE.search(pname) and not _is_identifier_param(prm, pname):
                             schema = prm.get("schema") or {}
                             if isinstance(schema, dict) and not schema.get("pattern") and not schema.get("enum"):
                                 findings.append(
@@ -121,7 +194,7 @@ def _audit_openapi_json(spec: dict[str, Any], rel: str, raw_text: str) -> list[F
                         make_finding("API006", rel, f"Webhook endpoint POST {p_str} does not declare a signature verification header.")
                     )
 
-    sec_m = has_hardcoded_secret(raw_text)
+    sec_m = _first_real_api_secret(raw_text)
     if sec_m:
         ln = line_number_for_offset(raw_text, sec_m.start())
         findings.append(make_finding("API007", rel, "Hardcoded credential or API key found in OpenAPI spec.", line=ln))
@@ -133,9 +206,14 @@ def _audit_openapi_yaml_text(text: str, rel: str) -> list[Finding]:
     findings: list[Finding] = []
     if not re.search(r"^(?:openapi|swagger)\s*:", text, re.MULTILINE):
         return findings
-    for m in re.finditer(r'''url\s*:\s*['"]?(http://(?!localhost|127\.0\.0\.1)[^\s'"]+)''', text, re.IGNORECASE):
-        ln = line_number_for_offset(text, m.start())
-        findings.append(make_finding("API001", rel, f"OpenAPI server uses insecure HTTP: {m.group(1)}", line=ln, evidence=line_snippet(text, ln)))
+    for off, url in _yaml_servers_http_urls(text):
+        ln = line_number_for_offset(text, off)
+        findings.append(make_finding("API001", rel, f"OpenAPI server uses insecure HTTP: {url}", line=ln, evidence=line_snippet(text, ln)))
+    if re.search(r"^swagger\s*:\s*['\"]?2", text, re.MULTILINE):
+        sm = re.search(r"^schemes\s*:\s*(?:\[[^\]]*\bhttp\b[^\]]*\]|(?:\n\s*-\s*http\b))", text, re.MULTILINE | re.IGNORECASE)
+        if sm:
+            ln = line_number_for_offset(text, sm.start())
+            findings.append(make_finding("API001", rel, "Swagger 2.0 spec enables plaintext 'http' scheme.", line=ln))
     if not re.search(r"securitySchemes\s*:|securityDefinitions\s*:|\bsecurity\s*:", text):
         findings.append(make_finding("API002", rel, "OpenAPI YAML defines no securitySchemes or security requirements."))
     for m in re.finditer(r'''in\s*:\s*['"]?query['"]?''', text, re.IGNORECASE):
@@ -143,7 +221,7 @@ def _audit_openapi_yaml_text(text: str, rel: str) -> list[Finding]:
         if re.search(r'''type\s*:\s*['"]?apiKey['"]?''', window, re.IGNORECASE):
             ln = line_number_for_offset(text, m.start())
             findings.append(make_finding("API003", rel, "OpenAPI apiKey securityScheme passed in URL query string.", line=ln))
-    sec_m = has_hardcoded_secret(text)
+    sec_m = _first_real_api_secret(text)
     if sec_m:
         ln = line_number_for_offset(text, sec_m.start())
         findings.append(make_finding("API007", rel, "Hardcoded credential found in OpenAPI YAML spec.", line=ln))
