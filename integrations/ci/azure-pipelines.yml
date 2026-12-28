@@ -1,0 +1,29 @@
+# Azure Pipelines template for RemMap AI & MCP Security Scanning
+trigger:
+  - main
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: "3.12"
+  - script: |
+      pip install --quiet remmap
+      remmap scan . --format junit --output remmap-junit.xml --fail-on high
+      SCAN_RC=$?
+      remmap scan . --format html --output remmap-report.html || true
+      exit $SCAN_RC
+    displayName: "Run RemMap security scan"
+  - task: PublishTestResults@2
+    condition: always()
+    inputs:
+      testResultsFormat: "JUnit"
+      testResultsFiles: "remmap-junit.xml"
+      testRunTitle: "RemMap AI Security Scan"
+  - task: PublishBuildArtifacts@1
+    condition: always()
+    inputs:
+      PathtoPublish: "remmap-report.html"
+      ArtifactName: "remmap-report"

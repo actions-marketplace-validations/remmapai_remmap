@@ -15,7 +15,7 @@ inputs:
     required: false
     default: "scan"
   format:
-    description: "Output format (text, json, jsonl, sarif, ocsf, markdown, gitlab, ecs)"
+    description: "Output format (text, json, jsonl, sarif, ocsf, markdown, gitlab, ecs, html, junit)"
     required: false
     default: "sarif"
   fail-on:

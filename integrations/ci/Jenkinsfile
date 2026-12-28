@@ -1,0 +1,23 @@
+// Declarative Jenkinsfile for RemMap AI & MCP Security Scanning
+pipeline {
+  agent {
+    docker { image 'python:3.12-slim' }
+  }
+  stages {
+    stage('RemMap Security Scan') {
+      steps {
+        sh """
+          pip install --quiet remmap
+          remmap scan . --format junit --output remmap-junit.xml --fail-on high
+        """
+      }
+      post {
+        always {
+          sh 'remmap scan . --format html --output remmap-report.html || true'
+          junit allowEmptyResults: true, testResults: 'remmap-junit.xml'
+          archiveArtifacts artifacts: 'remmap-report.html', allowEmptyArchive: true
+        }
+      }
+    }
+  }
+}

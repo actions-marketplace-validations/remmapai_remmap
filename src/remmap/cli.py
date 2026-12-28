@@ -19,6 +19,7 @@ from remmap.mcp_server import run_stdio_server
 from remmap.models import Severity
 from remmap.policy import apply_policy, load_baseline, load_policy, write_baseline
 from remmap.rules import RULES, list_rules
+from remmap.snippet import scan_snippet
 from remmap.runtime import (
     audit_runtime,
     benchmark_localhost_runtime,
@@ -129,6 +130,11 @@ def _add_common_flags(
         action="store_true",
         help="Only report findings in git-staged files (ideal for pre-commit checks).",
     )
+    parser.add_argument(
+        "--filename",
+        default=None,
+        help="Virtual filename when scanning from stdin ('-'), e.g. SKILL.md, mcp.json, Dockerfile.",
+    )
 
 
 def _write_output(rendered: str, output_path: str | None) -> None:
@@ -237,6 +243,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--cursor", action="store_true", help="Register remmap in .cursor/mcp.json.")
     p_init.add_argument("--vscode", action="store_true", help="Register remmap in .vscode/mcp.json.")
     p_init.add_argument("--codex", action="store_true", help="Register remmap in .codex/config.toml.")
+    p_init.add_argument("--policy", action="store_true", help="Scaffold starter .remmap.toml and .remmapignore policy files.")
     p_init.add_argument("--dry-run", action="store_true", help="Preview files without writing.")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing generated workflow.")
     p_init.add_argument("-f", "--format", choices=("text", "json"), default="text")
@@ -542,6 +549,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             cursor=args.cursor,
             vscode=args.vscode,
             codex=args.codex,
+            policy=args.policy,
             dry_run=args.dry_run,
             force=args.force,
         )
@@ -594,6 +602,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.subcommand == "site":
         result = scan_site(args.url)
+        policy_target = "."
+    elif getattr(args, "target", None) == "-":
+        try:
+            stdin_text = sys.stdin.read()
+            result = scan_snippet(
+                stdin_text,
+                getattr(args, "filename", None) or "stdin.txt",
+                subcommand=args.subcommand,
+            )
+        except ValueError as exc:
+            sys.stderr.write(f"Stdin scan error: {exc}\n")
+            return 2
         policy_target = "."
     else:
         diff_ref = getattr(args, "diff", None)

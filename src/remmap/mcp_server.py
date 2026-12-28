@@ -24,6 +24,7 @@ from typing import Any, Callable, TextIO
 from remmap import __version__
 from remmap.git_diff import filter_result_to_changed_files, get_changed_files
 from remmap.rules import RULES
+from remmap.snippet import scan_snippet
 from remmap.frameworks import crosswalk_for_context, lookup_framework
 from remmap.models import Severity
 from remmap.doctor import run_doctor
@@ -777,6 +778,34 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["path"],
         },
     },
+    {
+        "name": "scan_snippet",
+        "description": "Scan an untrusted file or text snippet (e.g. SKILL.md, mcp.json, .cursorrules, Dockerfile, GitHub Actions workflow) in memory before writing it to disk.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string",
+                    "description": "Raw file text to scan.",
+                },
+                "filename": {
+                    "type": "string",
+                    "description": "Virtual relative filename used for scanner auto-detection (e.g. SKILL.md, mcp.json, .github/workflows/ci.yml, Dockerfile).",
+                },
+                "subcommand": {
+                    "type": "string",
+                    "enum": ["scan", "mcp", "skill", "infra", "api", "a2a", "gateway", "guardrails", "snowflake", "trace", "optimize"],
+                    "description": "Scanner to run (default: scan for auto-detection).",
+                },
+                "min_severity": {
+                    "type": "string",
+                    "enum": ["critical", "high", "medium", "low", "info"],
+                    "description": "Minimum severity to include (default: low).",
+                },
+            },
+            "required": ["content", "filename"],
+        },
+    },
 ]
 
 
@@ -891,6 +920,27 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any]
             "target": res.target,
             "git_root": str(git_root),
             "changed_files": sorted(changed),
+            "summary": res.summary(),
+            "findings": [f.to_dict() for f in res.findings[:100]],
+            "errors": res.errors,
+        }), False
+
+    if name == "scan_snippet":
+        content = arguments.get("content")
+        filename = str(arguments.get("filename", "")).strip()
+        if not isinstance(content, str) or not filename:
+            return {"error": "Missing required arguments: content and filename"}, True
+        subcmd = str(arguments.get("subcommand", "scan")).strip() or "scan"
+        min_sev = str(arguments.get("min_severity", "low")).lower()
+        try:
+            res = scan_snippet(content, filename, subcommand=subcmd)
+        except ValueError as exc:
+            return {"error": str(exc)}, True
+        sev_rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}.get(min_sev, 1)
+        res.findings = [f for f in res.findings if f.severity.rank >= sev_rank]
+        return scrub_obj({
+            "filename": res.target,
+            "subcommand": subcmd,
             "summary": res.summary(),
             "findings": [f.to_dict() for f in res.findings[:100]],
             "errors": res.errors,

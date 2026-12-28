@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any
 
@@ -13,7 +15,7 @@ from remmap.policy import finding_fingerprint
 from remmap.rules import RULES
 
 
-SUPPORTED_FORMATS = ("text", "json", "jsonl", "sarif", "ocsf", "markdown", "gitlab", "ecs")
+SUPPORTED_FORMATS = ("text", "json", "jsonl", "sarif", "ocsf", "markdown", "gitlab", "ecs", "html", "junit")
 
 
 def _finding_uid(finding: Finding) -> str:
@@ -508,6 +510,119 @@ def format_rule_explanation(rule: RuleMetadata, fmt: str = "text") -> str:
     return "\n".join(lines) + "\n"
 
 
+
+def format_html(result: ScanResult) -> str:
+    """Format findings as a self-contained static HTML security posture report (zero external JS/CSS)."""
+    s = result.summary()
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    ordered = sorted(
+        result.findings,
+        key=lambda f: (-f.severity.rank, f.rule_id, f.target, f.line),
+    )
+    rows: list[str] = []
+    for f in ordered:
+        sev = f.severity.value
+        tags = list(f.owasp_agentic) + list(f.owasp_mcp) + list(f.mitre_atlas) + list(f.cwe)
+        tag_html = " ".join(
+            f'<span class="tag">{html.escape(t, quote=True)}</span>' for t in tags
+        ) or '<span class="muted">-</span>'
+        rem_html = html.escape(f.remediation or "-", quote=True)
+        rows.append(
+            "<tr>"
+            f'<td><span class="sev sev-{html.escape(sev, quote=True)}">{html.escape(sev.upper(), quote=True)}</span></td>'
+            f'<td><code>{html.escape(f.rule_id, quote=True)}</code></td>'
+            f'<td><code>{html.escape(f.target, quote=True)}:{max(1, int(f.line or 1))}</code></td>'
+            f'<td><strong>{html.escape(f.title, quote=True)}</strong><div class="detail">{html.escape(f.message, quote=True)}</div></td>'
+            f'<td>{tag_html}</td>'
+            f'<td class="rem">{rem_html}</td>'
+            "</tr>"
+        )
+    table_body = "\n".join(rows) if rows else '<tr><td colspan="6" class="empty">No findings detected.</td></tr>'
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f"<title>RemMap Security Report - {html.escape(result.target, quote=True)}</title>"
+        "<style>"
+        "body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:24px;background:#f8fafc;color:#0f172a;line-height:1.5}"
+        ".wrap{max-width:1200px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:24px}"
+        "h1{margin:0 0 4px;font-size:22px}.meta{color:#475569;font-size:13px;margin-bottom:18px}"
+        ".cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:20px}"
+        ".card{border:1px solid #e2e8f0;border-radius:8px;padding:12px;text-align:center}"
+        ".card .n{font-size:24px;font-weight:700}.card .l{font-size:12px;color:#475569;text-transform:uppercase}"
+        "table{width:100%;border-collapse:collapse;font-size:13px}"
+        "th,td{border-bottom:1px solid #e2e8f0;padding:10px 8px;text-align:left;vertical-align:top}"
+        "th{background:#f1f5f9;font-weight:600}"
+        "code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px}"
+        ".sev{display:inline-block;padding:2px 7px;border-radius:4px;font-weight:700;font-size:11px;color:#fff}"
+        ".sev-critical{background:#b91c1c}.sev-high{background:#ea580c}.sev-medium{background:#ca8a04}.sev-low{background:#2563eb}.sev-info{background:#64748b}"
+        ".tag{display:inline-block;background:#e0e7ff;color:#1e3a8a;padding:1px 6px;border-radius:4px;font-size:11px;margin:1px 2px 1px 0}"
+        ".detail{color:#475569;margin-top:3px}.rem{color:#0f172a}.muted{color:#94a3b8}.empty{text-align:center;padding:24px;color:#16a34a;font-weight:600}"
+        "@media print{body{background:#fff;padding:0}.wrap{border:none;padding:0}}"
+        "</style></head><body><div class='wrap'>"
+        f"<h1>RemMap Security Posture Report</h1>"
+        f'<div class="meta">Target: <code>{html.escape(result.target, quote=True)}</code> &middot; '
+        f'Command: <code>remmap {html.escape(result.subcommand, quote=True)}</code> &middot; '
+        f'Version: <code>{html.escape(__version__, quote=True)}</code> &middot; '
+        f'Files scanned: {int(result.files_scanned)} &middot; Suppressed: {int(result.suppressed)} &middot; Generated: {ts}</div>'
+        '<div class="cards">'
+        f'<div class="card"><div class="n">{s["total"]}</div><div class="l">Total</div></div>'
+        f'<div class="card"><div class="n" style="color:#b91c1c">{s["critical"]}</div><div class="l">Critical</div></div>'
+        f'<div class="card"><div class="n" style="color:#ea580c">{s["high"]}</div><div class="l">High</div></div>'
+        f'<div class="card"><div class="n" style="color:#ca8a04">{s["medium"]}</div><div class="l">Medium</div></div>'
+        f'<div class="card"><div class="n" style="color:#2563eb">{s["low"]}</div><div class="l">Low</div></div>'
+        "</div>"
+        "<table><thead><tr><th>Severity</th><th>Rule</th><th>Location</th><th>Finding</th><th>Mappings</th><th>Remediation</th></tr></thead>"
+        f"<tbody>{table_body}</tbody></table>"
+        "</div></body></html>\n"
+    )
+
+
+def format_junit(result: ScanResult) -> str:
+    """Format findings as JUnit XML for Jenkins, Azure DevOps, Bitbucket Pipelines, and CircleCI."""
+    ordered = sorted(
+        result.findings,
+        key=lambda f: (-f.severity.rank, f.rule_id, f.target, f.line),
+    )
+    root = ET.Element("testsuites", name="remmap", tests=str(max(1, len(ordered))), failures=str(len(ordered)))
+    suite = ET.SubElement(
+        root,
+        "testsuite",
+        name=f"remmap.{result.subcommand}",
+        tests=str(max(1, len(ordered))),
+        failures=str(len(ordered)),
+        errors="0",
+    )
+    if not ordered:
+        ET.SubElement(suite, "testcase", classname="remmap.scan", name=f"{result.target} (no findings)")
+    else:
+        for f in ordered:
+            tc = ET.SubElement(
+                suite,
+                "testcase",
+                classname=f"remmap.{f.scanner}.{f.rule_id}",
+                name=f"{f.rule_id} {f.target}:{max(1, int(f.line or 1))} - {f.title}",
+            )
+            fail = ET.SubElement(
+                tc,
+                "failure",
+                type=f.severity.value.upper(),
+                message=f"[{f.severity.value.upper()}] {f.rule_id}: {f.message}",
+            )
+            body_lines = [
+                f"Rule: {f.rule_id} ({f.severity.value.upper()})",
+                f"Location: {f.target}:{max(1, int(f.line or 1))}",
+                f"Detail: {f.message}",
+            ]
+            if f.evidence:
+                body_lines.append(f"Evidence: {f.evidence}")
+            if f.remediation:
+                body_lines.append(f"Remediation: {f.remediation}")
+            fail.text = "\n".join(body_lines)
+    xml_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    return xml_bytes.decode("utf-8") + "\n"
+
+
 def format_result(result: ScanResult, fmt: str) -> str:
     if fmt == "text":
         return format_text(result)
@@ -525,4 +640,8 @@ def format_result(result: ScanResult, fmt: str) -> str:
         return format_gitlab(result)
     if fmt == "ecs":
         return format_ecs(result)
+    if fmt == "html":
+        return format_html(result)
+    if fmt == "junit":
+        return format_junit(result)
     raise ValueError(f"Unsupported output format: {fmt}")

@@ -310,6 +310,49 @@ def _init_codex_mcp(root: Path, *, dry_run: bool) -> InitAction:
     return InitAction("codex-mcp", str(p), status, "Registered remmap MCP server in .codex/config.toml")
 
 
+
+_STARTER_POLICY_TOML = """# RemMap scan policy (.remmap.toml)
+# Auto-discovered by 'remmap scan' in this repository.
+[scan]
+fail_on = "high"
+inline_ignore = true
+# ignore_rules = ["INF001"]
+# baseline = ".remmap-baseline.json"
+exclude = [
+  "node_modules/",
+  ".venv/",
+  "dist/",
+  "build/",
+  "vendor/",
+]
+"""
+
+_STARTER_REMMAPIGNORE = """# RemMap ignore patterns (.remmapignore)
+node_modules/
+.venv/
+dist/
+build/
+*.min.js
+"""
+
+
+def _init_policy(root: Path, *, dry_run: bool = False, force: bool = False) -> list[InitAction]:
+    actions: list[InitAction] = []
+    for rel, content, label in (
+        (".remmap.toml", _STARTER_POLICY_TOML, "policy-toml"),
+        (".remmapignore", _STARTER_REMMAPIGNORE, "remmapignore"),
+    ):
+        p = root / rel
+        if p.exists() and not force:
+            actions.append(InitAction(label, str(p), "unchanged", f"{rel} already exists (use --force to overwrite)"))
+            continue
+        status = ("would_update" if p.exists() else "would_create") if dry_run else ("updated" if p.exists() else "created")
+        if not dry_run:
+            p.write_text(content, encoding="utf-8")
+        actions.append(InitAction(label, str(p), status, f"Scaffolded starter {rel}"))
+    return actions
+
+
 def run_init(
     target: str | Path = ".",
     *,
@@ -320,12 +363,13 @@ def run_init(
     cursor: bool = False,
     vscode: bool = False,
     codex: bool = False,
+    policy: bool = False,
     dry_run: bool = False,
     force: bool = False,
 ) -> InitReport:
     """Install selected (or all default, if none specified) RemMap integrations into target repo."""
     root = Path(target).resolve()
-    explicit = pre_commit or github_action or claude_hook or mcp or cursor or vscode or codex
+    explicit = pre_commit or github_action or claude_hook or mcp or cursor or vscode or codex or policy
     if not explicit:
         pre_commit = github_action = claude_hook = mcp = True
         cursor = (root / ".cursor").is_dir()
@@ -347,6 +391,8 @@ def run_init(
         report.actions.append(_init_vscode_mcp(root, dry_run=dry_run))
     if codex:
         report.actions.append(_init_codex_mcp(root, dry_run=dry_run))
+    if policy:
+        report.actions.extend(_init_policy(root, dry_run=dry_run, force=force))
     return report
 
 

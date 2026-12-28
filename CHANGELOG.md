@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0] - 2026-12-28
+
+### Added
+- In-memory / pre-install scanning via `remmap scan - --filename <path>` (stdin) and new built-in MCP tool `scan_snippet` (11 total MCP tools) so coding agents and IDEs can vet untrusted `SKILL.md`, `mcp.json`, `.cursorrules`, Dockerfiles, or workflows before writing them to disk.
+- Self-contained static HTML posture report (`--format html`, zero external JS/CDN, printable inline CSS, strict XSS escaping) and JUnit XML (`--format junit`) for Jenkins, Azure DevOps, Bitbucket Pipelines, and CircleCI.
+- `remmap init --policy` to scaffold starter `.remmap.toml` and `.remmapignore` files non-destructively.
+- Azure Pipelines (`integrations/ci/azure-pipelines.yml`), Bitbucket Pipelines (`integrations/ci/bitbucket-pipelines.yml`), and Jenkins (`integrations/ci/Jenkinsfile`) templates.
+
 ## [0.5.0] - 2026-12-28
 
 ### Added

@@ -1,0 +1,16 @@
+# Bitbucket Pipelines template for RemMap AI & MCP Security Scanning
+image: python:3.12-slim
+
+pipelines:
+  default:
+    - step:
+        name: RemMap AI Security Scan
+        script:
+          - pip install --quiet remmap
+          - mkdir -p test-reports
+          - remmap scan . --format junit --output test-reports/remmap-junit.xml --fail-on high
+        after-script:
+          - remmap scan . --format html --output remmap-report.html || true
+        artifacts:
+          - test-reports/remmap-junit.xml
+          - remmap-report.html
