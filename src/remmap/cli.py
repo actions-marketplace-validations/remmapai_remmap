@@ -12,7 +12,13 @@ from remmap import __version__
 from remmap.ai_optimize import run_ai_optimize
 from remmap.custom_rules import discover_custom_rules_path, load_custom_rules, run_custom_rules_on_path, run_custom_rules_on_text
 from remmap.doctor import format_doctor_text, run_doctor
+from remmap.compliance import build_compliance_report, format_compliance
+from remmap.finops import analyze_finops, format_finops
 from remmap.fixer import format_fix_text, run_fix
+from remmap.git_secrets import scan_git_history
+from remmap.modules import list_modules_summary, resolve_modules
+from remmap.redteam import redteam_resilience_score, scan_redteam
+from remmap.site_deep import scan_site_deep
 from remmap.formatters import SUPPORTED_FORMATS, format_result, format_rule_explanation
 from remmap.git_diff import filter_result_to_changed_files, get_changed_files
 from remmap.init_cmd import format_init_text, run_init
@@ -193,6 +199,12 @@ def build_parser() -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=help_text)
         p.add_argument("target", nargs="?", default=".", help="File or directory to scan (default: .).")
         _add_common_flags(p)
+        if name == "scan":
+            p.add_argument("--modules", default=None, help="Comma-separated modules to enable (see: remmap modules).")
+            p.add_argument("--disable-modules", default=None, help="Comma-separated modules to disable.")
+            p.add_argument("--profile", default=None, choices=("agent", "enterprise", "network", "full"), help="Named module preset profile.")
+            p.add_argument("--git-history", action="store_true", help="Also scan recent git commit diffs for leaked secrets (always [REDACTED]).")
+            p.add_argument("--git-history-depth", type=int, default=50, help="Number of recent commits to scan with --git-history (default: 50).")
 
     # remmap optimize
     p_opt = sub.add_parser(
@@ -244,6 +256,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fix.add_argument("target", nargs="?", default=".", help="File or directory to fix (default: .).")
     p_fix.add_argument("--dry-run", action="store_true", default=True, help="Preview unified diffs without writing (default).")
     p_fix.add_argument("--apply", action="store_true", help="Apply safe deterministic fixes and write .remmap.bak backups.")
+    p_fix.add_argument("--optimize-mcp", action="store_true", help="Also deterministically minify verbose MCP/tool JSON schemas to save context tokens.")
     p_fix.add_argument("-f", "--format", choices=("text", "json"), default="text")
     p_fix.add_argument("-o", "--output", default=None)
 
@@ -315,9 +328,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("serve", help="Run the built-in RemMap MCP stdio server (alias for 'remmap mcp').")
 
-    p_site = sub.add_parser("site", help="Audit a public URL for agent-readiness and security headers.")
+    p_site = sub.add_parser("site", help="Audit a public URL for agent-readiness, security headers, and (with --deep) TLS/DNS/DNSSEC/RPKI.")
     p_site.add_argument("url", help="Public http(s) URL or domain to check.")
+    p_site.add_argument("--deep", action="store_true", help="Run deep TLS cert/protocol, SPF, DMARC, CAA, DNSSEC, and BGP RPKI ROA checks.")
     _add_common_flags(p_site)
+
+    p_mods = sub.add_parser("modules", help="List available RemMap flagship modules, rule counts, and preset profiles.")
+    p_mods.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    p_fin = sub.add_parser("finops", help="Analyze LLM context budgets, prompt-cache busting risks, and monthly tier costs.")
+    p_fin.add_argument("target", nargs="?", default=".", help="File or directory to analyze (default: .).")
+    p_fin.add_argument("--turns", type=int, default=10000, help="Monthly agent turns for cost estimate (default: 10000).")
+    p_fin.add_argument("-f", "--format", choices=("text", "json", "markdown", "html"), default="text")
+    p_fin.add_argument("-o", "--output", default=None)
+
+    p_comp = sub.add_parser("compliance", help="Generate a 7-framework compliance crosswalk & EU CRA evidence pack.")
+    p_comp.add_argument("target", nargs="?", default=".", help="File or directory to audit (default: .).")
+    p_comp.add_argument("--framework", default="all", help="Framework filter: all, owasp_agentic, owasp_mcp, nist_ai_rmf, soc2, iso27001, eu_ai_act, eu_cra.")
+    p_comp.add_argument("-f", "--format", choices=("text", "json", "markdown", "html"), default="text")
+    p_comp.add_argument("-o", "--output", default=None)
+
+    p_red = sub.add_parser("redteam", help="Run offline deterministic AI red-team adversarial probes.")
+    p_red.add_argument("target", nargs="?", default=".", help="File or directory to probe (default: .).")
+    _add_common_flags(p_red)
 
     p_rules = sub.add_parser("rules", help="List built-in RemMap security & optimization rules and OWASP/ATLAS mappings.")
     p_rules.add_argument("--scanner", default=None, help="Filter rules by scanner name.")
@@ -571,8 +604,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         _write_output(rendered, args.output)
         return 1 if rep.scan_result.should_fail(args.fail_on) else 0
 
+    if args.subcommand == "modules":
+        mods = list_modules_summary()
+        if args.format == "json":
+            print(json.dumps({"modules": mods}, indent=2))
+        else:
+            print("RemMap Modular Flagship — Modules & Presets")
+            for m in mods:
+                print(f"  {m['name']:14s} ({m['rule_count']:3d} rules) [{m['category']}] — {m['description']}")
+                print(f"                 profiles: {', '.join(m['profiles'])}")
+        return 0
+
+    if args.subcommand == "finops":
+        rep = analyze_finops(args.target, turns_per_month=args.turns)
+        _write_output(format_finops(rep, args.format), args.output)
+        return 0
+
+    if args.subcommand == "compliance":
+        scan_res = scan_auto(args.target)
+        try:
+            comp_rep = build_compliance_report(scan_res, framework=args.framework)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        _write_output(format_compliance(comp_rep, args.format), args.output)
+        return 0
+
     if args.subcommand == "fix":
-        rep = run_fix(args.target, apply=bool(args.apply))
+        rep = run_fix(args.target, apply=bool(args.apply), optimize_mcp=bool(getattr(args, "optimize_mcp", False)))
         rendered = json.dumps(rep.to_dict(), indent=2) + "\n" if args.format == "json" else format_fix_text(rep)
         _write_output(rendered, args.output)
         return 2 if rep.errors else 0
@@ -640,10 +699,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "sbom": scan_sbom,
         "network": scan_network,
         "dmarc": scan_dmarc,
+        "redteam": scan_redteam,
     }
 
     if args.subcommand == "site":
-        result = scan_site(args.url)
+        result = scan_site_deep(args.url) if getattr(args, "deep", False) else scan_site(args.url)
         policy_target = "."
     elif getattr(args, "target", None) == "-":
         try:
@@ -671,7 +731,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             except ValueError as exc:
                 sys.stderr.write(f"Git diff error: {exc}\n")
                 return 2
-        result = dispatch[args.subcommand](args.target)
+        if args.subcommand == "scan":
+            cli_mods = [m.strip() for m in args.modules.split(",") if m.strip()] if getattr(args, "modules", None) else None
+            cli_dis = [m.strip() for m in args.disable_modules.split(",") if m.strip()] if getattr(args, "disable_modules", None) else None
+            cli_prof = getattr(args, "profile", None)
+            pre_pol = load_policy(args.target, config_path=getattr(args, "config", None), no_config=bool(getattr(args, "no_config", False)))
+            eff_mods = cli_mods if cli_mods is not None else pre_pol.modules
+            eff_dis = cli_dis if cli_dis is not None else pre_pol.disable_modules
+            eff_prof = cli_prof if cli_prof is not None else pre_pol.profile
+            if eff_mods or eff_dis or eff_prof:
+                try:
+                    _, allowed = resolve_modules(modules=eff_mods, disable_modules=eff_dis, profile=eff_prof)
+                except ValueError as exc:
+                    print(f"Error: {exc}", file=sys.stderr)
+                    return 2
+                result = scan_auto(args.target, allowed_scanners=allowed)
+            else:
+                result = scan_auto(args.target)
+            if getattr(args, "git_history", False):
+                gh_res = scan_git_history(args.target, depth=getattr(args, "git_history_depth", 50))
+                result.scanners_run.append("secrets")
+                result.findings.extend(gh_res.findings)
+                result.errors.extend(gh_res.errors)
+        else:
+            result = dispatch[args.subcommand](args.target)
         policy_target = args.target
         if changed_ctx is not None:
             git_root, changed_files = changed_ctx

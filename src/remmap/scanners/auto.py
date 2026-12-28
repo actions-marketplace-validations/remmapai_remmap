@@ -22,7 +22,7 @@ from remmap.scanners.sbom import is_sbom_file, scan_sbom
 from remmap.scanners.trace import is_trace_file, scan_trace
 
 
-def scan_auto(target: str | Path) -> ScanResult:
+def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -> ScanResult:
     """Auto-detect applicable file types under target and run all matching scanners in one pass."""
     root = Path(target)
     combined = ScanResult(subcommand="scan", target=str(target))
@@ -86,11 +86,19 @@ def scan_auto(target: str | Path) -> ScanResult:
     for name, fn in scanner_order:
         if name not in needed:
             continue
+        if allowed_scanners is not None and name not in allowed_scanners:
+            continue
         sub = fn(root)
         combined.scanners_run.append(name)
         combined.files_scanned += sub.files_scanned
         combined.findings.extend(sub.findings)
         combined.errors.extend(sub.errors)
 
+    if allowed_scanners is not None and 'redteam' in allowed_scanners:
+        from remmap.redteam import scan_redteam
+        rt = scan_redteam(root)
+        combined.scanners_run.append('redteam')
+        combined.findings.extend(rt.findings)
+        combined.errors.extend(rt.errors)
     combined.findings = deduplicate_findings(combined.findings)
     return combined

@@ -806,6 +806,34 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["content", "filename"],
         },
     },
+    {
+        "name": "list_modules",
+        "description": "List all RemMap flagship modules, their scanners, rule counts, and preset profiles.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "compliance_report",
+        "description": "Generate a 7-framework compliance crosswalk (OWASP Agentic/MCP, NIST AI RMF, SOC 2, ISO 27001, EU AI Act, EU CRA) for a local repository.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Local file or directory to audit."},
+                "framework": {"type": "string", "default": "all", "description": "Framework filter or 'all'."},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "redteam_scan",
+        "description": "Run offline deterministic AI red-team probes (prompt injection, tool poisoning, hidden Unicode, exfiltration, A2A escalation) with 0-100 resilience score.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Local file or directory to probe."},
+            },
+            "required": ["path"],
+        },
+    },
 ]
 
 
@@ -945,6 +973,33 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any]
             "findings": [f.to_dict() for f in res.findings[:100]],
             "errors": res.errors,
         }), False
+
+
+    if name == "list_modules":
+        from remmap.modules import list_modules_summary
+        return {"modules": list_modules_summary()}, False
+
+    if name == "compliance_report":
+        from remmap.compliance import build_compliance_report
+        target = str(arguments.get("path", "")).strip()
+        if not target:
+            return {"error": "Missing required argument 'path'."}, True
+        fw = str(arguments.get("framework", "all"))
+        res = scan_auto(target)
+        return build_compliance_report(res, framework=fw), False
+
+    if name == "redteam_scan":
+        from remmap.redteam import redteam_resilience_score, scan_redteam
+        target = str(arguments.get("path", "")).strip()
+        if not target:
+            return {"error": "Missing required argument 'path'."}, True
+        res = scan_redteam(target)
+        return {
+            "target": target,
+            "resilience_score": redteam_resilience_score(res),
+            "findings_count": len(res.findings),
+            "findings": [f.to_dict() for f in res.findings],
+        }, False
 
     return {"error": f"Unknown tool: {name}"}, True
 

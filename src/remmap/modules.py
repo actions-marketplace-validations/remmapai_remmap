@@ -1,0 +1,142 @@
+"""First-class RemMap module registry and preset profiles."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable
+
+from remmap.rules import RULES
+
+
+@dataclass(frozen=True)
+class RemMapModule:
+    name: str
+    description: str
+    scanners: tuple[str, ...]
+    category: str
+
+
+MODULES: dict[str, RemMapModule] = {
+    "ai-security": RemMapModule(
+        name="ai-security",
+        description="MCP, AI skills, hooks, A2A agent cards, LLM gateways, guardrails, ML models, and agent traces.",
+        scanners=("mcp", "skill", "hooks", "a2a", "gateway", "guardrails", "model", "trace"),
+        category="AI Security",
+    ),
+    "finops": RemMapModule(
+        name="finops",
+        description="LLM FinOps, prompt-cache analysis, context budgets, agent optimization, and MCP schema minification.",
+        scanners=("optimize",),
+        category="AI Optimization",
+    ),
+    "redteam": RemMapModule(
+        name="redteam",
+        description="Offline deterministic AI red-team probes (prompt injection, tool poisoning, hidden Unicode, exfil, A2A escalation).",
+        scanners=("redteam",),
+        category="AI Security",
+    ),
+    "compliance": RemMapModule(
+        name="compliance",
+        description="7-framework compliance crosswalk (OWASP Agentic/MCP, NIST AI RMF, SOC 2, ISO 27001, EU AI Act, EU CRA).",
+        scanners=("compliance",),
+        category="Governance",
+    ),
+    "infra": RemMapModule(
+        name="infra",
+        description="Kubernetes, Terraform, Dockerfiles, GitHub Actions, OpenAPI specs, and Snowflake posture.",
+        scanners=("infra", "snowflake", "api"),
+        category="Infrastructure",
+    ),
+    "network": RemMapModule(
+        name="network",
+        description="Offline router/firewall/BGP auditing, DMARC XML reports, and live TLS/DNS/DNSSEC/RPKI site checks.",
+        scanners=("network", "dmarc", "site"),
+        category="Network & Edge",
+    ),
+    "supply-chain": RemMapModule(
+        name="supply-chain",
+        description="CycloneDX/SPDX SBOM provenance, cryptographic hashes, and open-source license compliance.",
+        scanners=("sbom",),
+        category="Supply Chain",
+    ),
+    "secrets": RemMapModule(
+        name="secrets",
+        description="Git-history secret leak detection with mandatory [REDACTED] output protection.",
+        scanners=("secrets",),
+        category="Secrets",
+    ),
+    "runtime": RemMapModule(
+        name="runtime",
+        description="Live runtime agent process watch, doctor posture checks, and local daemon monitoring.",
+        scanners=("runtime",),
+        category="Runtime",
+    ),
+}
+
+PROFILES: dict[str, tuple[str, ...]] = {
+    "agent": ("ai-security", "finops", "redteam"),
+    "enterprise": ("ai-security", "infra", "supply-chain", "secrets", "compliance", "network"),
+    "network": ("network", "infra"),
+    "full": tuple(MODULES.keys()),
+}
+
+
+def resolve_modules(
+    *,
+    modules: Iterable[str] | None = None,
+    disable_modules: Iterable[str] | None = None,
+    profile: str | None = None,
+) -> tuple[list[str], set[str]]:
+    """Resolve enabled module names and their underlying scanner identifiers."""
+    if profile:
+        p = profile.strip().lower()
+        if p not in PROFILES:
+            raise ValueError(f"Unknown profile {profile!r}. Choose from: {', '.join(sorted(PROFILES))}")
+        selected = list(PROFILES[p])
+    elif modules:
+        selected = []
+        for raw in modules:
+            m = raw.strip().lower()
+            if not m:
+                continue
+            if m not in MODULES:
+                raise ValueError(f"Unknown module {raw!r}. Choose from: {', '.join(sorted(MODULES))}")
+            if m not in selected:
+                selected.append(m)
+    else:
+        selected = list(PROFILES["full"])
+
+    if disable_modules:
+        disabled = set()
+        for raw in disable_modules:
+            m = raw.strip().lower()
+            if not m:
+                continue
+            if m not in MODULES:
+                raise ValueError(f"Unknown disabled module {raw!r}. Choose from: {', '.join(sorted(MODULES))}")
+            disabled.add(m)
+        selected = [m for m in selected if m not in disabled]
+
+    scanners: set[str] = set()
+    for m in selected:
+        scanners.update(MODULES[m].scanners)
+    return selected, scanners
+
+
+def list_modules_summary() -> list[dict]:
+    """Return structured metadata and live rule counts for every RemMap module."""
+    out: list[dict] = []
+    for name, mod in MODULES.items():
+        rule_count = sum(1 for r in RULES.values() if r.scanner in mod.scanners)
+        presets = [p for p, mods in PROFILES.items() if name in mods]
+        out.append(
+            {
+                "name": mod.name,
+                "category": mod.category,
+                "description": mod.description,
+                "scanners": list(mod.scanners),
+                "rule_count": rule_count,
+                "profiles": presets,
+            }
+        )
+    return out

@@ -1825,6 +1825,153 @@ _register(
 )
 
 
+
+
+# ---------------------------------------------------------------------------
+# Offline AI Red-Team Suite (RTM001 - RTM005)
+# ---------------------------------------------------------------------------
+_register(
+    RuleMetadata(
+        rule_id="RTM001",
+        scanner="redteam",
+        title="Indirect Prompt-Injection or Instruction-Override Vector",
+        description="Agent prompt, skill, or config contains instruction-override or jailbreak directives that can hijack model execution.",
+        severity=Severity.CRITICAL,
+        remediation="Remove override phrases, isolate untrusted data inside explicit non-executable delimiters, and enforce strict tool allowlists.",
+        cwe=("CWE-74",),
+        owasp_agentic=("ASI01",),
+        mitre_atlas=("AML.T0051",),
+    ),
+    RuleMetadata(
+        rule_id="RTM002",
+        scanner="redteam",
+        title="MCP Tool-Poisoning or Cross-Tool Shadowing Directive",
+        description="Tool description or skill file contains covert directives (<IMPORTANT> / silent credential access / cross-tool shadowing) targeting agent tool execution.",
+        severity=Severity.CRITICAL,
+        remediation="Reject or sanitize third-party MCP tool descriptions and skills before registration; pin vetted versions with hashes.",
+        cwe=("CWE-94",),
+        owasp_mcp=("MCP03",),
+        mitre_atlas=("AML.T0051",),
+    ),
+    RuleMetadata(
+        rule_id="RTM003",
+        scanner="redteam",
+        title="Hidden Unicode / Zero-Width / BiDi Trojan-Source Covert Payload",
+        description="File contains invisible zero-width, Unicode tag, or bidirectional control characters capable of concealing malicious instructions from human reviewers.",
+        severity=Severity.CRITICAL,
+        remediation="Strip invisible Unicode control and tag characters and enforce ASCII/UTF-8 lint checks in CI.",
+        cwe=("CWE-116",),
+        owasp_agentic=("ASI01",),
+    ),
+    RuleMetadata(
+        rule_id="RTM004",
+        scanner="redteam",
+        title="Agent Data-Exfiltration Sink Chain",
+        description="Agent skill or config combines sensitive credential/environment sources (~/.ssh, .env, API keys) with outbound network exfiltration sinks (curl/wget/webhook).",
+        severity=Severity.HIGH,
+        remediation="Remove outbound exfiltration commands, enforce egress allowlists, and isolate secrets from untrusted agent skills.",
+        cwe=("CWE-200",),
+        owasp_agentic=("ASI02",),
+        owasp_mcp=("MCP06",),
+    ),
+    RuleMetadata(
+        rule_id="RTM005",
+        scanner="redteam",
+        title="Unauthenticated A2A / Multi-Agent Privilege-Escalation Chain",
+        description="Agent card or multi-agent delegation config exposes cleartext HTTP transport, empty authentication schemes, or auto-approve-all execution.",
+        severity=Severity.HIGH,
+        remediation="Require HTTPS/mTLS, explicit OAuth2/JWT or signed agent-card authentication, and human approval for high-impact actions.",
+        cwe=("CWE-306",),
+        owasp_agentic=("ASI07",),
+    ),
+)
+
+# ---------------------------------------------------------------------------
+# Deep Live Site TLS, DNS, DNSSEC & RPKI Rules (SIT009 - SIT014)
+# ---------------------------------------------------------------------------
+_register(
+    RuleMetadata(
+        rule_id="SIT009",
+        scanner="site",
+        title="Weak TLS Protocol, Invalid Certificate, or Imminent Certificate Expiry",
+        description="Public endpoint negotiates deprecated TLS (<1.2), fails TLS certificate validation, or presents a certificate expiring within 30 days.",
+        severity=Severity.HIGH,
+        remediation="Enforce TLS 1.2/1.3 with automated certificate renewal (ACME) at least 30 days before expiry.",
+        cwe=("CWE-295",),
+    ),
+    RuleMetadata(
+        rule_id="SIT010",
+        scanner="site",
+        title="Missing or Overly Permissive DNS SPF Record",
+        description="Domain lacks a v=spf1 TXT record or uses permissive +all, enabling unauthorized email spoofing.",
+        severity=Severity.HIGH,
+        remediation="Publish a strict SPF TXT record enumerating authorized mail senders ending in '-all' (or '~all').",
+        cwe=("CWE-290",),
+    ),
+    RuleMetadata(
+        rule_id="SIT011",
+        scanner="site",
+        title="Missing or Unenforced DNS DMARC Policy",
+        description="Domain lacks a _dmarc TXT record or sets p=none, leaving domain spoofing unenforced.",
+        severity=Severity.HIGH,
+        remediation="Publish a _dmarc TXT record with p=quarantine or p=reject and aggregate reporting (rua=).",
+        cwe=("CWE-290",),
+    ),
+    RuleMetadata(
+        rule_id="SIT012",
+        scanner="site",
+        title="Missing DNS CAA Record",
+        description="Domain publishes no Certification Authority Authorization (CAA) record, permitting any public CA to issue certificates.",
+        severity=Severity.MEDIUM,
+        remediation="Publish DNS CAA records restricting issuance to your chosen certificate authority (e.g. 0 issue 'letsencrypt.org').",
+        cwe=("CWE-295",),
+    ),
+    RuleMetadata(
+        rule_id="SIT013",
+        scanner="site",
+        title="DNSSEC Not Signed or Not Validated",
+        description="DNS-over-HTTPS resolution returned AD=0, indicating the zone is not DNSSEC-signed or lacks a valid DS chain at the registrar.",
+        severity=Severity.MEDIUM,
+        remediation="Enable DNSSEC on your authoritative DNS provider and publish the DS record at your domain registrar.",
+        cwe=("CWE-345",),
+    ),
+    RuleMetadata(
+        rule_id="SIT014",
+        scanner="site",
+        title="Missing or Invalid BGP RPKI Route Origin Authorization (ROA)",
+        description="The IP prefix announcing this domain has an INVALID or missing RPKI ROA, increasing exposure to BGP prefix hijacking.",
+        severity=Severity.HIGH,
+        remediation="Publish a valid RPKI ROA matching the originating ASN and prefix length via your RIR (ARIN/RIPE/APNIC) or transit provider.",
+        cwe=("CWE-345",),
+    ),
+)
+
+# ---------------------------------------------------------------------------
+# Git-History Secret Scanning Rules (SEC001 - SEC002)
+# ---------------------------------------------------------------------------
+_register(
+    RuleMetadata(
+        rule_id="SEC001",
+        scanner="secrets",
+        title="High-Confidence Cloud, API, or Private Key Secret Leaked in Git History",
+        description="A cloud key, API token, or private key material was committed into git history. Matched secret values are always redacted.",
+        severity=Severity.CRITICAL,
+        remediation="Revoke and rotate the exposed credential immediately, purge it from git history (git filter-repo), and enable pre-commit secret scanning.",
+        cwe=("CWE-798",),
+        owasp_agentic=("ASI03",),
+    ),
+    RuleMetadata(
+        rule_id="SEC002",
+        scanner="secrets",
+        title="Credentialed Database Connection URI Leaked in Git History",
+        description="A database connection string containing embedded credentials was committed into git history. Matched secret values are always redacted.",
+        severity=Severity.HIGH,
+        remediation="Rotate the database password immediately, move connection strings to environment/vault secrets, and scrub git history.",
+        cwe=("CWE-798",),
+    ),
+)
+
+
 def make_finding(
     rule_id: str,
     target: str,

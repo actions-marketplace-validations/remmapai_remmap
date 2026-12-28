@@ -374,7 +374,75 @@ def _fix_yaml_configs(path: Path, text: str) -> tuple[str, list[tuple[str, str]]
     return cur, fixes
 
 
-def run_fix(target: str | Path = ".", *, apply: bool = False) -> FixReport:
+
+
+def _fix_terraform_iac(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Deterministically harden high-confidence Terraform S3 public ACL and open admin-port SG rules."""
+    if path.suffix.lower() != ".tf":
+        return text, []
+    fixes: list[tuple[str, str]] = []
+    out = text
+
+    # 1. S3 public ACL -> private
+    s3_pat = re.compile(r'(?m)^(\s*acl\s*=\s*)"(public-read(?:-write)?)"')
+    if s3_pat.search(out):
+        out = s3_pat.sub(r'\1"private"', out)
+        fixes.append(("FIX-TF-S3-ACL", "Set Terraform S3 bucket ACL from public to 'private'."))
+
+    # 2. AWS Security Group 0.0.0.0/0 on sensitive admin/DB ports
+    if re.search(r"(?i)(?:from_port|to_port)\s*=\s*(?:22|3389|5432|3306|6379|27017)\b", out):
+        sg_pat = re.compile(r'(cidr_blocks\s*=\s*\[\s*)"0\.0\.0\.0/0"(\s*\])')
+        if sg_pat.search(out):
+            out = sg_pat.sub(r'\1"10.0.0.0/8"\2 # TODO: restrict to corporate CIDR', out)
+            fixes.append(("FIX-TF-SG-OPEN", "Restricted Terraform security group 0.0.0.0/0 on sensitive admin/DB port to RFC1918 placeholder."))
+
+    return out, fixes
+
+
+def _fix_helm_values(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Deterministically harden insecure Helm values.yaml securityContext booleans."""
+    lname = path.name.lower()
+    if lname not in ("values.yaml", "values.yml") and not lname.endswith("-values.yaml"):
+        return text, []
+    fixes: list[tuple[str, str]] = []
+    out = text
+    replacements = (
+        (r"(?m)^(\s*runAsNonRoot\s*:\s*)false\b", r"\g<1>true", "runAsNonRoot: true"),
+        (r"(?m)^(\s*allowPrivilegeEscalation\s*:\s*)true\b", r"\g<1>false", "allowPrivilegeEscalation: false"),
+        (r"(?m)^(\s*readOnlyRootFilesystem\s*:\s*)false\b", r"\g<1>true", "readOnlyRootFilesystem: true"),
+    )
+    changed = []
+    for pat, repl, desc in replacements:
+        if re.search(pat, out):
+            out = re.sub(pat, repl, out)
+            changed.append(desc)
+    if changed:
+        fixes.append(("FIX-HELM-SECCTX", f"Hardened Helm values securityContext ({', '.join(changed)})."))
+    return out, fixes
+
+
+def _fix_optimize_mcp_schema(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Deterministically minify verbose MCP/agent tool JSON schemas to reclaim context tokens."""
+    if path.suffix.lower() != ".json":
+        return text, []
+    if '"tools"' not in text and '"inputSchema"' not in text and '"parameters"' not in text:
+        return text, []
+    try:
+        from remmap.finops import minify_mcp_schema_json
+        compacted, stats = minify_mcp_schema_json(text)
+    except Exception:
+        return text, []
+    if stats.get("tools_compacted", 0) > 0 and stats.get("saved_tokens", 0) > 0 and compacted != text:
+        return compacted, [
+            (
+                "FIX-MCP-MINIFY",
+                f"Minified {stats['tools_compacted']} tool schema(s), reclaiming ~{stats['saved_tokens']} tokens ({stats['savings_pct']}%).",
+            )
+        ]
+    return text, []
+
+
+def run_fix(target: str | Path = ".", *, apply: bool = False, optimize_mcp: bool = False) -> FixReport:
     """Preview (default) or apply safe deterministic fixes under target."""
     root = Path(target)
     report = FixReport(target=str(target), apply=apply)
@@ -397,7 +465,10 @@ def run_fix(target: str | Path = ".", *, apply: bool = False) -> FixReport:
         cur = original
         applied_fixes: list[tuple[str, str]] = []
 
-        for fn in (_fix_ollama_bind, _fix_mcp_and_a2a_json, _fix_mcp_secret_templating, _fix_prompt_instructions, _fix_yaml_configs, _fix_dockerfile):
+        fix_fns = [_fix_ollama_bind, _fix_mcp_and_a2a_json, _fix_mcp_secret_templating, _fix_prompt_instructions, _fix_yaml_configs, _fix_dockerfile, _fix_terraform_iac, _fix_helm_values]
+        if optimize_mcp:
+            fix_fns.append(_fix_optimize_mcp_schema)
+        for fn in fix_fns:
             cur, fixes = fn(path, cur)
             applied_fixes.extend(fixes)
 
