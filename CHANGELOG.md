@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0] - 2026-12-28
+
+### Added
+- Declarative custom organization rules (`.remmap-rules.toml`, `--rules-file`, `--no-custom-rules`, `remmap init --custom-rules`) with ReDoS nested-quantifier and length guards; integrated into `scan`, stdin `scan -`, `rules`, `explain`, and inline `remmap-ignore`.
+- Expanded deterministic `remmap fix` with MCP env secret templating (`FIX-MCP-SECRET-TEMPLATE` with redacted diff previews), Kubernetes `securityContext` hardening (`allowPrivilegeEscalation: false`, `runAsNonRoot: true`, `readOnlyRootFilesystem: true`), and Dockerfile non-root `USER nobody` hardening (`FIX-DOCKER-USER`).
+- Ready-to-use editor integration guides for Neovim (`nvim-lint`), Zed (`tasks.json`), and JetBrains IDEs in `integrations/editors/`.
+
 ## [0.6.0] - 2026-12-28
 
 ### Added

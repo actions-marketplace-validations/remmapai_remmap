@@ -353,6 +353,33 @@ def _init_policy(root: Path, *, dry_run: bool = False, force: bool = False) -> l
     return actions
 
 
+
+_STARTER_CUSTOM_RULES = """# RemMap custom organization rules (.remmap-rules.toml)
+# Purely declarative regex + glob checks evaluated alongside built-in rules.
+
+[[rules]]
+id = "ORG-001"
+title = "Disallow internal staging endpoints in agent configs"
+severity = "high"
+pattern = "https?://[a-z0-9.-]+\\.staging\\.internal"
+file_globs = ["*.json", "*.yaml", "*.yml", "*.toml", "SKILL.md"]
+detail = "Staging internal URLs must not be committed to agent or MCP configurations."
+remediation = "Replace internal staging URLs with environment variables or production endpoints."
+owasp = ["ASI02"]
+cwe = ["CWE-200"]
+"""
+
+
+def _init_custom_rules(root: Path, *, dry_run: bool = False, force: bool = False) -> InitAction:
+    p = root / ".remmap-rules.toml"
+    if p.exists() and not force:
+        return InitAction("custom-rules", str(p), "unchanged", ".remmap-rules.toml already exists (use --force to overwrite)")
+    status = ("would_update" if p.exists() else "would_create") if dry_run else ("updated" if p.exists() else "created")
+    if not dry_run:
+        p.write_text(_STARTER_CUSTOM_RULES, encoding="utf-8")
+    return InitAction("custom-rules", str(p), status, "Scaffolded starter .remmap-rules.toml")
+
+
 def run_init(
     target: str | Path = ".",
     *,
@@ -364,12 +391,13 @@ def run_init(
     vscode: bool = False,
     codex: bool = False,
     policy: bool = False,
+    custom_rules: bool = False,
     dry_run: bool = False,
     force: bool = False,
 ) -> InitReport:
     """Install selected (or all default, if none specified) RemMap integrations into target repo."""
     root = Path(target).resolve()
-    explicit = pre_commit or github_action or claude_hook or mcp or cursor or vscode or codex or policy
+    explicit = pre_commit or github_action or claude_hook or mcp or cursor or vscode or codex or policy or custom_rules
     if not explicit:
         pre_commit = github_action = claude_hook = mcp = True
         cursor = (root / ".cursor").is_dir()
@@ -393,6 +421,8 @@ def run_init(
         report.actions.append(_init_codex_mcp(root, dry_run=dry_run))
     if policy:
         report.actions.extend(_init_policy(root, dry_run=dry_run, force=force))
+    if custom_rules:
+        report.actions.append(_init_custom_rules(root, dry_run=dry_run, force=force))
     return report
 
 

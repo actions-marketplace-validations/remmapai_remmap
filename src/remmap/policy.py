@@ -56,6 +56,7 @@ class RemMapPolicy:
     fail_on: str | None = None
     config_source: str | None = None
     inline_ignore: bool = True
+    rules_file: str | None = None
 
 
 def finding_fingerprint(finding: Finding) -> str:
@@ -144,6 +145,10 @@ def load_policy(
                     raw_inline = section.get("inline-ignore")
                 if isinstance(raw_inline, bool):
                     policy.inline_ignore = raw_inline
+                raw_rf = section.get("rules_file") or section.get("rules-file")
+                if isinstance(raw_rf, str) and raw_rf.strip():
+                    rfp = Path(raw_rf.strip())
+                    policy.rules_file = str(rfp if rfp.is_absolute() else (cfg_file.parent / rfp))
 
         ignore_file = root / DEFAULT_IGNORE_NAME
         if ignore_file.is_file():

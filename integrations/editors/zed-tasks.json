@@ -1,0 +1,20 @@
+[
+  {
+    "label": "RemMap: Scan Current File",
+    "command": "remmap",
+    "args": ["scan", "$ZED_FILE"],
+    "reveal": "always"
+  },
+  {
+    "label": "RemMap: Scan Git Diff",
+    "command": "remmap",
+    "args": ["scan", ".", "--diff", "--fail-on", "high"],
+    "reveal": "always"
+  },
+  {
+    "label": "RemMap: Preview Deterministic Fixes",
+    "command": "remmap",
+    "args": ["fix", "$ZED_FILE"],
+    "reveal": "always"
+  }
+]

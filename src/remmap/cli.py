@@ -10,6 +10,7 @@ from typing import Sequence
 
 from remmap import __version__
 from remmap.ai_optimize import run_ai_optimize
+from remmap.custom_rules import discover_custom_rules_path, load_custom_rules, run_custom_rules_on_path, run_custom_rules_on_text
 from remmap.doctor import format_doctor_text, run_doctor
 from remmap.fixer import format_fix_text, run_fix
 from remmap.formatters import SUPPORTED_FORMATS, format_result, format_rule_explanation
@@ -135,6 +136,16 @@ def _add_common_flags(
         default=None,
         help="Virtual filename when scanning from stdin ('-'), e.g. SKILL.md, mcp.json, Dockerfile.",
     )
+    parser.add_argument(
+        "--rules-file",
+        default=None,
+        help="Path to a declarative .remmap-rules.toml custom rules file (auto-discovered in target directory by default).",
+    )
+    parser.add_argument(
+        "--no-custom-rules",
+        action="store_true",
+        help="Disable loading custom organization rules from .remmap-rules.toml.",
+    )
 
 
 def _write_output(rendered: str, output_path: str | None) -> None:
@@ -244,6 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--vscode", action="store_true", help="Register remmap in .vscode/mcp.json.")
     p_init.add_argument("--codex", action="store_true", help="Register remmap in .codex/config.toml.")
     p_init.add_argument("--policy", action="store_true", help="Scaffold starter .remmap.toml and .remmapignore policy files.")
+    p_init.add_argument("--custom-rules", action="store_true", help="Scaffold starter .remmap-rules.toml custom organization rules file.")
     p_init.add_argument("--dry-run", action="store_true", help="Preview files without writing.")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing generated workflow.")
     p_init.add_argument("-f", "--format", choices=("text", "json"), default="text")
@@ -304,12 +316,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_rules = sub.add_parser("rules", help="List built-in RemMap security & optimization rules and OWASP/ATLAS mappings.")
     p_rules.add_argument("--scanner", default=None, help="Filter rules by scanner name.")
     p_rules.add_argument("--search", default=None, help="Filter rules by keyword, OWASP/ATLAS tag, or CWE.")
+    p_rules.add_argument("--rules-file", default=None, help="Optional .remmap-rules.toml to include custom rules.")
     p_rules.add_argument("-f", "--format", choices=("text", "json"), default="text")
 
     p_explain = sub.add_parser("explain", help="Show detailed description, remediation, framework mappings, and suppression syntax for a rule ID.")
     p_explain.add_argument("rule_id", help="Rule ID to explain (e.g. MCP001, SKL002, INF001).")
     p_explain.add_argument("-f", "--format", choices=("text", "json", "markdown"), default="text")
     p_explain.add_argument("-o", "--output", default=None, help="Write output to a file path instead of stdout.")
+    p_explain.add_argument("--rules-file", default=None, help="Optional .remmap-rules.toml to look up custom rule IDs.")
 
     return parser
 
@@ -460,7 +474,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.subcommand == "explain":
         rid = args.rule_id.strip().upper()
-        rule = RULES.get(rid)
+        all_rules = dict(RULES)
+        try:
+            cr_path = discover_custom_rules_path(".", getattr(args, "rules_file", None))
+            if cr_path is not None:
+                for cr in load_custom_rules(cr_path):
+                    all_rules[cr.metadata.rule_id] = cr.metadata
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"Custom rules error: {exc}\n")
+            return 2
+        rule = all_rules.get(rid)
         if rule is None:
             close = [k for k in sorted(RULES) if rid in k or k.startswith(rid[:3])][:8]
             hint = f" Did you mean: {', '.join(close)}?" if close else ""
@@ -471,7 +494,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.subcommand == "rules":
-        rules = list_rules(args.scanner)
+        rules = list(list_rules(args.scanner))
+        try:
+            cr_path = discover_custom_rules_path(".", getattr(args, "rules_file", None))
+            if cr_path is not None:
+                for cr in load_custom_rules(cr_path):
+                    if not args.scanner or cr.metadata.scanner == args.scanner:
+                        rules.append(cr.metadata)
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"Custom rules error: {exc}\n")
+            return 2
         if args.search:
             q = args.search.strip().lower()
             rules = [
@@ -550,6 +582,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             vscode=args.vscode,
             codex=args.codex,
             policy=args.policy,
+            custom_rules=args.custom_rules,
             dry_run=args.dry_run,
             force=args.force,
         )
@@ -651,6 +684,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         sys.stderr.write(f"Policy/baseline error: {exc}\n")
         return 2
+
+    if args.subcommand != "site" and not bool(getattr(args, "no_custom_rules", False)):
+        try:
+            cr_explicit = getattr(args, "rules_file", None) or policy.rules_file
+            cr_path = discover_custom_rules_path(policy_target, cr_explicit)
+            if cr_path is not None:
+                custom_rules = load_custom_rules(cr_path)
+                if getattr(args, "target", None) == "-":
+                    run_custom_rules_on_text(stdin_text, result.target, custom_rules, result)
+                else:
+                    run_custom_rules_on_path(args.target, custom_rules, result)
+                    if changed_ctx is not None:
+                        git_root, changed_files = changed_ctx
+                        filter_result_to_changed_files(result, args.target, git_root, changed_files)
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"Custom rules error: {exc}\n")
+            return 2
 
     if getattr(args, "write_baseline", None):
         apply_policy(result, policy, baseline_fps=set(), target_root=policy_target)

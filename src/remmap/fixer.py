@@ -270,6 +270,69 @@ def _fix_prompt_instructions(path: Path, text: str) -> tuple[str, list[tuple[str
     return cur, fixes
 
 
+
+_MCP_SECRET_VAL_RE = re.compile(
+    r"^(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._-]{20,})$"
+)
+_MCP_SECRET_KEY_RE = re.compile(r"(?:API_KEY|SECRET|TOKEN|PASSWORD|AUTH|CREDENTIAL)", re.IGNORECASE)
+
+
+def _fix_mcp_secret_templating(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Replace literal hardcoded secrets in MCP config env blocks with ${VAR_NAME} placeholders."""
+    name_low = path.name.lower()
+    if path.suffix.lower() != ".json" or not any(
+        tok in name_low for tok in ("mcp", "claude_desktop_config", "cline_mcp_settings")
+    ):
+        return text, []
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return text, []
+    if not isinstance(data, dict):
+        return text, []
+    servers = data.get("mcpServers") or data.get("servers")
+    if not isinstance(servers, dict):
+        return text, []
+
+    replaced = 0
+    for _srv_name, srv in servers.items():
+        if not isinstance(srv, dict):
+            continue
+        env = srv.get("env")
+        if not isinstance(env, dict):
+            continue
+        for k, v in list(env.items()):
+            if not isinstance(k, str) or not isinstance(v, str):
+                continue
+            val = v.strip()
+            if not val or val.startswith("${") or val.startswith("$"):
+                continue
+            if _MCP_SECRET_VAL_RE.match(val) or (_MCP_SECRET_KEY_RE.search(k) and len(val) >= 20 and " " not in val and not val.startswith("http")):
+                env[k] = "${" + k + "}"
+                replaced += 1
+    if not replaced:
+        return text, []
+    new_text = _dump_json_preserving(text, data)
+    return new_text, [("FIX-MCP-SECRET-TEMPLATE", f"Template {replaced} hardcoded MCP env secret(s) as ${{VAR_NAME}}")]
+
+
+def _fix_dockerfile(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Harden Dockerfiles running explicitly as USER root to USER nobody."""
+    if path.name.lower() != "dockerfile" and not path.name.lower().startswith("dockerfile."):
+        return text, []
+    if re.search(r"^\s*USER\s+(?:root|0)\s*$", text, re.MULTILINE | re.IGNORECASE):
+        lines = text.splitlines(keepends=True)
+        last_user_idx = -1
+        for i, line in enumerate(lines):
+            if re.match(r"^\s*USER\s+\S+", line, re.IGNORECASE):
+                last_user_idx = i
+        if last_user_idx >= 0 and re.match(r"^\s*USER\s+(?:root|0)\s*$", lines[last_user_idx], re.IGNORECASE):
+            ending = "\r\n" if lines[last_user_idx].endswith("\r\n") else ("\n" if lines[last_user_idx].endswith("\n") else "")
+            lines[last_user_idx] = f"USER nobody{ending}"
+            return "".join(lines), [("FIX-DOCKER-USER", "Replace final 'USER root' with non-root 'USER nobody'")]
+    return text, []
+
+
 def _fix_yaml_configs(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
     if path.suffix.lower() not in (".yml", ".yaml"):
         return text, []
@@ -295,6 +358,18 @@ def _fix_yaml_configs(path: Path, text: str) -> tuple[str, list[tuple[str, str]]
     if "apiVersion:" in cur and "kind:" in cur and re.search(r"^(\s*)privileged\s*:\s*true\b", cur, re.MULTILINE):
         cur = re.sub(r"^(\s*)privileged\s*:\s*true\b", r"\1privileged: false", cur, flags=re.MULTILINE)
         fixes.append(("FIX-K8S-PRIVILEGED", "Set Kubernetes container securityContext privileged: false"))
+
+    if "apiVersion:" in cur and "kind:" in cur and re.search(r"^(\s*)allowPrivilegeEscalation\s*:\s*true\b", cur, re.MULTILINE):
+        cur = re.sub(r"^(\s*)allowPrivilegeEscalation\s*:\s*true\b", r"\1allowPrivilegeEscalation: false", cur, flags=re.MULTILINE)
+        fixes.append(("FIX-K8S-PRIV-ESC", "Set Kubernetes securityContext allowPrivilegeEscalation: false"))
+
+    if "apiVersion:" in cur and "kind:" in cur and re.search(r"^(\s*)runAsNonRoot\s*:\s*false\b", cur, re.MULTILINE):
+        cur = re.sub(r"^(\s*)runAsNonRoot\s*:\s*false\b", r"\1runAsNonRoot: true", cur, flags=re.MULTILINE)
+        fixes.append(("FIX-K8S-NONROOT", "Set Kubernetes securityContext runAsNonRoot: true"))
+
+    if "apiVersion:" in cur and "kind:" in cur and re.search(r"^(\s*)readOnlyRootFilesystem\s*:\s*false\b", cur, re.MULTILINE):
+        cur = re.sub(r"^(\s*)readOnlyRootFilesystem\s*:\s*false\b", r"\1readOnlyRootFilesystem: true", cur, flags=re.MULTILINE)
+        fixes.append(("FIX-K8S-RO-ROOTFS", "Set Kubernetes securityContext readOnlyRootFilesystem: true"))
 
     return cur, fixes
 
@@ -322,7 +397,7 @@ def run_fix(target: str | Path = ".", *, apply: bool = False) -> FixReport:
         cur = original
         applied_fixes: list[tuple[str, str]] = []
 
-        for fn in (_fix_ollama_bind, _fix_mcp_and_a2a_json, _fix_prompt_instructions, _fix_yaml_configs):
+        for fn in (_fix_ollama_bind, _fix_mcp_and_a2a_json, _fix_mcp_secret_templating, _fix_prompt_instructions, _fix_yaml_configs, _fix_dockerfile):
             cur, fixes = fn(path, cur)
             applied_fixes.extend(fixes)
 
@@ -340,6 +415,8 @@ def run_fix(target: str | Path = ".", *, apply: bool = False) -> FixReport:
         )
         tok_delta = max(0, estimate_tokens(original) - estimate_tokens(cur))
         fix_ids = ",".join(fid for fid, _ in applied_fixes)
+        if "FIX-MCP-SECRET-TEMPLATE" in fix_ids:
+            diff = re.sub(r"(-\s*\"[A-Za-z0-9_]+\"\s*:\s*\")([^\"]{6,})(\")", r"\1[REDACTED]\3", diff)
         desc = "; ".join(d for _, d in applied_fixes)
 
         backup_path: str | None = None
