@@ -144,6 +144,10 @@ Ready-to-run Snowflake SQL templates in [`integrations/snowflake/`](integrations
 - `03_posture_views.sql` — Severity, OWASP Agentic Top 10, and OWASP MCP Top 10 rollup views
 - `04_trust_center_queries.sql` — Trust Center-compatible SQL detection queries
 
+## VS Code Extension
+
+[RemMap for VS Code](https://github.com/remmapai/remmap-vscode) shows inline diagnostics from the installed remmap CLI in VS Code and compatible editors. It is available on [Open VSX](https://open-vsx.org/extension/remmapai/remmap-vscode) (v0.6.0), and the `.vsix` package is on [GitHub Releases](https://github.com/remmapai/remmap-vscode/releases).
+
 ## Pre-commit
 
 ```yaml
