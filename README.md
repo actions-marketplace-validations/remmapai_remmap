@@ -70,7 +70,7 @@ If `remmap` is not on `PATH`, use a pinned ephemeral launcher:
     "remmap": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["remmap==0.4.1", "mcp"]
+      "args": ["remmap==0.4.3", "mcp"]
     }
   }
 }
@@ -132,7 +132,7 @@ Ready-to-run Snowflake SQL templates in [`integrations/snowflake/`](integrations
 ```yaml
 repos:
   - repo: https://github.com/remmapai/remmap
-    rev: v0.4.1
+    rev: v0.4.3
     hooks:
       - id: remmap-scan
 ```

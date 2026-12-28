@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3 - 2026-12-27
+
+### Fixed
+
+- Fixed the GitHub Action definition, which could not be loaded in 0.4.0 and 0.4.1, and pinned its dependencies to commit SHAs.
+
 ## 0.4.2 - 2026-12-27
 
 ### Fixed
@@ -33,7 +39,6 @@
 - MCP013-MCP016 no longer treat audit, inspect, compile, verify, or validate tools that accept a code parameter as dynamic code execution.
 - SKL002 ignores reads of a named non-secret identifier from .env when the identifier or path is wrapped in bold or code Markdown. Reads of secret-named identifiers are still reported.
 - Deeply nested JSON no longer aborts `remmap scan` with a recursion error; the file is reported as too deeply nested to audit.
-- Fixed the GitHub Action definition, which could not be loaded in 0.4.0 and 0.4.1, and pinned its dependencies to commit SHAs.
 
 ### Changed
 

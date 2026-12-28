@@ -333,7 +333,7 @@ def test_ci_runs_the_local_action_against_a_fixture():
 
 def test_changelog_action_line_is_short_and_user_facing():
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    section = text.split("## 0.4.2", 1)[1].split("\n## ", 1)[0]
+    section = text.split("## 0.4.3", 1)[1].split("\n## ", 1)[0]
     lines = [line for line in section.splitlines() if "action.yml" in line or "GitHub Action" in line]
     assert lines, section
     joined = "\n".join(lines)
@@ -436,3 +436,12 @@ def test_enforce_step_uses_env_and_propagates_exit_code(tmp_path: Path):
     env["REMMAP_EXIT_CODE"] = "0"
     passed = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=30)
     assert passed.returncode == 0
+
+
+def test_ci_action_fixture_contains_files_remmap_scans():
+    from remmap.scanners.auto import scan_auto
+
+    fixture = ROOT / "tests" / "fixtures" / "action"
+    result = scan_auto(fixture)
+    assert result.files_scanned >= 1, "CI Action fixture must contain at least one file remmap scans"
+    assert result.scanners_run, result.scanners_run
