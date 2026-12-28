@@ -19,7 +19,7 @@ def test_custom_rules_auto_discovery_explain_and_inline_ignore(tmp_path: Path, c
 id = "ORG-001"
 title = "Disallow internal staging URLs"
 severity = "high"
-pattern = "https?://[a-z0-9.-]+\\.staging\\.internal"
+pattern = 'https?://[a-z0-9.-]+\.staging\.internal'
 file_globs = ["*.json", "*.yml"]
 detail = "Internal staging URL detected."
 remediation = "Use environment variables instead."
