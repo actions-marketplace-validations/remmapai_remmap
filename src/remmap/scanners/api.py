@@ -98,22 +98,156 @@ def _first_real_api_secret(text: str):
     return best
 
 
+_OPENAPI_VER_RE = re.compile(r"^3\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9._-]+)?$")
+_SWAGGER_VER_RE = re.compile(r"^2\.\d+(?:\.\d+)?$")
+_YAML_SPEC_VER_RE = re.compile(
+    r"""^(?:openapi\s*:\s*['"]?3\.\d+|swagger\s*:\s*['"]?2\.\d+)""",
+    re.MULTILINE,
+)
+_JSON_SPEC_VER_RE = re.compile(
+    r'(?:"openapi"\s*:\s*"3\.\d+|"swagger"\s*:\s*"2\.\d+)'
+)
+_WEBHOOK_MGMT_RE = re.compile(
+    r"\b(?:create|register|subscribe|add|manage|update|rotate|test|list|delete|remove|configure|setup|provision)\w*",
+    re.IGNORECASE,
+)
+_WEBHOOK_RECV_RE = re.compile(
+    r"\b(?:receive|ingest|handle|incoming|deliver(?:y|ies)?|inbound|callback|event(?:s)?)\b",
+    re.IGNORECASE,
+)
+_WEBHOOK_REG_FIELDS = {"url", "callback_url", "callbackurl", "target_url", "targeturl", "webhook_url", "webhookurl", "endpoint"}
+_YAML_EXAMPLE_KEY_RE = re.compile(r"^(?:[ -]*)(?:example|examples|x-examples|x-codeSamples|x-code-samples|codeSamples)\s*:", re.IGNORECASE)
+
+
+def _is_openapi_spec_dict(spec: dict[str, Any]) -> bool:
+    """True only for actual OpenAPI 3.x / Swagger 2.x documents, not discovery docs linking to an OpenAPI URL."""
+    oa = spec.get("openapi")
+    sw = spec.get("swagger")
+    valid_ver = (isinstance(oa, str) and bool(_OPENAPI_VER_RE.match(oa.strip()))) or (
+        isinstance(sw, str) and bool(_SWAGGER_VER_RE.match(sw.strip()))
+    )
+    if not valid_ver:
+        return False
+    return any(isinstance(spec.get(k), dict) for k in ("info", "paths", "webhooks", "components"))
+
+
+def _is_webhook_registration_endpoint(p_str: str, op: dict[str, Any], paths: dict[str, Any]) -> bool:
+    """Distinguish outbound webhook subscription-registration endpoints from inbound webhook receivers."""
+    op_id = str(op.get("operationId") or "")
+    summary = str(op.get("summary") or "")
+    desc = str(op.get("description") or "")
+    meta = f"{op_id} {summary}"
+    if _WEBHOOK_MGMT_RE.search(meta) and not _WEBHOOK_RECV_RE.search(meta):
+        return True
+    # REST collection pattern: POST /webhooks with sibling GET /webhooks or /webhooks/{id}
+    norm = p_str.rstrip("/")
+    if norm.lower().endswith(("/webhooks", "/webhook")):
+        same_methods = paths.get(p_str)
+        if isinstance(same_methods, dict) and any(m.lower() == "get" for m in same_methods):
+            return True
+        prefix = norm + "/{"
+        if any(isinstance(k, str) and k.startswith(prefix) for k in paths):
+            return True
+    # Request body registers a callback URL (client subscribing to outbound webhooks)
+    rb = op.get("requestBody")
+    if isinstance(rb, dict):
+        rb_txt = json.dumps(rb).lower()
+        if any(f'"{fld}"' in rb_txt for fld in _WEBHOOK_REG_FIELDS):
+            if not _WEBHOOK_RECV_RE.search(p_str):
+                return True
+    # Description explicitly documents registering a subscription or HMAC signing of deliveries
+    if re.search(r"\bregister(?:s|ing)?\b[^.]{0,60}\bwebhook|\bwebhook\s+subscription\b", desc, re.IGNORECASE):
+        return True
+    return False
+
+
+def _in_yaml_example_block(text: str, offset: int) -> bool:
+    """True when offset lies inside an OpenAPI YAML example/examples block."""
+    ls = text.rfind("\n", 0, offset) + 1
+    le = text.find("\n", offset)
+    cur_line = text[ls : le if le >= 0 else len(text)]
+    if _YAML_EXAMPLE_KEY_RE.match(cur_line.lstrip()):
+        return True
+    cur_indent = len(cur_line) - len(cur_line.lstrip(" "))
+    pos = ls
+    checked = 0
+    while pos > 0 and checked < 80:
+        prev_end = pos - 1
+        prev_start = text.rfind("\n", 0, prev_end) + 1
+        prev = text[prev_start:prev_end]
+        pos = prev_start
+        stripped = prev.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        checked += 1
+        indent = len(prev) - len(prev.lstrip(" "))
+        if indent < cur_indent:
+            if _YAML_EXAMPLE_KEY_RE.match(stripped):
+                return True
+            cur_indent = indent
+            if indent == 0:
+                break
+    return False
+
+
+def _first_real_api_secret_in_json(spec: dict[str, Any], raw_text: str) -> int | None:
+    """Find a hardcoded secret in an OpenAPI JSON spec; skip documentation PEM key examples inside example/examples."""
+    def _walk(obj: Any, in_example: bool = False) -> str | None:
+        if isinstance(obj, str):
+            m = _first_real_api_secret(obj)
+            if m and not (in_example and m.group(0).startswith("-----BEGIN")):
+                return m.group(0)
+            return None
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                child_ex = in_example or str(k).lower() in ("example", "examples", "x-examples", "x-codesamples", "x-code-samples", "codesamples")
+                hit = _walk(v, child_ex)
+                if hit:
+                    return hit
+        elif isinstance(obj, list):
+            for item in obj:
+                hit = _walk(item, in_example)
+                if hit:
+                    return hit
+        return None
+
+    tok = _walk(spec)
+    if not tok:
+        return None
+    idx = raw_text.find(tok)
+    return line_number_for_offset(raw_text, idx) if idx >= 0 else 1
+
+
+def _first_real_api_secret_in_yaml(text: str):
+    from remmap.scanners.common import SECRET_PATTERNS
+    best = None
+    for pat in SECRET_PATTERNS:
+        for m in pat.finditer(text):
+            if _sequential_example_token(m.group(0)):
+                continue
+            if m.group(0).startswith("-----BEGIN") and _in_yaml_example_block(text, m.start()):
+                continue
+            if best is None or m.start() < best.start():
+                best = m
+            break
+    return best
+
+
 def is_api_file(path: Path, text: str | None = None) -> bool:
     if path.suffix.lower() not in (".json", ".yaml", ".yml"):
         return False
-    name_l = path.name.lower()
-    if any(k in name_l for k in ("openapi", "swagger")):
-        return True
     if text is None:
         text = safe_read_text(path)
     if not text:
         return False
-    return bool(re.search(r'(?:"openapi"|"swagger"|^openapi\s*:|^swagger\s*:)', text, re.MULTILINE))
+    if path.suffix.lower() == ".json":
+        return bool(_JSON_SPEC_VER_RE.search(text))
+    return bool(_YAML_SPEC_VER_RE.search(text))
 
 
 def _audit_openapi_json(spec: dict[str, Any], rel: str, raw_text: str) -> list[Finding]:
     findings: list[Finding] = []
-    if not ("openapi" in spec or "swagger" in spec):
+    if not _is_openapi_spec_dict(spec):
         return findings
 
     for srv in spec.get("servers") or []:
@@ -189,22 +323,21 @@ def _audit_openapi_json(spec: dict[str, Any], rel: str, raw_text: str) -> list[F
                                 findings.append(
                                     make_finding("API005", rel, f"Operation {ml.upper()} {p_str} accepts unconstrained URL parameter '{pname}'.")
                                 )
-                if "webhook" in p_str.lower() and ml == "post" and not has_sig_header:
+                if "webhook" in p_str.lower() and ml == "post" and not has_sig_header and not _is_webhook_registration_endpoint(p_str, op, paths):
                     findings.append(
                         make_finding("API006", rel, f"Webhook endpoint POST {p_str} does not declare a signature verification header.")
                     )
 
-    sec_m = _first_real_api_secret(raw_text)
-    if sec_m:
-        ln = line_number_for_offset(raw_text, sec_m.start())
-        findings.append(make_finding("API007", rel, "Hardcoded credential or API key found in OpenAPI spec.", line=ln))
+    sec_ln = _first_real_api_secret_in_json(spec, raw_text)
+    if sec_ln is not None:
+        findings.append(make_finding("API007", rel, "Hardcoded credential or API key found in OpenAPI spec.", line=sec_ln))
 
     return findings
 
 
 def _audit_openapi_yaml_text(text: str, rel: str) -> list[Finding]:
     findings: list[Finding] = []
-    if not re.search(r"^(?:openapi|swagger)\s*:", text, re.MULTILINE):
+    if not _YAML_SPEC_VER_RE.search(text):
         return findings
     for off, url in _yaml_servers_http_urls(text):
         ln = line_number_for_offset(text, off)
@@ -221,7 +354,7 @@ def _audit_openapi_yaml_text(text: str, rel: str) -> list[Finding]:
         if re.search(r'''type\s*:\s*['"]?apiKey['"]?''', window, re.IGNORECASE):
             ln = line_number_for_offset(text, m.start())
             findings.append(make_finding("API003", rel, "OpenAPI apiKey securityScheme passed in URL query string.", line=ln))
-    sec_m = _first_real_api_secret(text)
+    sec_m = _first_real_api_secret_in_yaml(text)
     if sec_m:
         ln = line_number_for_offset(text, sec_m.start())
         findings.append(make_finding("API007", rel, "Hardcoded credential found in OpenAPI YAML spec.", line=ln))

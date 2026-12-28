@@ -351,17 +351,63 @@ def _has_resource_bounds(cfg: dict[str, Any]) -> tuple[bool, str]:
     return False, "omits positive memory/CPU resource limit"
 
 
+_NEGATED_SANDBOX_DESC_RE = re.compile(
+    r"\b(?:no\s+sandbox|without\s+(?:a\s+|any\s+)?sandbox|not\s+sandboxed|unsandboxed|without\s+isolation)\b",
+    re.IGNORECASE,
+)
+_DECLARED_SANDBOX_DESC_RE = re.compile(
+    r"\b(?:in\s+an?\s+(?:isolated\s+|secure\s+|restricted\s+)?sandbox|isolated\s+sandbox|sandboxed\s+(?:environment|runtime|execution|interpreter|vm|worker|isolate)|"
+    r"v8\s+isolate|deno\s+sandbox|wasm\s+sandbox|pyodide|firecracker|gvisor|isolated\s+container)\b",
+    re.IGNORECASE,
+)
+_DECLARED_SCOPED_TOOLS_RE = re.compile(
+    r"\b(?:orchestrates?\b[^.]{0,80}\btools?\b|found\s+via\s+search_tools|declared\s+by\s+search_tools|external_(?:\*|<[^>]+>)\s+functions?|declared\s+tools|read[- ]only\s+(?:mode|access|sandbox))",
+    re.IGNORECASE,
+)
+
+
+def _tool_prose(cfg: dict[str, Any]) -> str:
+    parts: list[str] = []
+    if isinstance(cfg.get("description"), str):
+        parts.append(cfg["description"])
+    schema = cfg.get("inputSchema") or cfg.get("input_schema") or cfg.get("parameters")
+    if isinstance(schema, dict):
+        props = schema.get("properties")
+        if isinstance(props, dict):
+            for v in props.values():
+                if isinstance(v, dict) and isinstance(v.get("description"), str):
+                    parts.append(v["description"])
+    return "\n".join(parts)
+
+
+def _description_declares_sandbox(cfg: dict[str, Any]) -> bool:
+    prose = _tool_prose(cfg)
+    if not prose or _NEGATED_SANDBOX_DESC_RE.search(prose):
+        return False
+    return bool(_DECLARED_SANDBOX_DESC_RE.search(prose))
+
+
+def _description_declares_scoped_tools(cfg: dict[str, Any]) -> bool:
+    prose = _tool_prose(cfg)
+    if not prose or _NEGATED_SANDBOX_DESC_RE.search(prose):
+        return False
+    return bool(_DECLARED_SCOPED_TOOLS_RE.search(prose))
+
+
 def _description_declares_timeout(cfg: dict[str, Any]) -> bool:
     """A tool description that documents a timeout (timeout_s, default 60) declares a bound."""
-    desc = cfg.get("description")
-    if not isinstance(desc, str):
+    prose = _tool_prose(cfg)
+    if not prose:
         return False
-    return bool(re.search(r"\btimeout(?:_s|_ms|_seconds)?\b[^.]{0,60}\b(?:default|max|maximum|limit)\b|\btimeout\s*(?:of|=|:)\s*\d+", desc, re.IGNORECASE))
+    return bool(re.search(r"\btimeout(?:_s|_ms|_seconds)?\b[^.]{0,60}\b(?:default|max|maximum|limit)\b|\btimeout\s*(?:of|=|:)\s*\d+", prose, re.IGNORECASE))
 
 
-def _audit_code_mode_config(cfg: dict[str, Any], label: str, rel: str) -> list[Finding]:
+def _audit_code_mode_config(
+    cfg: dict[str, Any], label: str, rel: str, *, is_tool_schema_only: bool = False
+) -> list[Finding]:
     findings: list[Finding] = []
-    if not _has_sandbox_isolation(cfg):
+    sandbox_ok = _has_sandbox_isolation(cfg) or _description_declares_sandbox(cfg)
+    if not sandbox_ok:
         findings.append(
             make_finding(
                 "MCP013",
@@ -371,6 +417,8 @@ def _audit_code_mode_config(cfg: dict[str, Any], label: str, rel: str) -> list[F
             )
         )
     scope_ok, scope_reason = _has_least_privilege_scoping(cfg)
+    if not scope_ok and _description_declares_scoped_tools(cfg):
+        scope_ok = True
     if not scope_ok:
         findings.append(
             make_finding(
@@ -380,6 +428,11 @@ def _audit_code_mode_config(cfg: dict[str, Any], label: str, rel: str) -> list[F
                 evidence=label,
             )
         )
+    # Pure MCP tools/list schemas do not define runtime egress or memory_limit keys.
+    # When a tool schema already declares sandbox isolation and scoped tool orchestration,
+    # omit MCP015/MCP016 rather than flagging missing runtime-config keys.
+    if is_tool_schema_only and sandbox_ok and scope_ok:
+        return findings
     egress_ok, egress_reason = _has_egress_restriction(cfg)
     if not egress_ok:
         findings.append(
@@ -663,10 +716,11 @@ def _audit_mcp_json(data: Any, rel: str) -> list[Finding]:
     if isinstance(top_tools, list):
         exec_tools = [t for t in top_tools if isinstance(t, dict) and _is_dynamic_exec_tool(t)]
         if exec_tools:
+            is_schema_only = not isinstance(servers, dict)
             for t in exec_tools:
                 merged_cfg = {**data, **t}
                 tname = str(t.get("name") or "execute")
-                findings.extend(_audit_code_mode_config(merged_cfg, tname, rel))
+                findings.extend(_audit_code_mode_config(merged_cfg, tname, rel, is_tool_schema_only=is_schema_only))
 
     return findings
 

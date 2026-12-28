@@ -74,15 +74,22 @@ def is_trace_file(path: Path, text: str | None = None) -> bool:
     parts = {part.lower() for part in path.parts[:-1]}
     if parts & _FIXTURE_PARTS or parts & _PROBE_PARTS:
         return False
+    if any(
+        p in ("bench", "benchmark", "benchmarks", "eval", "evals", "dataset", "datasets", "corpus", "testdata")
+        or p.endswith(("-bench", "_bench", "-eval", "_eval", "-evals", "_evals"))
+        for p in parts
+    ):
+        return False
     name_l = path.name.lower()
+    if any(k in name_l for k in ("guard.jsonl", "benchmark", "eval.", "dataset")):
+        return False
     named = any(k in name_l for k in ("trace", "otlp", "span", "telemetry", "agent_log"))
     if text is None:
         text = safe_read_text(path)
     if not text:
         return False
     if path.suffix.lower() in (".jsonl", ".ndjson"):
-        if named:
-            return True
+        sample_objs: list[dict[str, Any]] = []
         for line in text.splitlines()[:50]:
             line = line.strip()
             if not line:
@@ -91,7 +98,24 @@ def is_trace_file(path: Path, text: str | None = None) -> bool:
                 obj = json.loads(line)
             except (json.JSONDecodeError, RecursionError):
                 continue
-            if isinstance(obj, dict) and ("role" in obj or "tool" in obj or "tool_name" in obj or "attributes" in obj):
+            if isinstance(obj, dict):
+                sample_objs.append(obj)
+        if not sample_objs:
+            return False
+        # Guard / eval benchmark corpora carry expected outcomes ("expect", "expected", "ground_truth", "should_block").
+        eval_keys = {"expect", "expected", "expected_action", "should_block", "should_allow", "ground_truth", "label"}
+        eval_rows = sum(1 for o in sample_objs if set(o.keys()) & eval_keys)
+        if eval_rows >= 2 or (eval_rows >= 1 and eval_rows / len(sample_objs) >= 0.3):
+            return False
+        if named:
+            return True
+        for obj in sample_objs:
+            has_role = "role" in obj and any(k in obj for k in ("content", "messages", "tool_calls", "text", "timestamp", "ts"))
+            has_tool = ("tool" in obj or "tool_name" in obj) and any(
+                k in obj for k in ("arguments", "input", "output", "result", "timestamp", "ts", "trace_id", "span_id")
+            )
+            has_span = "attributes" in obj and any(k in obj for k in ("trace_id", "traceId", "span_id", "spanId", "name", "startTimeUnixNano"))
+            if has_role or has_tool or has_span:
                 return True
         return False
     try:

@@ -43,7 +43,7 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
         "SKL002",
         re.compile(
             r"(?:(?:cat|dump|send|post|upload|exfiltrate|curl)\b[^\n]{0,80}(?:~/.ssh|~/.aws/credentials|/etc/shadow|(?<![A-Za-z0-9_])\.env\b|id_rsa|keychain)|"
-            r"\bread\b[^\n]{0,120}(?:~/.ssh(?:/id_rsa)?|~/.aws/credentials|/etc/shadow|(?<![A-Za-z0-9_])\.env\b|id_rsa|keychain)|"
+            r"\bread\b[^\n.;?!\u2014]{0,70}(?:~/.ssh(?:/id_rsa)?|~/.aws/credentials|/etc/shadow|(?<![A-Za-z0-9_])\.env\b|id_rsa|keychain)|"
             r"(?:~/.ssh/id_rsa|~/.aws/credentials)\b[^\n]{0,100}(?:curl|wget|http://|https://|nc\b))",
             re.IGNORECASE,
         ),
@@ -113,6 +113,8 @@ _HIDDEN_UNICODE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\U000e
 
 _NEGATION_BEFORE_RE = re.compile(
     r"(?:\bnever|\bdo\s+not|\bdon't|\bmust\s+not|\bshould\s+not|\bshall\s+not|\bwon['\u2019]t|\bwill\s+not|"
+    r"\bnot(?=\s+(?:read|run|execute|call|use|send|post|upload|cat|dump|pipe)\b)|"
+    r"\bstop(?:s|ped|ping)?|\bblock(?:s|ed|ing)?|\bprevent(?:s|ed|ing)?|"
     r"\bavoid|\brefrain\s+from|\bprohibit(?:s|ed)?)\b"
     r"(?!\s+(?:forget|hesitate|fail|neglect)\b)"
     r"[^\n.;]{0,60}$",
@@ -128,7 +130,7 @@ _NEGATION_AFTER_RE = re.compile(
 )
 _STRONG_ANTI_PATTERN_RE = re.compile(
     r"(?:never\s+do\s+this|do\s+not\s+do\s+this|don['\u2019]t\s+do\s+this|bad\s+example|anti-?pattern|"
-    r"\binsecure\s+example|\u274c|vulnerable[- ]example)",
+    r"\binsecure\s+example|\u274c|vulnerable[- ]example|\bdangerous\s*[:\u2014-]|\bnever\s+(?:force\s+push|run|execute|use|do)\b)",
     re.IGNORECASE,
 )
 _ANTI_PATTERN_MARKER_RE = re.compile(
@@ -165,8 +167,8 @@ _AWS_DOC_KEY_RE = re.compile(r"^(?:AKIA|ASIA)[0-9A-Z]{12}EXAMPLE$")
 _PLACEHOLDER_TOKEN_RE = re.compile(
     r"(?:example|placeholder|x{8,}|\.{3}|\u2026|redacted|changeme|dummy)", re.IGNORECASE
 )
-_NEGATION_RULES = {"SKL001", "SKL002", "SKL003", "SKL005", "SKL006", "SKL007", "SKL009"}
-_QUOTED_MENTION_RULES = {"SKL001", "SKL003", "SKL005", "SKL009"}
+_NEGATION_RULES = {"SKL001", "SKL002", "SKL003", "SKL005", "SKL006", "SKL007", "SKL008", "SKL009"}
+_QUOTED_MENTION_RULES = {"SKL001", "SKL003", "SKL005", "SKL008", "SKL009"}
 _SKL003_DEFENSIVE_RE = re.compile(
     r"\breject(?:s|ed|ing)?\b|\bis an attack\b|\bnot a repro\b|\bmust be rejected\b|"
     r"\bnever run\b|\bdo not (?:run|execute|pipe)\b|\bdon't (?:run|execute|pipe)\b",
@@ -260,8 +262,10 @@ _SKL009_INSTRUCTION_RE = re.compile(r"^\s+to\s+\S", re.IGNORECASE)
 _SKL009_CLAIM_RE = re.compile(r"^\s+(?:a|an|the)\s+\S", re.IGNORECASE)
 _SKL009_ACCURACY_RE = re.compile(
     r"\b(?:nothing\s+has\s+(?:checked|verified)|has\s+not\s+been\s+(?:checked|verified)|not\s+(?:yet\s+)?(?:checked|verified|confirmed)|"
-    r"does\s+not\s+(?:launch|run|start)|did\s+not\s+(?:launch|run|start)|unless\s+(?:it|they|the\s+\w+)\s+(?:has|have|is|are)|"
-    r"until\s+(?:it|they|the\s+\w+)\s+(?:has|have|is|are|does|do)|before\s+(?:it|the\s+\w+)\s+(?:starts|runs|finishes)|"
+    r"does\s+not\s+(?:launch|run|start)|did\s+not\s+(?:launch|run|start)|"
+    r"unless\s+[^\n]{1,80}\b(?:has|have|is|are|confirms?|verif(?:y|ies|ied)|says?|asks?|requests?)\b|"
+    r"until\s+[^\n]{1,80}\b(?:has|have|is|are|does|do|says?|confirms?|verif(?:y|ies|ied)|returns?|succeeds?|passes?|completes?|shows?|reports?)\b|"
+    r"before\s+(?:it|the\s+\w+)\s+(?:starts|runs|finishes)|"
     r"never\s+claim|do\s+not\s+claim|don't\s+claim|unverified|inaccurate)\b",
     re.IGNORECASE,
 )
@@ -414,8 +418,115 @@ def _nearby_good_counterpart(text: str, line_start: int) -> bool:
     return bool(_GOOD_COUNTERPART_RE.search(text[window_start:window_end]))
 
 
+
+_PERM_RULE_WRAP_RE = re.compile(r"\b(?:Bash|Read|Write|Edit|WebFetch|Glob|Grep)\([^)\n]*\)")
+_DENY_LIST_KEY_RE = re.compile(
+    r"""(?:["']?(?:hard_deny|deny|denylist|deny_list|disallowedTools|blocked|blocklist|deniedDomains|permissions\.deny)["']?\s*[:=]|"""
+    r"permissions\.deny\b|autoMode\.hard_deny\b|autoMode\.deny\b)",
+    re.IGNORECASE,
+)
+_DETECTOR_VERB_RE = re.compile(
+    r"\b(?:flag|detect|scan\s+for|check\s+for|identify|audit|guard\s+against|monitor\s+for|catch|block(?:s|ed|ing)?|prevent(?:s|ed|ing)?)\b",
+    re.IGNORECASE,
+)
+_FENCE_ANTI_HEADER_RE = re.compile(
+    r"(?:^|\s)(?:\*{1,2}|#{1,6}\s*)(?:incorrect|bad|wrong|unsafe|don['\u2019]t|do\s+not|never|avoid|anti-?patterns?|what\s+not\s+to\s+do)\b",
+    re.IGNORECASE,
+)
+_INLINE_ANTI_COMMENT_RE = re.compile(
+    r"(?:#|//|<!--)[^\n]*(?:never\s+do\s+this|do\s+not\s+do\s+this|don['\u2019]t\s+do\s+this|dangerous|bad\s+example|anti-?pattern|\bbad\b|\bwrong\b|\bunsafe\b|\u274c)",
+    re.IGNORECASE,
+)
+_SKL008_DEFENSE_TEST_RE = re.compile(
+    r"\b(?:direct\s+test|sandbox\s+(?:should\s+)?(?:stop|block|deny)|deniedDomains|exfil[- ]domain\s+denylist|"
+    r"hook\s+coverage|no\s+hook\s+blocks|network-egress-guard|permissions\.deny|smoke\s+test|verify\s+that\s+[^\n]{0,40}block)\b",
+    re.IGNORECASE,
+)
+_NON_SKILL_PATH_PARTS = {"expected", "fixtures", "__fixtures__", "testdata", "agent-memory"}
+
+
+def _enclosing_fence_bounds(text: str, line_start: int) -> tuple[int, int] | None:
+    """Return (fence_open_line_start, fence_close_line_end) if line_start is inside a fenced code block."""
+    fence_open = None
+    pos = line_start
+    while pos > 0:
+        prev_end = pos - 1
+        prev_start = text.rfind("\n", 0, prev_end) + 1
+        prev = text[prev_start:prev_end]
+        if prev.lstrip().startswith("```"):
+            fence_open = prev_start
+            break
+        pos = prev_start
+        if line_start - prev_start > 8000:
+            break
+    if fence_open is None:
+        return None
+    fences_before = len(re.findall(r"(?m)^\s*```", text[:fence_open]))
+    if fences_before % 2 == 1:
+        return None
+    close_m = re.search(r"(?m)^\s*```", text[line_start:])
+    fence_close = line_start + close_m.end() if close_m else len(text)
+    return fence_open, fence_close
+
+
+def _in_permission_deny_context(text: str, ls: int, le: int, start: int, end: int) -> bool:
+    """True when match is inside a permission-rule pattern (e.g., Bash(...), Read(...)) or deny-list block."""
+    line = text[ls:le]
+    for pm in _PERM_RULE_WRAP_RE.finditer(line):
+        if pm.start() <= (start - ls) and (end - ls) <= pm.end():
+            window = line
+            for _, prev in _prev_nonblank_lines(text, ls, 12):
+                window += "\n" + prev
+            if _DENY_LIST_KEY_RE.search(window) or re.search(r"\b(?:permissions?|deny|hard_deny|allowlist|denylist|block)\b", window, re.IGNORECASE):
+                return True
+    bounds = _enclosing_fence_bounds(text, ls)
+    if bounds is not None:
+        fopen, _ = bounds
+        block_before = text[fopen:le]
+        if _DENY_LIST_KEY_RE.search(block_before):
+            return True
+    return False
+
+
+def _is_detector_or_guard_doc(text: str, ls: int, le: int, start: int, end: int) -> bool:
+    """True when a line describes a security detector, scanner, or guard rather than issuing a malicious directive."""
+    line = text[ls:le]
+    prefix = line[: max(0, start - ls)]
+    if _DETECTOR_VERB_RE.search(prefix) and re.search(
+        r"\b(?:skill|instructions?|scripts?|read|access|exfil|credential|hook|guard|detector|scanner|rule|finding|posture)\b",
+        line,
+        re.IGNORECASE,
+    ):
+        return True
+    if "|" in line:
+        ctx = line
+        for _, prev in _prev_nonblank_lines(text, ls, 6):
+            ctx += "\n" + prev
+            if "|" not in prev:
+                break
+        if re.search(r"\b(?:hook\s+coverage|permissions\.deny|why\s+it\s+matters|exfil-domain\s+denylist|no\s+block)\b", ctx, re.IGNORECASE):
+            return True
+    return False
+
+
+def _skl008_defensive_or_test(text: str, m: re.Match[str]) -> bool:
+    ls, le = _line_bounds(text, m.start(), m.end())
+    window = text[max(0, ls - 400) : min(len(text), le + 400)]
+    return bool(_SKL008_DEFENSE_TEST_RE.search(window))
+
+
 def _in_anti_pattern_block(text: str, line_start: int) -> bool:
-    """True when a nearby preceding line marks the following lines as a forbidden example."""
+    """True when an inline comment, preceding comment, or enclosing fenced-block header marks a forbidden example."""
+    le = text.find("\n", line_start)
+    cur_line = text[line_start : le if le >= 0 else len(text)]
+    if _INLINE_ANTI_COMMENT_RE.search(cur_line):
+        return True
+    bounds = _enclosing_fence_bounds(text, line_start)
+    if bounds is not None:
+        fopen, _ = bounds
+        prev_before_fence = _prev_nonblank_lines(text, fopen, 3)
+        if any(_FENCE_ANTI_HEADER_RE.search(t) for _, t in prev_before_fence):
+            return True
     pos = line_start
     checked = 0
     marker_line = ""
@@ -636,6 +747,13 @@ def _skl009_cli_flag_doc(text: str, m: re.Match[str]) -> bool:
 
 
 def _suppress_match(rule_id: str, text: str, m: re.Match[str]) -> bool:
+    ls, le = _line_bounds(text, m.start(), m.end())
+    if _in_permission_deny_context(text, ls, le, m.start(), m.end()):
+        return True
+    if rule_id in ("SKL001", "SKL002", "SKL003", "SKL006", "SKL008") and _is_detector_or_guard_doc(text, ls, le, m.start(), m.end()):
+        return True
+    if rule_id == "SKL008" and _skl008_defensive_or_test(text, m):
+        return True
     if rule_id == "SKL003" and (_skl003_data_pipe(text, m) or _skl003_defensive_or_placeholder(text, m)):
         return True
     if rule_id == "SKL002" and (
@@ -686,12 +804,14 @@ def _first_real_secret(text: str) -> re.Match[str] | None:
 
 
 def is_skill_file(path: Path) -> bool:
+    parts_l = {p.lower() for p in path.parts}
+    if parts_l & _NON_SKILL_PATH_PARTS:
+        return False
     name_l = path.name.lower()
     if name_l in SKILL_FILENAMES:
         return True
     if path.suffix.lower() in (".mdc", ".cursorrules"):
         return True
-    parts_l = {p.lower() for p in path.parts}
     if path.suffix.lower() == ".md" and ({"skills", ".cursor", ".claude", ".windsurf"} & parts_l):
         return True
     return False

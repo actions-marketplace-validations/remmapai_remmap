@@ -39,8 +39,13 @@ _INTERNAL_SUFFIXES = (".local", ".internal", ".localhost", ".ts.net", ".home.arp
 _URL_FIELDS = ("url", "documentationUrl", "iconUrl")
 
 
+_A2A_CAPABILITY_KEYS = {"streaming", "pushNotifications", "stateTransitionHistory", "extensions"}
+_A2A_STRONG_KEYS = ("protocolVersion", "defaultInputModes", "defaultOutputModes", "supportedInterfaces", "additionalInterfaces", "preferredTransport")
+_LOCAL_NON_NETWORK_SCHEMES = {"stdio", "ipc", "unix"}
+
+
 def is_a2a_card(data: Any) -> bool:
-    """Strict Agent Card detection: needs name + url plus at least one A2A-specific key."""
+    """Strict Agent Card detection: needs name + url plus genuine A2A structure, not JSON-LD taxonomies."""
     if not isinstance(data, dict):
         return False
     has_url = isinstance(data.get("url"), str)
@@ -48,7 +53,24 @@ def is_a2a_card(data: Any) -> bool:
     has_iface = isinstance(interfaces, list) and any(isinstance(i, dict) and isinstance(i.get("url"), str) for i in interfaces)
     if not isinstance(data.get("name"), str) or not (has_url or has_iface):
         return False
-    return any(k in data for k in ("skills", "capabilities", "protocolVersion", "defaultInputModes", "securitySchemes", "supportedInterfaces"))
+    has_strong = any(k in data for k in _A2A_STRONG_KEYS)
+    # Reject JSON-LD / Schema.org vocabulary or taxonomy documents unless they carry explicit A2A fields.
+    if ("@context" in data or "@type" in data) and not has_strong:
+        return False
+    if has_strong:
+        return True
+    if isinstance(data.get("securitySchemes"), dict):
+        return True
+    caps = data.get("capabilities")
+    if isinstance(caps, dict) and (set(caps.keys()) & _A2A_CAPABILITY_KEYS):
+        return True
+    skills = data.get("skills")
+    if isinstance(skills, list) and (
+        any(isinstance(s, dict) and ("id" in s or "name" in s) for s in skills)
+        or (len(skills) == 0 and isinstance(caps, dict))
+    ):
+        return True
+    return False
 
 
 def is_a2a_file(path: Path, text: str | None = None) -> bool:
@@ -146,7 +168,7 @@ def audit_card(card: dict[str, Any], rel: str) -> list[Finding]:
     for field, url in url_items:
         parsed = urlparse(url.strip())
         scheme = parsed.scheme.lower()
-        if scheme and scheme != "https" and field != "iconUrl":
+        if scheme and scheme != "https" and scheme not in _LOCAL_NON_NETWORK_SCHEMES and field != "iconUrl":
             findings.append(make_finding("A2A001", rel, f"Agent Card '{field}' uses '{scheme}://' instead of https://.", evidence=url))
         if parsed.username or parsed.password:
             findings.append(make_finding("A2A009", rel, f"Agent Card '{field}' embeds credentials in the URL userinfo.", evidence=field))
