@@ -570,7 +570,32 @@ _EPHEMERAL_TUNNEL_SUFFIXES = (
 )
 
 
-def _audit_mcp_json(data: Any, rel: str) -> list[Finding]:
+
+
+def _find_json_value_line(raw_text: str, value: str, server_name: str = "") -> int:
+    """Return the 1-based line number where value appears in JSON text (scoped after server_name if present)."""
+    if not raw_text or not value:
+        return 1
+    start_idx = 0
+    if server_name:
+        sname_quoted = f'"{server_name}"'
+        s_pos = raw_text.find(sname_quoted)
+        if s_pos >= 0:
+            start_idx = s_pos
+    val_quoted = f'"{value}"'
+    pos = raw_text.find(val_quoted, start_idx)
+    if pos < 0:
+        pos = raw_text.find(val_quoted)
+    if pos < 0:
+        pos = raw_text.find(value, start_idx)
+    if pos < 0:
+        pos = raw_text.find(value)
+    if pos < 0:
+        return 1
+    return raw_text.count("\n", 0, pos) + 1
+
+
+def _audit_mcp_json(data: Any, rel: str, raw_text: str = "") -> list[Finding]:
     findings: list[Finding] = []
     if not isinstance(data, dict):
         return findings
@@ -704,6 +729,7 @@ def _audit_mcp_json(data: Any, rel: str) -> list[Finding]:
                             "MCP007",
                             rel,
                             f"MCP server '{sname}' runs unpinned package '{pkg_args[0]}' via {cmd_base}.",
+                            line=_find_json_value_line(raw_text, pkg_args[0], sname),
                             evidence=f"{cmd} {' '.join(args)}",
                         )
                     )
@@ -929,11 +955,11 @@ def scan_mcp(target: str | Path) -> ScanResult:
                 parsed = json.loads(text)
             except json.JSONDecodeError:
                 continue
-            result.findings.extend(_audit_mcp_json(parsed, rel))
+            result.findings.extend(_audit_mcp_json(parsed, rel, text))
         elif suf == ".toml":
             parsed = _parse_mcp_toml(text)
             if parsed is not None:
-                result.findings.extend(_audit_mcp_json(parsed, rel))
+                result.findings.extend(_audit_mcp_json(parsed, rel, text))
             else:
                 m = _POISON_RE.search(text)
                 if m:

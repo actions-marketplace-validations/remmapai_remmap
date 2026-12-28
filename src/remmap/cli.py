@@ -67,7 +67,9 @@ from remmap.scanners.dns import scan_dns, scan_dns_live
 from remmap.scanners.dnssec import DEFAULT_DOH_RESOLVER, scan_dnssec, scan_dnssec_live
 from remmap.scanners.tls import scan_tls, scan_tls_live
 from remmap.scanners.rpki import DEFAULT_RPKI_SERVICE, scan_rpki, scan_rpki_live
+from remmap.siem import SIEM_PLATFORMS, format_siem_text, render_siem_config
 from remmap.watch import (
+    WATCH_OUTPUT_FORMATS,
     EVENT_CATEGORIES,
     PRESETS,
     default_watch_config_path,
@@ -353,7 +355,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--no-user-harnesses", action="store_true", help="Skip user-level harness discovery.")
     p_watch.add_argument("--max-cycles", type=int, default=None, help="Stop 'watch run' after N polling cycles.")
     p_watch.add_argument("--agent", choices=(*HANDOFF_AGENTS, "all"), default="all", help="Host log agent for 'watch handoff'.")
-    p_watch.add_argument("-f", "--format", choices=("text", "json"), default="text")
+    p_watch.add_argument("--out", default=None, help="Append watch events to a local file path (strictly local-only; no remote URLs).")
+    p_watch.add_argument("-f", "--format", choices=("text", "json", "jsonl", "ocsf", "ecs", "cef", "leef"), default="text")
 
     # remmap mcp (stdio server by default; audits MCP configs when given a target)
     p_mcp = sub.add_parser(
@@ -378,6 +381,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_mods = sub.add_parser("modules", help="List available RemMap flagship modules, rule counts, and preset profiles.")
     p_mods.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    p_siem = sub.add_parser(
+        "siem",
+        help="Generate turnkey local-only SIEM ingestion configs (splunk, elastic, sentinel, wazuh, qradar, datadog, list).",
+    )
+    p_siem.add_argument(
+        "platform",
+        nargs="?",
+        default="list",
+        choices=(*SIEM_PLATFORMS, "list"),
+        help="Target SIEM platform (default: list).",
+    )
+    p_siem.add_argument(
+        "--log-path",
+        default=None,
+        help="Local file path your SIEM agent will tail (default: /var/log/remmap/watch.*).",
+    )
+    p_siem.add_argument(
+        "--event-format",
+        choices=("jsonl", "ocsf", "ecs", "cef", "leef"),
+        default=None,
+        help="Override the recommended RemMap event format for this platform.",
+    )
+    p_siem.add_argument("-f", "--format", choices=("text", "json"), default="text")
 
     p_fin = sub.add_parser("finops", help="Analyze LLM context budgets, prompt-cache busting risks, and monthly tier costs.")
     p_fin.add_argument("target", nargs="?", default=".", help="File or directory to analyze (default: .).")
@@ -426,18 +453,29 @@ def _handle_watch(args: argparse.Namespace) -> int:
     cfg_path = Path(args.config).expanduser().resolve() if args.config else default_watch_config_path(args.home)
 
     if args.once:
-        res = run_watch_once(
-            args.target,
-            config_path=cfg_path,
-            home_dir=args.home,
-            include_user_harnesses=not args.no_user_harnesses,
-            offline=args.offline,
-        )
-        if args.format == "json":
+        ev_fmt = args.format if args.format in WATCH_OUTPUT_FORMATS else "jsonl"
+        try:
+            res = run_watch_once(
+                args.target,
+                config_path=cfg_path,
+                home_dir=args.home,
+                include_user_harnesses=not args.no_user_harnesses,
+                offline=args.offline,
+                out_path=args.out,
+                out_format=ev_fmt,
+            )
+        except ValueError as exc:
+            sys.stderr.write(f"Error: {exc}\n")
+            return 2
+        if args.format in WATCH_OUTPUT_FORMATS and not args.out:
+            for line in res.get("formatted_events", []):
+                sys.stdout.write(line + "\n")
+        elif args.format == "json":
             sys.stdout.write(json.dumps(res, indent=2) + "\n")
         else:
+            dest = res.get("out_path") or res["ocsf_jsonl_path"]
             sys.stdout.write(
-                f"RemMap Watch snapshot: wrote {res['events_written']} event(s) to {res['ocsf_jsonl_path']}\n"
+                f"RemMap Watch snapshot ({ev_fmt}): wrote {res['events_written']} event(s) to {dest}\n"
             )
             if not res.get("enabled"):
                 sys.stdout.write("Watch remains disabled; --once captured a one-shot local snapshot only.\n")
@@ -513,14 +551,21 @@ def _handle_watch(args: argparse.Namespace) -> int:
         return 0
 
     if action == "run":
-        res = run_watch_loop(
-            args.target,
-            config_path=cfg_path,
-            home_dir=args.home,
-            max_cycles=args.max_cycles,
-            include_user_harnesses=not args.no_user_harnesses,
-            offline=args.offline,
-        )
+        ev_fmt = args.format if args.format in WATCH_OUTPUT_FORMATS else "jsonl"
+        try:
+            res = run_watch_loop(
+                args.target,
+                config_path=cfg_path,
+                home_dir=args.home,
+                max_cycles=args.max_cycles,
+                include_user_harnesses=not args.no_user_harnesses,
+                offline=args.offline,
+                out_path=args.out,
+                out_format=ev_fmt,
+            )
+        except ValueError as exc:
+            sys.stderr.write(f"Error: {exc}\n")
+            return 2
         if args.format == "json":
             sys.stdout.write(json.dumps(res, indent=2) + "\n")
         else:
@@ -741,6 +786,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.subcommand == "watch":
         return _handle_watch(args)
+
+    if args.subcommand == "siem":
+        data = render_siem_config(
+            args.platform,
+            log_path=args.log_path,
+            event_format=args.event_format,
+        )
+        if args.format == "json":
+            sys.stdout.write(json.dumps(data, indent=2) + "\n")
+        else:
+            sys.stdout.write(format_siem_text(data))
+        return 0
 
     if args.subcommand == "optimize":
         result = scan_optimize(args.target)

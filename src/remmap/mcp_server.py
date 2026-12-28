@@ -899,6 +899,30 @@ MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "siem_config",
+        "description": "Generate ready-to-drop local-only SIEM ingestion configs (Splunk, Elastic, Sentinel, Wazuh, QRadar, Datadog) and list native RemMap SIEM packs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "platform": {
+                    "type": "string",
+                    "enum": ["splunk", "elastic", "sentinel", "wazuh", "qradar", "datadog", "list"],
+                    "default": "list",
+                    "description": "Target SIEM platform or 'list' to see all supported platforms and native pack repos.",
+                },
+                "log_path": {
+                    "type": "string",
+                    "description": "Optional local log file path for the host SIEM agent to tail.",
+                },
+                "event_format": {
+                    "type": "string",
+                    "enum": ["jsonl", "ocsf", "ecs", "cef", "leef"],
+                    "description": "Optional override for the RemMap event format.",
+                },
+            },
+        },
+    },
 ]
 
 
@@ -1189,6 +1213,20 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any]
                 }, False
             return {"error": f"Unsupported threat_feed action: {action!r}"}, True
         except Exception as exc:
+            return {"error": str(exc)}, True
+
+    if name == "siem_config":
+        from remmap.siem import render_siem_config
+        platform = str(arguments.get("platform") or "list").strip().lower()
+        log_path = arguments.get("log_path")
+        event_format = arguments.get("event_format")
+        try:
+            return render_siem_config(
+                platform,
+                log_path=str(log_path) if log_path else None,
+                event_format=str(event_format) if event_format else None,
+            ), False
+        except ValueError as exc:
             return {"error": str(exc)}, True
 
     return {"error": f"Unknown tool: {name}"}, True

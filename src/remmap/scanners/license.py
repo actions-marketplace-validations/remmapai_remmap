@@ -49,12 +49,30 @@ def scan_license(target: str | Path, *, policy: str = "commercial-safe") -> Scan
 
     res = audit_path(root, policy=policy)
     result.files_scanned = len(getattr(res, 'files', []) or [])
+    from remmap.models import Severity
+
+    has_root_license = root.is_dir() and any(
+        (root / name).is_file()
+        for name in ("LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING", "COPYING.md")
+    )
+    _helper_dirs = ("scripts/", "tools/", "examples/", "fixtures/", "test/", "tests/")
+
     for f in res.findings:
         if f.rule_id not in RULES:
             continue
-        src_p = str(getattr(f, "source", "") or "")
+        src_p = str(getattr(f, "target", "") or getattr(f, "source", "") or "")
         t = rel_target(Path(src_p), root) if src_p and Path(src_p).exists() else (src_p or str(target))
-        evidence = str(getattr(f, "license_expression", "") or getattr(f, "package", "") or "")[:200]
+        t_norm = t.replace("\\", "/").lstrip("./")
+        evidence = str(
+            getattr(f, "license_expr", "")
+            or getattr(f, "license_expression", "")
+            or getattr(f, "component", "")
+            or getattr(f, "package", "")
+            or ""
+        )[:200]
+        sev_override = None
+        if f.rule_id == "LIC009" and has_root_license and any(t_norm.startswith(hd) for hd in _helper_dirs):
+            sev_override = Severity.INFO
         result.findings.append(
             make_finding(
                 rule_id=f.rule_id,
@@ -62,6 +80,7 @@ def scan_license(target: str | Path, *, policy: str = "commercial-safe") -> Scan
                 target=t,
                 line=int(getattr(f, "line", 1) or 1),
                 evidence=evidence,
+                severity=sev_override,
             )
         )
     result.findings = deduplicate_findings(result.findings)

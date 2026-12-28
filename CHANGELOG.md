@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.13.0] - 2026-12-28
+
+### Added (Enterprise SIEM Upgrades & Audit Precision Fixes)
+- **Native Enterprise SIEM Output Formats (`-f` / `--format`)**:
+  - `cef` — ArcSight Common Event Format (`CEF:0`) with spec-compliant header and extension escaping, severity mapping (`critical->10, high->8, medium->5, low->3, info->1`), `filePath`, `cn1/cn1Label=line`, `cs1/cs1Label=scanner`, `cs2/cs2Label=cwe`, `cs3/cs3Label=owasp_agentic`, `cs4/cs4Label=owasp_mcp`, and `msg`.
+  - `leef` — IBM QRadar Log Event Extended Format v2.0 (`LEEF:2.0`) with tab-delimited escaped attributes (`devTime`, `sev`, `cat`, `src`, `resource`, `msg`, `cwe`, `owaspAgentic`, `owaspMcp`).
+  - `ecs` — Elastic Common Schema (`8.11.0`) NDJSON enhanced with `labels.remmap_scanner` alongside `event`, `rule`, `file`, and `remmap.*` metadata.
+- **SIEM-Friendly `remmap watch` Output (strictly local-only)**:
+  - Added `-f / --format` support for `jsonl`, `ocsf`, `ecs`, `cef`, and `leef` plus `--out <local-file-path>` to append formatted events to a local file for host SIEM agents (Splunk Universal Forwarder, Elastic Filebeat, Wazuh Agent, Azure Monitor Agent, Datadog Agent) to tail.
+  - Strictly enforces local-only output (refuses remote URL schemes such as `http://`, `https://`, `tcp://`, `udp://`, `syslog://`).
+- **Turnkey `remmap siem <platform>` Config Generator & `siem_config` MCP Tool (19 MCP tools)**:
+  - Added `remmap siem <platform>` (`splunk`, `elastic`, `sentinel`, `wazuh`, `qradar`, `datadog`, `list`) emitting ready-to-drop local host-agent ingestion configs and referencing RemMap's dedicated native SIEM pack repositories (`remmap-splunk-addon`, `remmap-elastic-integration`, `remmap-wazuh-rules`, `remmap-opencti-connector`, `remmap-sigma-rules`, `remmap-zeek-ai-security`).
+  - Exposed read-only `siem_config` MCP tool (bringing total MCP tools to **19**).
+- **New Rule `SKL038` (743 built-in rules)**:
+  - Low-severity supply-chain rule flagging agent skill instructions that auto-execute floating `@latest` packages (`npx -y <pkg>@latest` / `uvx <pkg>@latest`), with negation/bad-example suppression.
+
+### Fixed (Precision Improvements)
+- **`SKL007`**: Downgraded documented SDK `PATH`-only shell profile setup examples inside fenced setup/reference docs to `info` while preserving `critical` for aliases/functions, `curl|sh`, stealth directives, and non-`PATH` environment injections.
+- **`SBM005` / `LIC009`**: Fixed `LIC009` to report the exact manifest file path (instead of directory fallback), downgraded unpublished helper packages under a repo-root `LICENSE` to `info`, and deduplicated `SBM005`/`LIC009` so the same manifest is reported once in `remmap scan`.
+- **`MCP007`**: Reported the exact 1-based JSON line number of the unpinned package argument for accurate SARIF and CI annotations.
+
 ## [0.12.0] - 2026-12-28
 
 ### Added (Wave 3 — AI-Security & FinOps Full Rule-Parity Consolidation)

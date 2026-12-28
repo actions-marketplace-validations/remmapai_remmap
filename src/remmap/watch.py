@@ -30,6 +30,108 @@ from remmap.doctor import run_doctor
 from remmap.paths import remmap_home
 from remmap.watch_logs import read_os_logs, scrub_obj, scrub_secrets
 
+
+WATCH_OUTPUT_FORMATS = ("jsonl", "ocsf", "ecs", "cef", "leef")
+
+_REMOTE_SCHEME_PREFIXES = ("http://", "https://", "tcp://", "udp://", "syslog://", "ws://", "wss://", "ftp://")
+
+
+def validate_local_output_path(path_value: str | Path) -> Path:
+    """Validate that a watch output target is strictly a local filesystem path (never remote)."""
+    raw = str(path_value or "").strip()
+    if not raw:
+        raise ValueError("Output path cannot be empty.")
+    low = raw.lower()
+    if any(low.startswith(prefix) for prefix in _REMOTE_SCHEME_PREFIXES):
+        raise ValueError(
+            f"remmap watch is strictly local-only and refuses remote targets: {raw}"
+        )
+    return Path(raw).expanduser()
+
+
+def _ocsf_sev_to_siem(sev_id: int) -> int:
+    # OCSF 1=Info, 2=Low, 3=Medium, 4=High, 5=Critical -> SIEM 1..10
+    return {5: 10, 4: 8, 3: 5, 2: 3, 1: 1}.get(int(sev_id or 1), 1)
+
+
+def _ocsf_to_cef_event(ev: dict[str, Any]) -> str:
+    from remmap.formatters import _cef_escape_ext, _cef_escape_header
+
+    fi = ev.get("finding_info") or {}
+    unm = ev.get("unmapped") or {}
+    rule_id = str(fi.get("uid") or unm.get("remmap_category") or "remmap.watch")
+    title = str(fi.get("title") or "RemMap Watch Event")
+    sev = _ocsf_sev_to_siem(int(ev.get("severity_id", 1)))
+    target = str(unm.get("target") or "")
+    cat = str(unm.get("remmap_category") or "watch")
+    owasp = unm.get("owasp") or []
+    owasp_agentic = [t for t in owasp if str(t).startswith("ASI")]
+    owasp_mcp = [t for t in owasp if str(t).startswith("MCP")]
+    exts = [
+        f"filePath={_cef_escape_ext(target)}",
+        f"cs1={_cef_escape_ext(cat)}",
+        "cs1Label=scanner",
+    ]
+    if owasp_agentic:
+        exts.append(f"cs3={_cef_escape_ext(','.join(str(x) for x in owasp_agentic))}")
+        exts.append("cs3Label=owasp_agentic")
+    if owasp_mcp:
+        exts.append(f"cs4={_cef_escape_ext(','.join(str(x) for x in owasp_mcp))}")
+        exts.append("cs4Label=owasp_mcp")
+    exts.append(f"msg={_cef_escape_ext(str(ev.get('message') or ''))}")
+    return (
+        f"CEF:0|RemMap|remmap|{_cef_escape_header(__version__)}|"
+        f"{_cef_escape_header(rule_id)}|{_cef_escape_header(title)}|{sev}|"
+        + " ".join(exts)
+    )
+
+
+def _ocsf_to_leef_event(ev: dict[str, Any]) -> str:
+    from remmap.formatters import _leef_escape_header, _leef_escape_val
+
+    fi = ev.get("finding_info") or {}
+    unm = ev.get("unmapped") or {}
+    rule_id = str(fi.get("uid") or unm.get("remmap_category") or "remmap.watch")
+    sev = _ocsf_sev_to_siem(int(ev.get("severity_id", 1)))
+    cat = str(unm.get("remmap_category") or "watch")
+    target = str(unm.get("target") or "")
+    ts = str(ev.get("time_dt") or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+    owasp = unm.get("owasp") or []
+    owasp_agentic = [t for t in owasp if str(t).startswith("ASI")]
+    owasp_mcp = [t for t in owasp if str(t).startswith("MCP")]
+    pairs = [
+        f"devTime={_leef_escape_val(ts)}",
+        f"sev={sev}",
+        f"cat={_leef_escape_val(cat)}",
+        "src=remmap.watch",
+        f"resource={_leef_escape_val(target)}",
+        f"msg={_leef_escape_val(str(ev.get('message') or ''))}",
+    ]
+    if owasp_agentic:
+        pairs.append(f"owaspAgentic={_leef_escape_val(','.join(str(x) for x in owasp_agentic))}")
+    if owasp_mcp:
+        pairs.append(f"owaspMcp={_leef_escape_val(','.join(str(x) for x in owasp_mcp))}")
+    return (
+        f"LEEF:2.0|RemMap|remmap|{_leef_escape_header(__version__)}|"
+        f"{_leef_escape_header(rule_id)}|\t|"
+        + "\t".join(pairs)
+    )
+
+
+def format_watch_event(ev: dict[str, Any], fmt: str = "jsonl") -> str:
+    """Format a single OCSF watch event as jsonl/ocsf, ecs, cef, or leef."""
+    f = (fmt or "jsonl").strip().lower()
+    if f in ("jsonl", "ocsf"):
+        return json.dumps(ev, separators=(",", ":"))
+    if f == "ecs":
+        return json.dumps(_ocsf_to_ecs_event(ev), separators=(",", ":"))
+    if f == "cef":
+        return _ocsf_to_cef_event(ev)
+    if f == "leef":
+        return _ocsf_to_leef_event(ev)
+    raise ValueError(f"Unsupported watch event format: {fmt}")
+
+
 EVENT_CATEGORIES = (
     "agent_mcp_changes",
     "skill_prompt_config_changes",
@@ -422,6 +524,8 @@ def run_watch_once(
     home_dir: str | Path | None = None,
     include_user_harnesses: bool = True,
     offline: bool = False,
+    out_path: str | Path | None = None,
+    out_format: str = "jsonl",
 ) -> dict[str, Any]:
     """Capture a single read-only AI event snapshot, diff against state, and write local OCSF JSONL."""
     cfg = load_watch_config(config_path, home_dir=home_dir)
@@ -632,6 +736,21 @@ def run_watch_once(
         _cap_jsonl_size(ecs_path, max_bytes=8 * 1024 * 1024)
     state_path.write_text(json.dumps(new_state, indent=2) + "\n", encoding="utf-8")
 
+    norm_fmt = (out_format or "jsonl").strip().lower()
+    if norm_fmt not in WATCH_OUTPUT_FORMATS:
+        norm_fmt = "jsonl"
+    formatted_lines = [format_watch_event(ev, norm_fmt) for ev in events]
+
+    out_file_written: str | None = None
+    if out_path is not None and str(out_path).strip():
+        local_out = validate_local_output_path(out_path)
+        local_out.parent.mkdir(parents=True, exist_ok=True)
+        with open(local_out, "a", encoding="utf-8") as ofh:
+            for line in formatted_lines:
+                ofh.write(line + "\n")
+        _cap_jsonl_size(local_out, max_bytes=8 * 1024 * 1024)
+        out_file_written = str(local_out)
+
     syslog_warn: str | None = None
     if cfg.local_syslog:
         syslog_warn = _emit_local_syslog(events, fallback_path=ocsf_path.with_suffix(".syslog"))
@@ -644,6 +763,9 @@ def run_watch_once(
         "ocsf_jsonl_path": str(ocsf_path),
         "ecs_jsonl_path": cfg.ecs_jsonl_path or None,
         "ecs_events_written": ecs_written,
+        "out_path": out_file_written,
+        "out_format": norm_fmt,
+        "formatted_events": formatted_lines,
         "local_syslog": cfg.local_syslog,
         "syslog_warning": syslog_warn,
         "os_logs_read": log_summary.sources_read,
@@ -675,6 +797,8 @@ def run_watch_loop(
     max_cycles: int | None = None,
     include_user_harnesses: bool = True,
     offline: bool = False,
+    out_path: str | Path | None = None,
+    out_format: str = "jsonl",
 ) -> dict[str, Any]:
     """Run local watch polling loop (foreground, SIGINT/SIGTERM safe)."""
     cfg = load_watch_config(config_path, home_dir=home_dir)
@@ -709,6 +833,8 @@ def run_watch_loop(
                 home_dir=home_dir,
                 include_user_harnesses=include_user_harnesses,
                 offline=offline,
+                out_path=out_path,
+                out_format=out_format,
             )
             cycles += 1
             total_events += int(last.get("events_written", 0))

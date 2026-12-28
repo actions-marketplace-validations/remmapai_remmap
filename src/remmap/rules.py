@@ -626,6 +626,17 @@ _register(
         cwe=("CWE-798",),
         owasp_agentic=("ASI03",),
     ),
+    RuleMetadata(
+        rule_id="SKL038",
+        scanner="skill",
+        title="Auto-Confirmed Floating @latest Package Execution in Agent Skill",
+        description="A skill instructs an AI agent to run 'npx -y <pkg>@latest' or 'uvx <pkg>@latest', combining auto-confirmation with an unpinned floating version tag.",
+        severity=Severity.LOW,
+        remediation="Pin the CLI package to a specific version (e.g., 'npx -y firebase-tools@14.2.0') or commit a lockfile/tool version so agents cannot silently pull a compromised release.",
+        cwe=("CWE-829",),
+        owasp_agentic=("ASI04",),
+        owasp_mcp=("MCP03",),
+    ),
 )
 
 # ---------------------------------------------------------------------------

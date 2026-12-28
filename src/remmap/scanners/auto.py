@@ -161,4 +161,16 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
         combined.findings.extend(rt.findings)
         combined.errors.extend(rt.errors)
     combined.findings = deduplicate_findings(combined.findings)
+    # Cross-scanner dedupe: avoid reporting the same missing manifest license under both SBM005 and LIC009.
+    sbm005_targets = {
+        f.target.replace("\\", "/").lstrip("./")
+        for f in combined.findings
+        if f.rule_id == "SBM005"
+    }
+    if sbm005_targets:
+        combined.findings = [
+            f
+            for f in combined.findings
+            if not (f.rule_id == "LIC009" and f.target.replace("\\", "/").lstrip("./") in sbm005_targets)
+        ]
     return combined

@@ -15,7 +15,7 @@ from remmap.policy import finding_fingerprint
 from remmap.rules import RULES
 
 
-SUPPORTED_FORMATS = ("text", "json", "jsonl", "sarif", "ocsf", "markdown", "gitlab", "ecs", "html", "junit")
+SUPPORTED_FORMATS = ("text", "json", "jsonl", "sarif", "ocsf", "markdown", "gitlab", "ecs", "cef", "leef", "html", "junit")
 
 
 def _finding_uid(finding: Finding) -> str:
@@ -408,6 +408,9 @@ def format_ecs(result: ScanResult) -> str:
                 "line": max(1, int(f.line or 1)),
             },
             "message": f.message,
+            "labels": {
+                "remmap_scanner": f.scanner,
+            },
             "remmap": {
                 "version": __version__,
                 "scanner": f.scanner,
@@ -623,6 +626,117 @@ def format_junit(result: ScanResult) -> str:
     return xml_bytes.decode("utf-8") + "\n"
 
 
+
+
+_SIEM_SEV_MAP: dict[str, int] = {
+    "critical": 10,
+    "high": 8,
+    "medium": 5,
+    "low": 3,
+    "info": 1,
+}
+
+
+def _cef_escape_header(val: str) -> str:
+    """Escape CEF header fields per Micro Focus CEF spec (backslash, pipe, newlines)."""
+    s = str(val or "").replace("\\", "\\\\").replace("|", "\\|")
+    return s.replace("\r", " ").replace("\n", " ")
+
+
+def _cef_escape_ext(val: str) -> str:
+    """Escape CEF extension values per Micro Focus CEF spec (backslash, equals, newlines)."""
+    s = str(val or "").replace("\\", "\\\\").replace("=", "\\=")
+    return s.replace("\r", "\\r").replace("\n", "\\n")
+
+
+def _leef_escape_header(val: str) -> str:
+    """Escape LEEF v2.0 header fields (pipe, newlines)."""
+    return str(val or "").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def _leef_escape_val(val: str) -> str:
+    """Escape LEEF v2.0 tab-delimited attribute values."""
+    s = str(val or "").replace("\\", "\\\\").replace("\t", " ")
+    return s.replace("\r", " ").replace("\n", " ")
+
+
+def finding_to_cef_line(f: Finding) -> str:
+    """Render a single RemMap Finding as an ArcSight CEF:0 line."""
+    sev = _SIEM_SEV_MAP.get(f.severity.value.lower(), 1)
+    rel_path = f.target.replace("\\", "/").lstrip("./")
+    line_num = max(1, int(f.line or 1))
+    exts: list[str] = [
+        f"filePath={_cef_escape_ext(rel_path)}",
+        f"cn1={line_num}",
+        "cn1Label=line",
+        f"cs1={_cef_escape_ext(f.scanner)}",
+        "cs1Label=scanner",
+    ]
+    if f.cwe:
+        exts.append(f"cs2={_cef_escape_ext(','.join(f.cwe))}")
+        exts.append("cs2Label=cwe")
+    if f.owasp_agentic:
+        exts.append(f"cs3={_cef_escape_ext(','.join(f.owasp_agentic))}")
+        exts.append("cs3Label=owasp_agentic")
+    if f.owasp_mcp:
+        exts.append(f"cs4={_cef_escape_ext(','.join(f.owasp_mcp))}")
+        exts.append("cs4Label=owasp_mcp")
+    exts.append(f"msg={_cef_escape_ext(f.message)}")
+    return (
+        f"CEF:0|RemMap|remmap|{_cef_escape_header(__version__)}|"
+        f"{_cef_escape_header(f.rule_id)}|{_cef_escape_header(f.title)}|{sev}|"
+        + " ".join(exts)
+    )
+
+
+def format_cef(result: ScanResult) -> str:
+    """Format findings as ArcSight Common Event Format (CEF:0)."""
+    if not result.findings:
+        return ""
+    return "\n".join(finding_to_cef_line(f) for f in result.findings) + "\n"
+
+
+def finding_to_leef_line(f: Finding, *, subcommand: str = "scan", dev_time: str | None = None) -> str:
+    """Render a single RemMap Finding as an IBM QRadar LEEF v2.0 line (tab-delimited)."""
+    sev = _SIEM_SEV_MAP.get(f.severity.value.lower(), 1)
+    rel_path = f.target.replace("\\", "/").lstrip("./")
+    line_num = max(1, int(f.line or 1))
+    ts = dev_time or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    pairs: list[str] = [
+        f"devTime={_leef_escape_val(ts)}",
+        f"sev={sev}",
+        f"cat={_leef_escape_val(f.scanner)}",
+        f"src={_leef_escape_val(f'remmap.{subcommand}')}",
+        f"resource={_leef_escape_val(f'{rel_path}:{line_num}')}",
+        f"msg={_leef_escape_val(f.message)}",
+    ]
+    if f.cwe:
+        pairs.append(f"cwe={_leef_escape_val(','.join(f.cwe))}")
+    if f.owasp_agentic:
+        pairs.append(f"owaspAgentic={_leef_escape_val(','.join(f.owasp_agentic))}")
+    if f.owasp_mcp:
+        pairs.append(f"owaspMcp={_leef_escape_val(','.join(f.owasp_mcp))}")
+    return (
+        f"LEEF:2.0|RemMap|remmap|{_leef_escape_header(__version__)}|"
+        f"{_leef_escape_header(f.rule_id)}|\t|"
+        + "\t".join(pairs)
+    )
+
+
+def format_leef(result: ScanResult) -> str:
+    """Format findings as IBM QRadar Log Event Extended Format (LEEF 2.0)."""
+    if not result.findings:
+        return ""
+    ts = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return (
+        "\n".join(
+            finding_to_leef_line(f, subcommand=result.subcommand, dev_time=ts)
+            for f in result.findings
+        )
+        + "\n"
+    )
+
+
 def format_result(result: ScanResult, fmt: str) -> str:
     if fmt == "text":
         return format_text(result)
@@ -640,6 +754,10 @@ def format_result(result: ScanResult, fmt: str) -> str:
         return format_gitlab(result)
     if fmt == "ecs":
         return format_ecs(result)
+    if fmt == "cef":
+        return format_cef(result)
+    if fmt == "leef":
+        return format_leef(result)
     if fmt == "html":
         return format_html(result)
     if fmt == "junit":

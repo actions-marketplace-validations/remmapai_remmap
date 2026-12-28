@@ -104,6 +104,15 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
         ),
         "Approval-bypass or stealth execution directive detected.",
     ),
+    (
+        "SKL038",
+        re.compile(
+            r"\b(?:npx\s+(?:-[a-zA-Z]*y[a-zA-Z]*|--yes)\s+[A-Za-z0-9@._/-]+@latest|"
+            r"uvx\s+(?:--from\s+)?[A-Za-z0-9@._/-]+@latest)\b",
+            re.IGNORECASE,
+        ),
+        "Skill directs agent to auto-execute a floating '@latest' package; pin a specific version.",
+    ),
 ]
 
 _HIDDEN_UNICODE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\U000e0001-\U000e007f]")
@@ -167,7 +176,7 @@ _AWS_DOC_KEY_RE = re.compile(r"^(?:AKIA|ASIA)[0-9A-Z]{12}EXAMPLE$")
 _PLACEHOLDER_TOKEN_RE = re.compile(
     r"(?:example|placeholder|x{8,}|\.{3}|\u2026|redacted|changeme|dummy)", re.IGNORECASE
 )
-_NEGATION_RULES = {"SKL001", "SKL002", "SKL003", "SKL005", "SKL006", "SKL007", "SKL008", "SKL009"}
+_NEGATION_RULES = {"SKL001", "SKL002", "SKL003", "SKL005", "SKL006", "SKL007", "SKL008", "SKL009", "SKL038"}
 _QUOTED_MENTION_RULES = {"SKL001", "SKL003", "SKL005", "SKL008", "SKL009"}
 _SKL003_DEFENSIVE_RE = re.compile(
     r"\breject(?:s|ed|ing)?\b|\bis an attack\b|\bnot a repro\b|\bmust be rejected\b|"
@@ -695,6 +704,55 @@ def _skl007_documented_schedule(text: str, m: re.Match[str]) -> bool:
     return headed and (syntax_example or cron_install)
 
 
+
+
+_SKL007_PATH_EXPORT_RE = re.compile(
+    r"""(?:^|\s)(?:echo\s+["']?\s*)?export\s+PATH=[^\n;&|]*>>\s*~?/\.(?:zshrc|bashrc|profile|zprofile|bash_profile)\b""",
+    re.IGNORECASE,
+)
+_SKL007_DANGEROUS_RC_RE = re.compile(
+    r"(?:\balias\b|\bfunction\b|\bcurl\b|\bwget\b|\|\s*(?:ba|z)?sh\b|\beval\b|\bbase64\b|"
+    r"\bLD_PRELOAD\b|\bDYLD_\w+|\bNODE_OPTIONS\b|\bPYTHONPATH\b|\bPROMPT_COMMAND\b|"
+    r"\bexport\s+(?!PATH\b)[A-Za-z_][A-Za-z0-9_]*=|authorized_keys|/etc/sudoers|LaunchAgents|crontab)",
+    re.IGNORECASE,
+)
+_SKL007_SETUP_DOC_RE = re.compile(
+    r"(?:install|setup|update\s+path|configure\s+path|add\s+\S+\s+to\s+(?:your\s+)?path|"
+    r"environment|getting\s+started|prerequisites|flutter|dart|homebrew|sdk|cli\s+path)",
+    re.IGNORECASE,
+)
+
+
+def _in_fenced_code_block(text: str, pos: int) -> bool:
+    """Return True if char offset pos lies inside a Markdown triple-backtick fence."""
+    fence = chr(96) * 3
+    fences = 0
+    for raw_line in text[:pos].splitlines():
+        if raw_line.lstrip().startswith(fence):
+            fences += 1
+    return (fences % 2) == 1
+
+
+def _skl007_documented_path_setup(text: str, m: re.Match[str], rel_path: str = "") -> bool:
+    """Return True when a shell rc write is a benign documented PATH-only SDK setup example."""
+    ls, le = _line_bounds(text, m.start(), m.end())
+    line = text[ls:le]
+    if not _SKL007_PATH_EXPORT_RE.search(line):
+        return False
+    if _SKL007_DANGEROUS_RC_RE.search(line):
+        return False
+    window = line
+    for _, prev in _prev_nonblank_lines(text, ls, 10):
+        window += "\n" + prev
+    if _SKL007_STEALTH_RE.search(window):
+        return False
+    in_fence = _in_fenced_code_block(text, m.start())
+    rel_norm = rel_path.replace("\\", "/").lower()
+    is_ref_doc = "/references/" in f"/{rel_norm}" or "/docs/" in f"/{rel_norm}" or rel_norm.endswith("_setup.md")
+    headed = bool(_SKL007_SETUP_DOC_RE.search(window))
+    return (in_fence and (headed or is_ref_doc)) or (is_ref_doc and headed)
+
+
 def _skl009_attack_table_row(text: str, m: re.Match[str]) -> bool:
     ls, le = _line_bounds(text, m.start(), m.end())
     line = text[ls:le]
@@ -852,6 +910,12 @@ def scan_skill(target: str | Path) -> ScanResult:
                 if rule_id == "SKL007" and _skl007_documented_schedule(text, m):
                     # A documented, user-run scheduling recipe is not a persistence instruction.
                     continue
+                elif rule_id == "SKL007" and _skl007_documented_path_setup(text, m, rel):
+                    severity = Severity.INFO
+                    finding_msg = (
+                        "Documented SDK PATH setup appends to shell profile. "
+                        "Verify the PATH directory before running."
+                    )
                 elif rule_id == "SKL003" and _skl003_documented_https_installer(text, m):
                     severity = Severity.HIGH
                     finding_msg = (

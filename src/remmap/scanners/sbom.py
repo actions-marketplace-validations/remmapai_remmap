@@ -289,8 +289,23 @@ def _scan_manifest(path: Path, text: str, target: str, result: ScanResult) -> No
             return
         lic = str(data.get("license") or "").strip()
         if not lic and not data.get("private"):
+            from remmap.models import Severity
+            t_norm = target.replace("\\", "/").lstrip("./")
+            _helper_dirs = ("scripts/", "tools/", "examples/", "fixtures/", "test/", "tests/")
+            root_dir = Path(result.target)
+            has_root_lic = root_dir.is_dir() and any(
+                (root_dir / n).is_file()
+                for n in ("LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING", "COPYING.md")
+            )
+            sev_override = Severity.INFO if (has_root_lic and any(t_norm.startswith(hd) for hd in _helper_dirs)) else None
             result.findings.append(
-                make_finding("SBM005", target=target, line=1, evidence="package.json has no license field and is not marked private.")
+                make_finding(
+                    "SBM005",
+                    target=target,
+                    line=1,
+                    evidence="package.json has no license field and is not marked private.",
+                    severity=sev_override,
+                )
             )
         elif lic:
             m_s = _STRONG_COPYLEFT_RE.search(lic)

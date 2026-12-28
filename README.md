@@ -170,6 +170,8 @@ MIT — [remmap.com](https://remmap.com)
 | `remmap init` | Install pre-commit, GitHub Actions (SARIF + PR summary), Claude Code hook, `.mcp.json`, and Cursor / VS Code / Codex configs when those project directories exist or the matching flag is passed |
 | `remmap watch` | Optional AI & agent host event capture (off by default) writing local OCSF 1.3.0 + OTel GenAI JSONL / local syslog for your existing SIEM agent |
 
+Output formats include `text`, `json`, `jsonl`, `sarif`, `ocsf`, `ecs`, `cef`, `leef`, `markdown`, `gitlab`, `html`, and `junit`. Run `remmap siem <splunk|elastic|sentinel|wazuh|qradar|datadog|list>` (or the `siem_config` MCP tool) for turnkey local-only SIEM ingestion configs, or stream local events with `remmap watch --once -f <jsonl|ocsf|ecs|cef|leef> --out /var/log/remmap/watch.log`.
+
 See [docs/INSTALL.md](docs/INSTALL.md) for full installation, `remmap watch` configuration, OS log fallback notes, and copy-paste SIEM handoff configs (`integrations/siem/` and `integrations/snowflake/`).
 
 <!-- mcp-name: com.remmap/remmap -->
