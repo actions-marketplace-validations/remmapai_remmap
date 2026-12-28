@@ -21,3 +21,16 @@ The files in this directory are syntax templates. Replace `ABSOLUTE_OCSF_JSONL_P
 | `datadog-conf.yaml` | Datadog Agent |
 | `otel-collector.yaml` | OpenTelemetry Collector |
 | `../snowflake/` | Snowflake SQL pack |
+
+## Elastic Common Schema (ECS 8.11.0) JSONL
+
+RemMap supports native Elastic Common Schema 8.11.0 JSONL output for both CI scans and local `remmap watch` host capture (local files only; no built-in remote forwarding):
+
+```bash
+# One-shot repository scan -> ECS JSONL
+remmap scan . --format ecs --output remmap-ecs.jsonl
+
+# Optional local watch output -> ECS JSONL alongside OCSF 1.3.0
+remmap watch config --ecs-path ~/.remmap/watch-ecs.jsonl
+remmap watch --once
+```

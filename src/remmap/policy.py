@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import re
 try:
     import tomllib  # type: ignore[import-not-found]
 except ModuleNotFoundError:  # Python 3.10 fallback (zero-dependency)
@@ -54,6 +55,7 @@ class RemMapPolicy:
     baseline_path: str | None = None
     fail_on: str | None = None
     config_source: str | None = None
+    inline_ignore: bool = True
 
 
 def finding_fingerprint(finding: Finding) -> str:
@@ -93,6 +95,7 @@ def load_policy(
     cli_ignore_rules: Iterable[str] = (),
     cli_exclude: Iterable[str] = (),
     cli_baseline: str | None = None,
+    inline_ignore: bool | None = None,
 ) -> RemMapPolicy:
     """Load and merge .remmap.toml, .remmapignore, and CLI overrides."""
     policy = RemMapPolicy()
@@ -136,6 +139,11 @@ def load_policy(
                 raw_fail = section.get("fail_on") or section.get("fail-on")
                 if isinstance(raw_fail, str) and raw_fail.strip().lower() in ("critical", "high", "medium", "low", "none"):
                     policy.fail_on = raw_fail.strip().lower()
+                raw_inline = section.get("inline_ignore")
+                if raw_inline is None:
+                    raw_inline = section.get("inline-ignore")
+                if isinstance(raw_inline, bool):
+                    policy.inline_ignore = raw_inline
 
         ignore_file = root / DEFAULT_IGNORE_NAME
         if ignore_file.is_file():
@@ -154,6 +162,9 @@ def load_policy(
 
     if cli_baseline:
         policy.baseline_path = cli_baseline
+
+    if inline_ignore is not None:
+        policy.inline_ignore = inline_ignore
 
     return policy
 
@@ -225,16 +236,86 @@ def write_baseline(result: ScanResult, path: str | Path) -> int:
     return len(entries)
 
 
+
+_INLINE_IGNORE_RE = re.compile(
+    r"remmap-ignore\s*:\s*([A-Za-z0-9_,\s*-]+?)(?:\s*(?:--|reason\s*:|\|)\s*.*)?(?:\*/|-->)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def parse_inline_ignore_rules(line_text: str) -> set[str]:
+    """Extract suppressed rule IDs (or '*') from a single source line."""
+    m = _INLINE_IGNORE_RE.search(line_text)
+    if not m:
+        return set()
+    raw_rules = m.group(1)
+    rules: set[str] = set()
+    for token in re.split(r"[,\s]+", raw_rules.strip()):
+        tok = token.strip().upper()
+        if not tok:
+            continue
+        if tok in ("*", "ALL"):
+            rules.add("*")
+        elif re.match(r"^[A-Z][A-Z0-9_-]{1,31}$", tok):
+            rules.add(tok)
+    return rules
+
+
+def _resolve_finding_file(finding_target: str, scan_root: Path) -> Path | None:
+    raw = finding_target.strip()
+    if not raw or raw.startswith(("http://", "https://")):
+        return None
+    cand = Path(raw)
+    if cand.is_absolute():
+        return cand if cand.is_file() else None
+    for base in (scan_root, Path.cwd()):
+        resolved = base / cand
+        if resolved.is_file():
+            return resolved
+    return None
+
+
+def _is_inline_suppressed(
+    finding: Finding,
+    scan_root: Path,
+    file_cache: dict[Path, list[str]],
+) -> bool:
+    file_path = _resolve_finding_file(finding.target, scan_root)
+    if file_path is None:
+        return False
+    lines = file_cache.get(file_path)
+    if lines is None:
+        try:
+            lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        file_cache[file_path] = lines
+    if not lines:
+        return False
+    idx = max(1, int(finding.line or 1)) - 1
+    rule_id = finding.rule_id.upper()
+    for check_idx in (idx, idx - 1):
+        if 0 <= check_idx < len(lines):
+            ignored = parse_inline_ignore_rules(lines[check_idx])
+            if "*" in ignored or rule_id in ignored:
+                return True
+    return False
+
+
 def apply_policy(
     result: ScanResult,
     policy: RemMapPolicy,
     *,
     baseline_fps: set[str] | None = None,
+    target_root: str | Path | None = None,
 ) -> ScanResult:
-    """Filter findings by ignore_rules, exclude_patterns, and baseline fingerprints."""
+    """Filter findings by ignore_rules, exclude_patterns, baseline, and inline remmap-ignore comments."""
     fps = baseline_fps or set()
-    if not policy.ignore_rules and not policy.exclude_patterns and not fps:
+    if not policy.ignore_rules and not policy.exclude_patterns and not fps and not policy.inline_ignore:
         return result
+
+    scan_root = _resolve_root(str(target_root if target_root is not None else result.target))
+    file_cache: dict[Path, list[str]] = {}
 
     kept: list[Finding] = []
     suppressed = 0
@@ -246,6 +327,9 @@ def apply_policy(
             suppressed += 1
             continue
         if fps and finding_fingerprint(f) in fps:
+            suppressed += 1
+            continue
+        if policy.inline_ignore and _is_inline_suppressed(f, scan_root, file_cache):
             suppressed += 1
             continue
         kept.append(f)

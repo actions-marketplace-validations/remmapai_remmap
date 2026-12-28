@@ -1,0 +1,18 @@
+# Example CircleCI job for RemMap unified AI & MCP security scanning
+version: 2.1
+
+jobs:
+  remmap-scan:
+    docker:
+      - image: cimg/python:3.12
+    steps:
+      - checkout
+      - run:
+          name: Install RemMap
+          command: pip install --quiet remmap
+      - run:
+          name: Run RemMap security scan
+          command: remmap scan . --format sarif --output remmap-results.sarif --fail-on high
+      - store_artifacts:
+          path: remmap-results.sarif
+          destination: remmap-results.sarif

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0] - 2026-12-28
+
+### Added
+- `remmap explain <RULE-ID>` subcommand (`-f text|json|markdown`) showing full rule description, concrete remediation, OWASP Agentic/MCP/MITRE ATLAS/CWE mappings, inline suppression syntax, and docs link.
+- `remmap rules --search <query>` keyword/framework filtering across all 147 built-in rules.
+- Inline suppression comments (`# remmap-ignore: RULE_ID -- reason`, `// remmap-ignore: ...`, `<!-- remmap-ignore: ... -->`, wildcard `*`, same-line or line-above) with `--no-inline-ignore` and `.remmap.toml` `inline_ignore = false` override.
+- Git-diff and staged-files scanning (`--diff [BASE_REF]` and `--staged`) with safe git-ref validation for fast PR and pre-commit checks.
+- GitLab Code Quality JSON (`--format gitlab`) and Elastic Common Schema 8.11.0 JSONL (`--format ecs`) output formats.
+- Optional local Elastic Common Schema 8.11.0 JSONL output for `remmap watch` (`--ecs-path`, off by default, local file only).
+- Two new built-in MCP server tools: `explain_rule` and `scan_diff` (10 total MCP tools).
+- GitHub Action `diff-base`, `staged`, and `no-inline-ignore` inputs plus `findings-count`, `critical-count`, and `high-count` outputs; new `remmap-staged` pre-commit hook; GitLab CI and CircleCI templates in `integrations/ci/`.
+
 ## 0.4.5 (2026-12-28)
 
 - **Python 3.10 Compatibility**: Added a zero-dependency .remmap.toml fallback parser in remmap.policy so Python 3.10 environments (without stdlib tomllib) work cleanly alongside Python 3.11-3.13.

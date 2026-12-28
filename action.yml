@@ -15,7 +15,7 @@ inputs:
     required: false
     default: "scan"
   format:
-    description: "Output format (text, json, jsonl, sarif, ocsf, markdown)"
+    description: "Output format (text, json, jsonl, sarif, ocsf, markdown, gitlab, ecs)"
     required: false
     default: "sarif"
   fail-on:
@@ -50,11 +50,32 @@ inputs:
     description: "Optional path to a .remmap.toml policy file"
     required: false
     default: ""
+  diff-base:
+    description: "Optional git base ref to scan only changed files (e.g. origin/main or HEAD~1)"
+    required: false
+    default: ""
+  staged:
+    description: "Set to true to scan only git-staged files"
+    required: false
+    default: "false"
+  no-inline-ignore:
+    description: "Set to true to disable inline remmap-ignore comment suppressions"
+    required: false
+    default: "false"
 
 outputs:
   output-file:
     description: "Path to the generated output file"
     value: ${{ inputs.output-file }}
+  findings-count:
+    description: "Total findings reported by the scan"
+    value: ${{ steps.remmap-run.outputs.findings_count }}
+  critical-count:
+    description: "Critical findings reported by the scan"
+    value: ${{ steps.remmap-run.outputs.critical_count }}
+  high-count:
+    description: "High findings reported by the scan"
+    value: ${{ steps.remmap-run.outputs.high_count }}
 
 runs:
   using: "composite"
@@ -83,12 +104,18 @@ runs:
         REMMAP_IGNORE_RULES: ${{ inputs.ignore-rules }}
         REMMAP_EXCLUDE: ${{ inputs.exclude }}
         REMMAP_CONFIG: ${{ inputs.config }}
+        REMMAP_DIFF_BASE: ${{ inputs.diff-base }}
+        REMMAP_STAGED: ${{ inputs.staged }}
+        REMMAP_NO_INLINE_IGNORE: ${{ inputs.no-inline-ignore }}
       run: |
         set +e
         EXTRA_ARGS=()
         if [ -n "${REMMAP_BASELINE:-}" ]; then EXTRA_ARGS+=(--baseline "$REMMAP_BASELINE"); fi
         if [ -n "${REMMAP_IGNORE_RULES:-}" ]; then EXTRA_ARGS+=(--ignore-rule "$REMMAP_IGNORE_RULES"); fi
         if [ -n "${REMMAP_CONFIG:-}" ]; then EXTRA_ARGS+=(--config "$REMMAP_CONFIG"); fi
+        if [ -n "${REMMAP_DIFF_BASE:-}" ]; then EXTRA_ARGS+=(--diff "$REMMAP_DIFF_BASE"); fi
+        if [ "${REMMAP_STAGED:-false}" = "true" ]; then EXTRA_ARGS+=(--staged); fi
+        if [ "${REMMAP_NO_INLINE_IGNORE:-false}" = "true" ]; then EXTRA_ARGS+=(--no-inline-ignore); fi
         if [ -n "${REMMAP_EXCLUDE:-}" ]; then
           IFS=',' read -r -a _ex_arr <<< "$REMMAP_EXCLUDE"
           for _pat in "${_ex_arr[@]}"; do
@@ -117,6 +144,7 @@ runs:
             summary_status="$SUMMARY_EXIT"
           fi
           python3 "${GITHUB_ACTION_PATH}/scripts/pr_summary.py" "$summary_json" "$summary_status" >> "$GITHUB_STEP_SUMMARY"
+          python3 -c 'import json,sys; s=(json.load(open(sys.argv[1],encoding="utf-8")).get("summary") or {}); open(sys.argv[2],"a",encoding="utf-8").write(f"findings_count={int(s.get(\"total\",0))}\ncritical_count={int(s.get(\"critical\",0))}\nhigh_count={int(s.get(\"high\",0))}\n")' "$summary_json" "$GITHUB_OUTPUT" 2>/dev/null || true
         fi
         exit 0
 

@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any, Callable, TextIO
 
 from remmap import __version__
+from remmap.git_diff import filter_result_to_changed_files, get_changed_files
+from remmap.rules import RULES
 from remmap.frameworks import crosswalk_for_context, lookup_framework
 from remmap.models import Severity
 from remmap.doctor import run_doctor
@@ -734,6 +736,47 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "properties": {},
         },
     },
+    {
+        "name": "explain_rule",
+        "description": "Explain a RemMap security or optimization rule by ID, returning description, remediation guidance, OWASP/ATLAS/CWE mappings, and inline suppression syntax.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "rule_id": {
+                    "type": "string",
+                    "description": "RemMap rule ID (e.g. MCP001, SKL002, INF001, SNW001).",
+                },
+            },
+            "required": ["rule_id"],
+        },
+    },
+    {
+        "name": "scan_diff",
+        "description": "Scan only git-changed or staged files in a local repository path for fast PR and pre-commit security reviews.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Path to a local git repository (default: current directory).",
+                },
+                "base_ref": {
+                    "type": "string",
+                    "description": "Optional git base ref to diff against (e.g. main, HEAD~1). Defaults to working tree vs HEAD.",
+                },
+                "staged": {
+                    "type": "boolean",
+                    "description": "If true, scan only git-staged files (default: false).",
+                },
+                "min_severity": {
+                    "type": "string",
+                    "enum": ["critical", "high", "medium", "low", "info"],
+                    "description": "Minimum severity to include (default: medium).",
+                },
+            },
+            "required": ["path"],
+        },
+    },
 ]
 
 
@@ -794,6 +837,64 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any]
         cfg_p = default_watch_config_path()
         cfg = load_watch_config(cfg_p)
         return scrub_obj({"config_path": str(cfg_p), **cfg.to_dict()}), False
+
+    if name == "explain_rule":
+        rid = str(arguments.get("rule_id", "")).strip().upper()
+        if not rid:
+            return {"error": "Missing required argument: rule_id"}, True
+        rule = RULES.get(rid)
+        if rule is None:
+            close = [k for k in sorted(RULES) if rid in k or k.startswith(rid[:3])][:8]
+            return {"error": f"Unknown rule ID: {rid}", "suggestions": close}, True
+        return {
+            "rule_id": rule.rule_id,
+            "title": rule.title,
+            "scanner": rule.scanner,
+            "severity": rule.severity.value,
+            "description": rule.description,
+            "remediation": rule.remediation,
+            "cwe": list(rule.cwe),
+            "owasp_agentic": list(rule.owasp_agentic),
+            "owasp_mcp": list(rule.owasp_mcp),
+            "mitre_atlas": list(rule.mitre_atlas),
+            "tags": rule.tags,
+            "help_uri": rule.help_uri,
+            "inline_ignore": f"# remmap-ignore: {rule.rule_id} -- <reason>",
+        }, False
+
+    if name == "scan_diff":
+        path = str(arguments.get("path", ".")).strip() or "."
+        base_ref = arguments.get("base_ref")
+        staged = bool(arguments.get("staged", False))
+        min_sev = str(arguments.get("min_severity", "medium")).lower()
+        try:
+            git_root, changed = get_changed_files(
+                path,
+                base_ref=str(base_ref) if base_ref else None,
+                staged=staged,
+            )
+        except ValueError as exc:
+            return {"error": str(exc)}, True
+        if not changed:
+            return scrub_obj({
+                "target": path,
+                "git_root": str(git_root),
+                "changed_files": [],
+                "summary": {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0, "total": 0},
+                "findings": [],
+            }), False
+        res = scan_auto(path)
+        filter_result_to_changed_files(res, path, git_root, changed)
+        sev_rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}.get(min_sev, 2)
+        res.findings = [f for f in res.findings if f.severity.rank >= sev_rank]
+        return scrub_obj({
+            "target": res.target,
+            "git_root": str(git_root),
+            "changed_files": sorted(changed),
+            "summary": res.summary(),
+            "findings": [f.to_dict() for f in res.findings[:100]],
+            "errors": res.errors,
+        }), False
 
     return {"error": f"Unknown tool: {name}"}, True
 

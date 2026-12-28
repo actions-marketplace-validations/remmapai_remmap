@@ -8,11 +8,12 @@ from datetime import datetime, timezone
 from typing import Any
 
 from remmap import __version__
-from remmap.models import Finding, ScanResult, Severity
+from remmap.models import Finding, RuleMetadata, ScanResult, Severity
+from remmap.policy import finding_fingerprint
 from remmap.rules import RULES
 
 
-SUPPORTED_FORMATS = ("text", "json", "jsonl", "sarif", "ocsf", "markdown")
+SUPPORTED_FORMATS = ("text", "json", "jsonl", "sarif", "ocsf", "markdown", "gitlab", "ecs")
 
 
 def _finding_uid(finding: Finding) -> str:
@@ -64,6 +65,8 @@ def format_text(result: ScanResult) -> str:
             lines.append(f"  Evidence: {f.evidence}")
         if f.remediation:
             lines.append(f"  Fix:      {f.remediation}")
+    lines.append("")
+    lines.append("Tip: run 'remmap explain <RULE-ID>' for remediation details and framework mappings.")
     return "\n".join(lines) + "\n"
 
 
@@ -341,6 +344,170 @@ def format_markdown(result: ScanResult) -> str:
     return "\n".join(lines) + "\n"
 
 
+
+_GITLAB_SEVERITY = {
+    Severity.CRITICAL: "blocker",
+    Severity.HIGH: "critical",
+    Severity.MEDIUM: "major",
+    Severity.LOW: "minor",
+    Severity.INFO: "info",
+}
+
+
+def format_gitlab(result: ScanResult) -> str:
+    """Format findings as a GitLab Code Quality JSON report."""
+    ordered = sorted(
+        result.findings,
+        key=lambda f: (-f.severity.rank, f.rule_id, f.target, f.line),
+    )
+    items: list[dict[str, Any]] = []
+    for f in ordered:
+        rel_path = f.target.replace("\\", "/").lstrip("./")
+        items.append({
+            "description": f"{f.rule_id}: {f.title} - {f.message}",
+            "check_name": f.rule_id,
+            "fingerprint": finding_fingerprint(f),
+            "severity": _GITLAB_SEVERITY.get(f.severity, "info"),
+            "location": {
+                "path": rel_path,
+                "lines": {
+                    "begin": max(1, int(f.line or 1)),
+                },
+            },
+        })
+    return json.dumps(items, indent=2) + "\n"
+
+
+def format_ecs(result: ScanResult) -> str:
+    """Format findings as Elastic Common Schema (ECS 8.11.0) JSONL."""
+    ts = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    lines: list[str] = []
+    for f in result.findings:
+        rel_path = f.target.replace("\\", "/").lstrip("./")
+        doc: dict[str, Any] = {
+            "@timestamp": ts,
+            "ecs": {"version": "8.11.0"},
+            "event": {
+                "kind": "alert",
+                "category": ["configuration"],
+                "type": ["info"],
+                "module": "remmap",
+                "action": f"remmap.{result.subcommand}",
+                "severity": f.severity.ocsf_severity_id,
+            },
+            "rule": {
+                "id": f.rule_id,
+                "name": f.title,
+                "category": f.scanner,
+                "reference": f.help_uri or f"https://remmap.com/tools#rule-{f.rule_id.lower()}",
+            },
+            "file": {
+                "path": rel_path,
+                "line": max(1, int(f.line or 1)),
+            },
+            "message": f.message,
+            "remmap": {
+                "version": __version__,
+                "scanner": f.scanner,
+                "severity": f.severity.value,
+                "evidence": f.evidence,
+                "remediation": f.remediation,
+                "fingerprint": finding_fingerprint(f),
+                "cwe": list(f.cwe),
+                "owasp_agentic": list(f.owasp_agentic),
+                "owasp_mcp": list(f.owasp_mcp),
+                "mitre_atlas": list(f.mitre_atlas),
+            },
+        }
+        lines.append(json.dumps(doc, separators=(",", ":")))
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
+def format_rule_explanation(rule: RuleMetadata, fmt: str = "text") -> str:
+    """Render a detailed rule explanation in text, json, or markdown."""
+    inline_example = f"# remmap-ignore: {rule.rule_id} -- <reason>"
+    cli_example = f"remmap scan . --ignore-rule {rule.rule_id}"
+    if fmt == "json":
+        payload = {
+            "rule_id": rule.rule_id,
+            "title": rule.title,
+            "scanner": rule.scanner,
+            "severity": rule.severity.value,
+            "description": rule.description,
+            "remediation": rule.remediation,
+            "cwe": list(rule.cwe),
+            "owasp_agentic": list(rule.owasp_agentic),
+            "owasp_mcp": list(rule.owasp_mcp),
+            "mitre_atlas": list(rule.mitre_atlas),
+            "tags": rule.tags,
+            "help_uri": rule.help_uri,
+            "suppression": {
+                "inline": inline_example,
+                "cli": cli_example,
+            },
+        }
+        return json.dumps(payload, indent=2) + "\n"
+
+    if fmt == "markdown":
+        bt = chr(96)
+        lines = [
+            f"# {rule.rule_id}: {rule.title}",
+            "",
+            f"- **Severity:** {bt}{rule.severity.value.upper()}{bt}",
+            f"- **Scanner:** {bt}{rule.scanner}{bt}",
+            f"- **Reference:** {rule.help_uri}",
+        ]
+        if rule.owasp_agentic:
+            lines.append(f"- **OWASP Agentic:** {', '.join(rule.owasp_agentic)}")
+        if rule.owasp_mcp:
+            lines.append(f"- **OWASP MCP:** {', '.join(rule.owasp_mcp)}")
+        if rule.mitre_atlas:
+            lines.append(f"- **MITRE ATLAS:** {', '.join(rule.mitre_atlas)}")
+        if rule.cwe:
+            lines.append(f"- **CWE:** {', '.join(rule.cwe)}")
+        lines.extend([
+            "",
+            "## Description",
+            "",
+            rule.description,
+            "",
+            "## Remediation",
+            "",
+            rule.remediation,
+            "",
+            "## Suppression",
+            "",
+            f"- Inline comment: {bt}{inline_example}{bt}",
+            f"- CLI flag: {bt}{cli_example}{bt}",
+            "",
+        ])
+        return "\n".join(lines)
+
+    lines = [
+        f"{rule.rule_id} - {rule.title}",
+        f"Severity: {rule.severity.value.upper()} | Scanner: {rule.scanner}",
+        "",
+        "Description:",
+        f"  {rule.description}",
+        "",
+        "Remediation:",
+        f"  {rule.remediation}",
+        "",
+        "Framework Mappings:",
+        f"  OWASP Agentic: {', '.join(rule.owasp_agentic) if rule.owasp_agentic else 'None'}",
+        f"  OWASP MCP:     {', '.join(rule.owasp_mcp) if rule.owasp_mcp else 'None'}",
+        f"  MITRE ATLAS:   {', '.join(rule.mitre_atlas) if rule.mitre_atlas else 'None'}",
+        f"  CWE:           {', '.join(rule.cwe) if rule.cwe else 'None'}",
+        "",
+        "Suppression:",
+        f"  Inline: {inline_example}",
+        f"  CLI:    {cli_example}",
+        "",
+        f"Docs: {rule.help_uri}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def format_result(result: ScanResult, fmt: str) -> str:
     if fmt == "text":
         return format_text(result)
@@ -354,4 +521,8 @@ def format_result(result: ScanResult, fmt: str) -> str:
         return format_ocsf(result)
     if fmt == "markdown":
         return format_markdown(result)
+    if fmt == "gitlab":
+        return format_gitlab(result)
+    if fmt == "ecs":
+        return format_ecs(result)
     raise ValueError(f"Unsupported output format: {fmt}")

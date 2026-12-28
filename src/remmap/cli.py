@@ -12,12 +12,13 @@ from remmap import __version__
 from remmap.ai_optimize import run_ai_optimize
 from remmap.doctor import format_doctor_text, run_doctor
 from remmap.fixer import format_fix_text, run_fix
-from remmap.formatters import SUPPORTED_FORMATS, format_result
+from remmap.formatters import SUPPORTED_FORMATS, format_result, format_rule_explanation
+from remmap.git_diff import filter_result_to_changed_files, get_changed_files
 from remmap.init_cmd import format_init_text, run_init
 from remmap.mcp_server import run_stdio_server
 from remmap.models import Severity
 from remmap.policy import apply_policy, load_baseline, load_policy, write_baseline
-from remmap.rules import list_rules
+from remmap.rules import RULES, list_rules
 from remmap.runtime import (
     audit_runtime,
     benchmark_localhost_runtime,
@@ -109,6 +110,24 @@ def _add_common_flags(
         "--no-config",
         action="store_true",
         help="Disable auto-loading .remmap.toml and .remmapignore from the target directory.",
+    )
+    parser.add_argument(
+        "--no-inline-ignore",
+        action="store_true",
+        help="Disable inline 'remmap-ignore: <RULE-ID>' comment suppressions.",
+    )
+    parser.add_argument(
+        "--diff",
+        nargs="?",
+        const="HEAD",
+        default=None,
+        metavar="BASE_REF",
+        help="Only report findings in git-changed files (default: working tree vs HEAD, or pass a base ref like main).",
+    )
+    parser.add_argument(
+        "--staged",
+        action="store_true",
+        help="Only report findings in git-staged files (ideal for pre-commit checks).",
     )
 
 
@@ -245,6 +264,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--interval", type=int, default=None, help="Polling interval in seconds (min 10).")
     p_watch.add_argument("--retention", type=int, default=None, help="Local JSONL retention in days (min 1).")
     p_watch.add_argument("--ocsf-path", default=None, help="Custom local OCSF JSONL file path.")
+    p_watch.add_argument("--ecs-path", default=None, help="Optional local Elastic Common Schema (ECS 8.11) JSONL output path.")
     p_watch.add_argument("--config", default=None, help="Custom watch.toml config file path.")
     p_watch.add_argument("--home", default=None, help="Override ~/.remmap directory.")
     p_watch.add_argument("--target", default=".", help="Repository path to include in snapshot (default: .).")
@@ -276,7 +296,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_rules = sub.add_parser("rules", help="List built-in RemMap security & optimization rules and OWASP/ATLAS mappings.")
     p_rules.add_argument("--scanner", default=None, help="Filter rules by scanner name.")
+    p_rules.add_argument("--search", default=None, help="Filter rules by keyword, OWASP/ATLAS tag, or CWE.")
     p_rules.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    p_explain = sub.add_parser("explain", help="Show detailed description, remediation, framework mappings, and suppression syntax for a rule ID.")
+    p_explain.add_argument("rule_id", help="Rule ID to explain (e.g. MCP001, SKL002, INF001).")
+    p_explain.add_argument("-f", "--format", choices=("text", "json", "markdown"), default="text")
+    p_explain.add_argument("-o", "--output", default=None, help="Write output to a file path instead of stdout.")
 
     return parser
 
@@ -362,6 +388,8 @@ def _handle_watch(args: argparse.Namespace) -> int:
             cfg.retention_days = max(1, args.retention)
         if args.ocsf_path:
             cfg.ocsf_jsonl_path = str(Path(args.ocsf_path).expanduser())
+        if args.ecs_path:
+            cfg.ecs_jsonl_path = str(Path(args.ecs_path).expanduser())
         saved = save_watch_config(cfg, cfg_path, home_dir=args.home)
         if args.format == "json":
             sys.stdout.write(json.dumps({"config_path": str(saved), **cfg.to_dict()}, indent=2) + "\n")
@@ -423,8 +451,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.format = args.format or "text"
         args.fail_on = args.fail_on or "none"
 
+    if args.subcommand == "explain":
+        rid = args.rule_id.strip().upper()
+        rule = RULES.get(rid)
+        if rule is None:
+            close = [k for k in sorted(RULES) if rid in k or k.startswith(rid[:3])][:8]
+            hint = f" Did you mean: {', '.join(close)}?" if close else ""
+            sys.stderr.write(f"Unknown rule ID: {args.rule_id}.{hint}\n")
+            return 2
+        rendered = format_rule_explanation(rule, args.format)
+        _write_output(rendered, args.output)
+        return 0
+
     if args.subcommand == "rules":
         rules = list_rules(args.scanner)
+        if args.search:
+            q = args.search.strip().lower()
+            rules = [
+                r for r in rules
+                if q in r.rule_id.lower()
+                or q in r.title.lower()
+                or q in r.description.lower()
+                or q in r.scanner.lower()
+                or any(q in t.lower() for t in r.tags)
+            ]
         if args.format == "json":
             data = [
                 {
@@ -546,8 +596,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = scan_site(args.url)
         policy_target = "."
     else:
+        diff_ref = getattr(args, "diff", None)
+        staged_only = bool(getattr(args, "staged", False))
+        changed_ctx = None
+        if diff_ref is not None or staged_only:
+            try:
+                changed_ctx = get_changed_files(
+                    args.target,
+                    base_ref=diff_ref,
+                    staged=staged_only,
+                )
+            except ValueError as exc:
+                sys.stderr.write(f"Git diff error: {exc}\n")
+                return 2
         result = dispatch[args.subcommand](args.target)
         policy_target = args.target
+        if changed_ctx is not None:
+            git_root, changed_files = changed_ctx
+            filter_result_to_changed_files(result, args.target, git_root, changed_files)
 
     try:
         policy = load_policy(
@@ -557,6 +623,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             cli_ignore_rules=getattr(args, "ignore_rule", []) or [],
             cli_exclude=getattr(args, "exclude", []) or [],
             cli_baseline=getattr(args, "baseline", None),
+            inline_ignore=False if getattr(args, "no_inline_ignore", False) else None,
         )
         baseline_fps: set[str] = set()
         if policy.baseline_path and not getattr(args, "write_baseline", None):
@@ -566,11 +633,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     if getattr(args, "write_baseline", None):
-        apply_policy(result, policy, baseline_fps=set())
+        apply_policy(result, policy, baseline_fps=set(), target_root=policy_target)
         count = write_baseline(result, args.write_baseline)
         sys.stderr.write(f"Wrote {count} finding(s) to baseline: {args.write_baseline}\n")
     else:
-        apply_policy(result, policy, baseline_fps=baseline_fps)
+        apply_policy(result, policy, baseline_fps=baseline_fps, target_root=policy_target)
 
     effective_fail_on = args.fail_on
     if effective_fail_on == "none" and policy.fail_on:

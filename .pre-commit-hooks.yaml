@@ -34,3 +34,11 @@
   language: python
   pass_filenames: false
   always_run: true
+
+- id: remmap-staged
+  name: RemMap Fast Staged-Files Security Scan
+  description: Scan only git-staged files for AI, MCP, skill, ML model, IaC, and Snowflake security issues.
+  entry: remmap scan --staged --fail-on high .
+  language: python
+  pass_filenames: false
+  always_run: true

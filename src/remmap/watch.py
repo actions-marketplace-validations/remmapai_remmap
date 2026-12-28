@@ -77,6 +77,7 @@ class WatchConfig:
     macos_logs: list[str] = field(default_factory=lambda: ["unified_log"])
     custom_paths: list[str] = field(default_factory=list)
     ocsf_jsonl_path: str = ""
+    ecs_jsonl_path: str = ""
     local_syslog: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -96,6 +97,7 @@ class WatchConfig:
             },
             "output": {
                 "ocsf_jsonl_path": self.ocsf_jsonl_path,
+                "ecs_jsonl_path": self.ecs_jsonl_path,
                 "local_syslog": self.local_syslog,
             },
         }
@@ -196,6 +198,8 @@ def load_watch_config(config_path: str | Path | None = None, *, home_dir: str | 
     if isinstance(out, dict):
         if isinstance(out.get("ocsf_jsonl_path"), str) and out["ocsf_jsonl_path"].strip():
             cfg.ocsf_jsonl_path = str(Path(out["ocsf_jsonl_path"]).expanduser())
+        if isinstance(out.get("ecs_jsonl_path"), str) and out["ecs_jsonl_path"].strip():
+            cfg.ecs_jsonl_path = str(Path(out["ecs_jsonl_path"]).expanduser())
         cfg.local_syslog = bool(out.get("local_syslog", cfg.local_syslog))
 
     return cfg
@@ -229,6 +233,7 @@ def save_watch_config(cfg: WatchConfig, config_path: str | Path | None = None, *
             "",
             "[watch.output]",
             f"ocsf_jsonl_path = {json.dumps(cfg.ocsf_jsonl_path)}",
+            f"ecs_jsonl_path = {json.dumps(cfg.ecs_jsonl_path)}",
             f"local_syslog = {'true' if cfg.local_syslog else 'false'}",
             "",
         ]
@@ -297,6 +302,40 @@ def _build_ocsf_event(
         },
     }
     return scrub_obj(ev) if strip_secrets else ev
+
+
+
+def _ocsf_to_ecs_event(ev: dict[str, Any]) -> dict[str, Any]:
+    """Convert a local RemMap Watch OCSF event to Elastic Common Schema 8.11.0."""
+    ts = ev.get("time_dt") or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    finding_info = ev.get("finding_info") if isinstance(ev.get("finding_info"), dict) else {}
+    unmapped = ev.get("unmapped") if isinstance(ev.get("unmapped"), dict) else {}
+    doc: dict[str, Any] = {
+        "@timestamp": ts,
+        "ecs": {"version": "8.11.0"},
+        "event": {
+            "kind": "event",
+            "category": ["configuration"],
+            "type": ["change"],
+            "module": "remmap.watch",
+            "action": str(unmapped.get("watch_category") or ev.get("activity_name") or "watch"),
+            "severity": int(ev.get("severity_id", 1)),
+        },
+        "rule": {
+            "id": str(finding_info.get("uid") or "REM-WATCH"),
+            "name": str(finding_info.get("title") or ev.get("message") or "RemMap Watch Event"),
+        },
+        "message": str(ev.get("message") or finding_info.get("title") or ""),
+        "remmap": {
+            "watch_category": unmapped.get("watch_category"),
+            "severity": ev.get("severity"),
+            "ocsf_class_uid": ev.get("class_uid"),
+            "details": unmapped,
+        },
+    }
+    if isinstance(unmapped.get("path"), str) and unmapped["path"]:
+        doc["file"] = {"path": unmapped["path"]}
+    return doc
 
 
 def _emit_local_syslog(events: list[dict[str, Any]], *, fallback_path: Path | None = None) -> str | None:
@@ -580,6 +619,17 @@ def run_watch_once(
 
     pruned = _prune_old_jsonl(ocsf_path, cfg.retention_days)
     _cap_jsonl_size(ocsf_path, max_bytes=8 * 1024 * 1024)
+
+    ecs_written = 0
+    if cfg.ecs_jsonl_path:
+        ecs_path = Path(cfg.ecs_jsonl_path).expanduser()
+        ecs_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(ecs_path, "a", encoding="utf-8") as efh:
+            for ev in events:
+                efh.write(json.dumps(_ocsf_to_ecs_event(ev), separators=(",", ":")) + "\n")
+                ecs_written += 1
+        _prune_old_jsonl(ecs_path, cfg.retention_days)
+        _cap_jsonl_size(ecs_path, max_bytes=8 * 1024 * 1024)
     state_path.write_text(json.dumps(new_state, indent=2) + "\n", encoding="utf-8")
 
     syslog_warn: str | None = None
@@ -592,6 +642,8 @@ def run_watch_once(
         "events_written": len(events),
         "events_pruned": pruned,
         "ocsf_jsonl_path": str(ocsf_path),
+        "ecs_jsonl_path": cfg.ecs_jsonl_path or None,
+        "ecs_events_written": ecs_written,
         "local_syslog": cfg.local_syslog,
         "syslog_warning": syslog_warn,
         "os_logs_read": log_summary.sources_read,
