@@ -32,8 +32,8 @@ from remmap.scanners.xmcp import sanitize_xmcp_headers, scan_xmcp, scan_xmcp_liv
 
 def test_v0120_version_rules_modules_and_mcp_tools() -> None:
     assert __version__ == "0.14.0"
-    assert len(RULES) == 864
-    assert len(MODULES) == 9
+    assert len(RULES) == 880
+    assert len(MODULES) == 10
 
     summary = {m["name"]: m for m in list_modules_summary()}
     assert summary["ai-security"]["rule_count"] == 253
@@ -63,7 +63,7 @@ def test_v0120_version_rules_modules_and_mcp_tools() -> None:
     tools_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
     assert tools_resp is not None
     tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
-    assert len(tool_names) == 24
+    assert len(tool_names) == 25
     assert "audit_ai_security" in tool_names
     assert "guard_check" in tool_names
 

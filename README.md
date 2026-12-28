@@ -148,6 +148,18 @@ Ready-to-run Snowflake SQL templates in [`integrations/snowflake/`](integrations
 
 [RemMap for VS Code](https://github.com/remmapai/remmap-vscode) shows inline diagnostics from the installed remmap CLI in VS Code and compatible editors. It is available on [Open VSX](https://open-vsx.org/extension/remmapai/remmap-vscode) (v0.6.0), and the `.vsix` package is on [GitHub Releases](https://github.com/remmapai/remmap-vscode/releases).
 
+## Dependency & Package Supply-Chain Module (`deps`)
+
+Audit npm/Node, Python, Rust, and Go manifests, lockfiles, and registry configs (`DEP001`–`DEP016`) offline, or enable opt-in passive HTTPS [OSV.dev](https://osv.dev) CVE/GHSA lookups with `--live`:
+
+```bash
+remmap deps .                        # Offline SCA & supply-chain audit
+remmap deps . --live -f sarif        # Add passive OSV.dev CVE checks with SARIF 2.1.0 output
+remmap scan . --modules deps         # Run only the deps module inside unified scan
+```
+
+Covers lifecycle install-script malware (`DEP001`), dependency confusion (`DEP002`), floating versions (`DEP003`), plaintext HTTP registries (`DEP004`), unpinned Git deps (`DEP005`), lockfile integrity hashes (`DEP006`–`DEP007`), missing lockfiles (`DEP008`), typosquatting/slopsquatting (`DEP009`), disabled TLS verification (`DEP010`), unverified tarballs/path traversal (`DEP011`), lockfile drift (`DEP012`), AI/MCP/ML safe version floors (`DEP013`), redacted registry credential leaks (`DEP014`), and live OSV.dev advisories (`DEP015`–`DEP016`). Also exposed via the `audit_deps` MCP tool. See [docs/DEPS_MODULE.md](docs/DEPS_MODULE.md).
+
 ## Pre-commit
 
 ```yaml

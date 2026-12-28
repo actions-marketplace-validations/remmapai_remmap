@@ -1,5 +1,5 @@
 name: "RemMap AI Security Scan"
-description: "Unified AI, MCP, agent, infrastructure, and network security scanner (864 rules, 9 modules) with SARIF, OCSF, ECS, CEF, LEEF, and PR Summary output."
+description: "Unified AI, MCP, agent, infrastructure, network, and dependency SCA security scanner (880 rules, 10 modules) with SARIF, OCSF, ECS, CEF, LEEF, and PR Summary output."
 author: "RemMap"
 branding:
   icon: "shield"
@@ -63,7 +63,7 @@ inputs:
     required: false
     default: "false"
   modules:
-    description: "Optional comma-separated modules to enable for the scan subcommand (ai-security, finops, redteam, compliance, infra, network, supply-chain, secrets, runtime)"
+    description: "Optional comma-separated modules to enable for the scan subcommand (ai-security, finops, redteam, compliance, infra, network, supply-chain, deps, secrets, runtime)"
     required: false
     default: ""
   disable-modules:

@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added — Flagship `deps` Module (880 Rules, 10 Modules, 25 MCP Tools)
+- **Dependency & Package Supply-Chain Security Module (`deps`, `DEP001`–`DEP016`)**: Zero-dependency SCA auditor for npm/Node (`package.json`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `.npmrc`), Python (`requirements*.txt`, `pyproject.toml`, `uv.lock`, `poetry.lock`, `setup.py`, `pip.conf`, `uv.toml`), Rust (`Cargo.toml`, `Cargo.lock`), and Go (`go.mod`, `go.sum`).
+- **Offline Supply-Chain Attack Detection**: Lifecycle install-script malware (`DEP001`), dependency confusion (`DEP002`), unpinned/floating versions (`DEP003`), plaintext HTTP URLs (`DEP004`), unpinned VCS/Git dependencies (`DEP005`), missing/weak lockfile integrity hashes (`DEP006`–`DEP007`), missing lockfiles (`DEP008`), edit-distance-1 typosquatting/slopsquatting (`DEP009`), disabled TLS verification (`DEP010`), unverified remote tarballs & path traversal (`DEP011`), legacy lockfiles & manifest drift (`DEP012`), AI/MCP/ML safe version floors (`DEP013`), and `[REDACTED]` registry credential leak detection (`DEP014`).
+- **Opt-In Passive OSV.dev CVE Lookups (`--live`, `DEP015`–`DEP016`)**: Batched read-only HTTPS queries against `https://api.osv.dev/v1/querybatch` with strict SSRF protection blocking private, loopback, link-local, metadata, and CGNAT addresses.
+- **CLI, CI, SARIF/OCSF & MCP Integration**: Added `remmap deps <path> [--live] [--osv-url ...]`, `--modules deps` / `--disable-modules deps` support, native SARIF 2.1.0 & OCSF 1.3.0 formatting, `enterprise` profile inclusion, `action.yml` module documentation, `docs/DEPS_MODULE.md`, and the `audit_deps` MCP tool (25th MCP tool).
+
 ## [0.14.0] - 2026-12-28
 
 ### Added — Wave 4 Full Consolidation (864 Rules, 9 Modules, 24 MCP Tools)

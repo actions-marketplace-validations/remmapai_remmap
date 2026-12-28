@@ -67,6 +67,7 @@ from remmap.scanners.schema_audit import scan_schema, scan_schema_url
 from remmap.scanners.crawl_log import export_crawl_waf, scan_crawl_log
 from remmap.scanners.telemetry import scan_telemetry, scrub_telemetry_text
 from remmap.scanners.triage import list_triage_checklists, render_triage_checklist, scan_triage
+from remmap.scanners.deps import DEFAULT_OSV_BATCH_URL, scan_deps, scan_deps_live
 from remmap.crosswalk import (
     audit_regulatory_citations,
     load_drift_report,
@@ -250,12 +251,15 @@ def build_parser() -> argparse.ArgumentParser:
         ("telemetry-lint", "Audit OpenTelemetry GenAI configs & JSONL agent logs for PII/secrets (TL000-TL108)."),
         ("triage", "Safe read-only first-responder cyber triage snapshot validator & checklists (TRI001-TRI018)."),
         ("guard", "Inspect prompt or tool-output text/files with deterministic local runtime guardrails (RG-INJ/EXF/STR/OBF/CLS)."),
+        ("deps", "Audit package manifests, lockfiles & registry configs for SCA/supply-chain risks, or live OSV.dev CVEs with --live (DEP001-DEP016)."),
     ]
     for name, help_text in path_commands:
         p = sub.add_parser(name, help=help_text)
         p.add_argument("target", nargs="?", default=".", help="File, directory, or live host/domain/prefix with --live (default: .).")
-        if name in {"dns", "dnssec", "tls", "rpki", "a2a", "mcp-auth", "xmcp", "mcp-conformance", "mcp-monitor", "llms-lint", "schema-audit"}:
+        if name in {"dns", "dnssec", "tls", "rpki", "a2a", "mcp-auth", "xmcp", "mcp-conformance", "mcp-monitor", "llms-lint", "schema-audit", "deps"}:
             p.add_argument("--live", action="store_true", help="Run SSRF-protected live network check (offline by default).")
+        if name == "deps":
+            p.add_argument("--osv-url", default=DEFAULT_OSV_BATCH_URL, help="HTTPS OSV.dev batch API URL for --live CVE lookup.")
         if name == "dnssec":
             p.add_argument("--resolver", default=DEFAULT_DOH_RESOLVER, help="HTTPS DoH resolver URL for --live.")
             p.add_argument("--dane-port", type=int, default=None, help="Optional TCP port for TLSA/DANE check.")
@@ -1006,6 +1010,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "triage": (lambda t: scan_triage(t, ioc_paths=getattr(args, "iocs", []))),
         "guard": (lambda t: scan_guard_text(Path(t).read_text(encoding="utf-8", errors="replace"), target_label=str(t)) if Path(t).is_file() else scan_guard_text(str(t), target_label="<cli>")),
         "redteam": scan_redteam,
+        "deps": (lambda t: scan_deps_live(t, osv_url=getattr(args, "osv_url", DEFAULT_OSV_BATCH_URL)) if getattr(args, "live", False) else scan_deps(t)),
     }
 
     if args.subcommand == "site":

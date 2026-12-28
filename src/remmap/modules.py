@@ -59,6 +59,12 @@ MODULES: dict[str, RemMapModule] = {
         scanners=("sbom", "license"),
         category="Supply Chain",
     ),
+    "deps": RemMapModule(
+        name="deps",
+        description="Dependency & package supply-chain security (SCA): lockfile integrity, lifecycle install scripts, dependency confusion, typosquatting, credential redaction, AI/MCP SDK floors, and opt-in passive OSV.dev CVE checks.",
+        scanners=("deps",),
+        category="Supply Chain",
+    ),
     "secrets": RemMapModule(
         name="secrets",
         description="Git-history secret leak detection with mandatory [REDACTED] output protection.",
@@ -75,7 +81,7 @@ MODULES: dict[str, RemMapModule] = {
 
 PROFILES: dict[str, tuple[str, ...]] = {
     "agent": ("ai-security", "finops", "redteam"),
-    "enterprise": ("ai-security", "infra", "supply-chain", "secrets", "compliance", "network"),
+    "enterprise": ("ai-security", "infra", "supply-chain", "deps", "secrets", "compliance", "network"),
     "network": ("network", "infra"),
     "full": tuple(MODULES.keys()),
 }

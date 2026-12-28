@@ -30,7 +30,7 @@ from remmap.scanners.triage import list_triage_checklists, render_triage_checkli
 
 
 def test_wave4_rule_catalog_and_modules():
-    assert len(RULES) == 864
+    assert len(RULES) == 880
     for expected in ("LLMS001", "LLMS026", "SCH001", "SCH029", "ACL001", "ACL021", "TRI001", "TRI018", "TL000", "TL001", "TL108", "CW001", "CW006", "CRA001", "CRA006"):
         assert expected in RULES, f"Missing rule {expected}"
     mods = {m["name"]: m for m in list_modules_summary()}
@@ -205,7 +205,7 @@ def test_security_packs_cli_and_mcp(tmp_path: Path, capsys):
     assert "LLMS026" in capsys.readouterr().out
 
     # MCP checks (24 tools)
-    assert len(MCP_TOOLS) == 24
+    assert len(MCP_TOOLS) == 25
     resp = handle_jsonrpc_message(
         {
             "jsonrpc": "2.0",
