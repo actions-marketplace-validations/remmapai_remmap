@@ -1,6 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [0.15.0] - 2026-12-28
+
+### Fixed — Weekly Ecosystem Benchmark Precision & Stability
+- **DNS JSON Snapshot Resilience (`dns`)**: Gracefully handle JSONC (comments/trailing commas) and malformed JSON files instead of raising an unhandled `JSONDecodeError` during repository scans.
+- **License Audit Precision (`LIC009`, `LIC016`)**: Skip empty-license warnings on dependency lists and lockfiles that structurally omit license metadata (`requirements*.txt`, `uv.lock`, `poetry.lock`, `Cargo.lock`, `go.mod`, `go.sum`, `yarn.lock`, `pnpm-lock.yaml`, `Pipfile.lock`, and non-root `pyproject.toml` dependencies), and honor SPDX `OR` disjunctions (such as `MIT OR GPL-3.0-or-later`) in copyleft propagation checks.
+- **MCP Scanner Precision (`MCP007`, `MCP021`, `MCP022`, `MCP028`)**: Skip value-taking CLI flags (`--prefix`, `--from`, `--with`, etc.) and recognize pinned `.whl` wheels in `npx`/`uvx`/`pipx` checks; ignore negated safety guardrails (such as `"Do not include secrets"`) in covert-exfiltration matching; exclude test, example, fixture, and documentation source files from duplicate-tool-name shadowing checks; and require IoT/MQTT/CoAP context before flagging a generic `topic` parameter.
+- **Firewall, Telemetry & Model Scanner Precision (`FW022`, `TL001`–`TL003`, `MDL001`)**: Filter directory firewall scans through `is_firewall_file()` so non-firewall `.txt`/`.conf` files are skipped; restrict telemetry config auditing to config/env file extensions (excluding Markdown docs and test/source files); and require a verified pickle protocol before flagging legacy raw `.bin` assets.
+- **Container & CI/CD Precision (`CTR005`, `CI008`)**: Recognize hyphenated and integration-test placeholder values (`your-api-key-here`, `integration-test-*`) in container environment checks, and allow CI commands that pipe secrets directly to non-logging consumers (`gpg`, `docker login`, `openssl`, etc.) or redirect into `.env` files.
+- **Regression Suite**: Added 12 new unit regression tests (`508` passing tests total).
 
 ### Added — Flagship `deps` Module (880 Rules, 10 Modules, 25 MCP Tools)
 - **Dependency & Package Supply-Chain Security Module (`deps`, `DEP001`–`DEP016`)**: Zero-dependency SCA auditor for npm/Node (`package.json`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `.npmrc`), Python (`requirements*.txt`, `pyproject.toml`, `uv.lock`, `poetry.lock`, `setup.py`, `pip.conf`, `uv.toml`), Rust (`Cargo.toml`, `Cargo.lock`), and Go (`go.mod`, `go.sum`).
