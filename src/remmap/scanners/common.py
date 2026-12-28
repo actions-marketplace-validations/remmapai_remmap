@@ -31,6 +31,19 @@ SKIP_DIRS = {
 
 MAX_TEXT_BYTES = 5 * 1024 * 1024  # 5 MB safety guard per text file
 
+# Test fixtures and testdata hold planted or adversarial inputs, not deployed configuration.
+FIXTURE_DIR_NAMES = frozenset({
+    "fixture",
+    "fixtures",
+    "__fixtures__",
+    "testdata",
+    "test_data",
+    "test-data",
+    "testfixtures",
+    "test_fixtures",
+    "test-fixtures",
+})
+
 # Tailscale CGNAT (100.64.0.0/10) and IPv6 ULA Tailscale prefix (fd7a:115c:a1e0::/48)
 _TAILSCALE_V4 = ipaddress.ip_network("100.64.0.0/10")
 _TAILSCALE_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
@@ -53,8 +66,24 @@ SECRET_PATTERNS = [
 ]
 
 
+def is_fixture_path(path: str | Path, root: str | Path | None = None) -> bool:
+    """True when a path sits under a test fixture or testdata directory.
+
+    Only directories below the scan root count, so scanning a fixtures folder
+    directly still audits its files.
+    """
+    p = Path(path)
+    parts = p.parts
+    if root is not None:
+        try:
+            parts = p.relative_to(Path(root)).parts
+        except ValueError:
+            pass
+    return any(part.lower() in FIXTURE_DIR_NAMES for part in parts[:-1])
+
+
 def iter_files(target: str | Path) -> list[Path]:
-    """Walk target file or directory, skipping noisy VCS/dependency folders."""
+    """Walk target file or directory, skipping noisy VCS/dependency and test fixture folders."""
     root = Path(target)
     if not root.exists():
         return []
@@ -62,7 +91,7 @@ def iter_files(target: str | Path) -> list[Path]:
         return [root]
     collected: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and d.lower() not in FIXTURE_DIR_NAMES)
         for fn in sorted(filenames):
             collected.append(Path(dirpath) / fn)
     return collected
@@ -109,6 +138,44 @@ def rel_target(path: Path, base: str | Path) -> str:
         return path.as_posix()
 
 
+# Placeholder markers that documentation and templates use instead of a real credential.
+_PLACEHOLDER_SEGMENT_RE = re.compile(
+    r"(?:^|[\s\-_.:/=\"'(<\[])(?:your|example|placeholder|changeme|dummy|sample|fake|redacted|todo|x{3,})"
+    r"(?=$|[\s\-_.:/=\"')>\]])",
+    re.IGNORECASE,
+)
+_PLACEHOLDER_HERE_RE = re.compile(r"(?:^|[\s\-_.])here[\"')>\s]*$", re.IGNORECASE)
+_PLACEHOLDER_PREFIX_RE = re.compile(
+    r"^(?:your|replace|changeme|change[-_]me|example|placeholder|dummy|fake|sample|insert|paste|enter|put|add)[-_ ]",
+    re.IGNORECASE,
+)
+
+
+def is_placeholder_secret(value: str) -> bool:
+    """True for placeholder credentials such as YOUR_KEY, um_YOUR_KEY, xoxb-YOUR-TOKEN-HERE, or sk-example-token.
+
+    Recognizes YOUR_..., ..._HERE, and example/placeholder markers anywhere in the value,
+    including after a credential prefix (um_, xoxb-, sk-) or a "Bearer " scheme.
+    """
+    raw = (value or "").strip().strip("'\"")
+    if not raw:
+        return True
+    token = raw[7:].strip() if raw.lower().startswith("bearer ") else raw
+    if not token or token.startswith("$") or (token.startswith("<") and token.endswith(">")):
+        return True
+    if "<" in token and ">" in token:
+        return True
+    if _PLACEHOLDER_PREFIX_RE.match(token):
+        return True
+    if _PLACEHOLDER_SEGMENT_RE.search(token):
+        return True
+    if _PLACEHOLDER_HERE_RE.search(token):
+        return True
+    if token.endswith("...") or token.endswith("\u2026"):
+        return True
+    return False
+
+
 def has_hardcoded_secret(text: str) -> re.Match[str] | None:
     """Return first high-confidence hardcoded secret match, if any."""
     for pat in SECRET_PATTERNS:
@@ -116,6 +183,21 @@ def has_hardcoded_secret(text: str) -> re.Match[str] | None:
         if m:
             return m
     return None
+
+
+def first_real_secret(text: str, skip=None) -> re.Match[str] | None:
+    """Return the first hardcoded secret match that is not a placeholder and not rejected by skip(match)."""
+    best = None
+    for pat in SECRET_PATTERNS:
+        for m in pat.finditer(text):
+            if is_placeholder_secret(m.group(0)):
+                continue
+            if skip is not None and skip(m):
+                continue
+            if best is None or m.start() < best.start():
+                best = m
+            break
+    return best
 
 
 def is_blocked_ip(ip_str: str) -> bool:

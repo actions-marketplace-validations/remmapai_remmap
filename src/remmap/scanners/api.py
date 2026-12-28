@@ -13,6 +13,7 @@ from remmap.rules import make_finding
 from remmap.scanners.common import (
     deduplicate_findings,
     has_hardcoded_secret,
+    is_placeholder_secret,
     iter_files,
     line_number_for_offset,
     line_snippet,
@@ -27,6 +28,33 @@ _SIG_HEADER_RE = re.compile(r"(?:signature|hmac|x-hub-signature|x-webhook-signat
 
 _ID_PARAM_NAME_RE = re.compile(r"(?:^|_)(?:id|ids|uuid|guid)$", re.IGNORECASE)
 _ID_DESC_RE = re.compile(r"\b(?:id|identifier|uuid)\b", re.IGNORECASE)
+
+
+_FETCH_HINT_RE = re.compile(
+    r"\b(?:fetch|proxy|download|retrieve|load|import|preview|unfurl|screenshot|crawl|scrape|forward|redirect|callback|request\s+the|ssrf)\b",
+    re.IGNORECASE,
+)
+_FILTER_HINT_RE = re.compile(
+    r"\b(?:filter|filters|filtered|filtering|part\s+of|substring|contains|containing|match(?:es|ing)?|search|narrow|list)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_get_filter_param(method: str, p_str: str, op: dict[str, Any], prm: dict) -> bool:
+    """A GET query parameter that filters a list by URL text is not fetched by the server."""
+    if method != "get" or str(prm.get("in", "")).lower() != "query":
+        return False
+    blob = " ".join(
+        str(x or "")
+        for x in (op.get("operationId"), op.get("summary"), op.get("description"), prm.get("description"), p_str)
+    )
+    if _FETCH_HINT_RE.search(blob):
+        return False
+    param_desc = str(prm.get("description") or "")
+    if _FILTER_HINT_RE.search(param_desc):
+        return True
+    op_meta = " ".join(str(op.get(k) or "") for k in ("operationId", "summary"))
+    return bool(re.search(r"\b(?:list|search|find|query)\w*", op_meta, re.IGNORECASE))
 
 
 def _is_identifier_param(prm: dict, pname: str) -> bool:
@@ -90,7 +118,7 @@ def _first_real_api_secret(text: str):
     best = None
     for pat in SECRET_PATTERNS:
         for m in pat.finditer(text):
-            if _sequential_example_token(m.group(0)):
+            if _sequential_example_token(m.group(0)) or is_placeholder_secret(m.group(0)):
                 continue
             if best is None or m.start() < best.start():
                 best = m
@@ -107,12 +135,16 @@ _YAML_SPEC_VER_RE = re.compile(
 _JSON_SPEC_VER_RE = re.compile(
     r'(?:"openapi"\s*:\s*"3\.\d+|"swagger"\s*:\s*"2\.\d+)'
 )
-_WEBHOOK_MGMT_RE = re.compile(
-    r"\b(?:create|register|subscribe|add|manage|update|rotate|test|list|delete|remove|configure|setup|provision)\w*",
-    re.IGNORECASE,
-)
 _WEBHOOK_RECV_RE = re.compile(
     r"\b(?:receive|ingest|handle|incoming|deliver(?:y|ies)?|inbound|callback|event(?:s)?)\b",
+    re.IGNORECASE,
+)
+_WEBHOOK_MGMT_RE = re.compile(
+    r"\b(?:create|register|subscribe|add|manage|update|rotate|renew|regenerate|refresh|test|list|delete|remove|configure|setup|provision)\w*",
+    re.IGNORECASE,
+)
+_WEBHOOK_SUBRESOURCE_RE = re.compile(
+    r"webhooks?/\{[^/}]+\}/(?:secrets?|rotate|renew|signing[-_]?secret|deliveries|attempts|logs|events|test|ping)\b",
     re.IGNORECASE,
 )
 _WEBHOOK_REG_FIELDS = {"url", "callback_url", "callbackurl", "target_url", "targeturl", "webhook_url", "webhookurl", "endpoint"}
@@ -138,6 +170,9 @@ def _is_webhook_registration_endpoint(p_str: str, op: dict[str, Any], paths: dic
     desc = str(op.get("description") or "")
     meta = f"{op_id} {summary}"
     if _WEBHOOK_MGMT_RE.search(meta) and not _WEBHOOK_RECV_RE.search(meta):
+        return True
+    # Sub-resources of one webhook (/{id}/secret, /{id}/rotate, /{id}/deliveries) manage it; they do not receive events.
+    if _WEBHOOK_SUBRESOURCE_RE.search(p_str):
         return True
     # REST collection pattern: POST /webhooks with sibling GET /webhooks or /webhooks/{id}
     norm = p_str.rstrip("/")
@@ -223,7 +258,7 @@ def _first_real_api_secret_in_yaml(text: str):
     best = None
     for pat in SECRET_PATTERNS:
         for m in pat.finditer(text):
-            if _sequential_example_token(m.group(0)):
+            if _sequential_example_token(m.group(0)) or is_placeholder_secret(m.group(0)):
                 continue
             if m.group(0).startswith("-----BEGIN") and _in_yaml_example_block(text, m.start()):
                 continue
@@ -317,7 +352,7 @@ def _audit_openapi_json(spec: dict[str, Any], rel: str, raw_text: str) -> list[F
                         pname = str(prm.get("name", ""))
                         if str(prm.get("in", "")).lower() == "header" and _SIG_HEADER_RE.search(pname):
                             has_sig_header = True
-                        if _URL_PARAM_RE.search(pname) and not _is_identifier_param(prm, pname):
+                        if _URL_PARAM_RE.search(pname) and not _is_identifier_param(prm, pname) and not _is_get_filter_param(ml, p_str, op, prm):
                             schema = prm.get("schema") or {}
                             if isinstance(schema, dict) and not schema.get("pattern") and not schema.get("enum"):
                                 findings.append(

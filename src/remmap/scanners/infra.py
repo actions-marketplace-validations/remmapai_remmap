@@ -9,6 +9,7 @@ from remmap.models import Finding, ScanResult
 from remmap.rules import make_finding
 from remmap.scanners.common import (
     deduplicate_findings,
+    first_real_secret,
     has_hardcoded_secret,
     iter_files,
     line_number_for_offset,
@@ -60,11 +61,54 @@ def _in_env_mapping(text: str, offset: int) -> bool:
     return False
 
 
+# Source, test, and document extensions are never Dockerfiles, e.g. dockerfile.test.ts.
+_NON_DOCKERFILE_SUFFIXES = frozenset({
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".py", ".rb", ".go", ".rs",
+    ".java", ".kt", ".cs", ".php", ".sh", ".md", ".json", ".yml", ".yaml", ".toml", ".txt",
+    ".snap", ".lock",
+})
+
+
 def _is_dockerfile(path: Path) -> bool:
     name_l = path.name.lower()
     if name_l.endswith(".dockerignore") or name_l == "dockerignore":
         return False
-    return name_l == "dockerfile" or name_l.startswith("dockerfile.") or name_l.endswith(".dockerfile")
+    if path.suffix.lower() in _NON_DOCKERFILE_SUFFIXES:
+        return False
+    if name_l in ("dockerfile", "containerfile"):
+        return True
+    if name_l.endswith(".dockerfile") or name_l.endswith(".containerfile"):
+        return True
+    # dockerfile.<variant> such as Dockerfile.prod; a second extension means a different file type.
+    for prefix in ("dockerfile.", "containerfile."):
+        if name_l.startswith(prefix):
+            variant = name_l[len(prefix):]
+            return bool(variant) and "." not in variant
+    return False
+
+
+_SECRET_SEARCH_CMD_RE = re.compile(
+    r"\b(?:grep|egrep|fgrep|rg|ag|ack|sed|awk)\b|--exclude|--include|\bre\.compile\b|\bpattern\b",
+    re.IGNORECASE,
+)
+
+
+def _secret_match_is_search_pattern(text: str, m: re.Match[str]) -> bool:
+    """A CI secret-check step that greps for '-----BEGIN PRIVATE KEY-----' holds a search pattern, not a key."""
+    line_start = text.rfind("\n", 0, m.start()) + 1
+    line_end = text.find("\n", m.end())
+    line = text[line_start: line_end if line_end >= 0 else len(text)]
+    if _SECRET_SEARCH_CMD_RE.search(line):
+        return True
+    # A quoted marker used as a needle, e.g. if '-----BEGIN PRIVATE KEY-----' in content:
+    if m.group(0).startswith("-----BEGIN"):
+        before = text[max(line_start, m.start() - 1): m.start()]
+        after = text[m.end(): m.end() + 1]
+        if before in ("'", '"') and after == before and re.search(r"\bin\b|==|!=|\.find\(|\.includes\(|\.contains\(", line):
+            return True
+    # Regex syntax right after the marker, e.g. "PRIVATE KEY-----" or sk-[A-Za-z0-9].
+    tail = text[m.end(): m.end() + 2]
+    return bool(re.match(r"[\[\\]", tail)) or bool(re.search(r"\[[A-Za-z0-9\\]", m.group(0)))
 
 
 def is_infra_file(path: Path, text: str | None = None) -> bool:
@@ -292,7 +336,7 @@ def scan_infra(target: str | Path) -> ScanResult:
                 make_finding("INF007", rel, f"Deprecated TLS/SSL protocol '{m.group(0)}' enabled.", line=ln, evidence=line_snippet(text, ln))
             )
 
-        sec = has_hardcoded_secret(text)
+        sec = first_real_secret(text, skip=lambda m: _secret_match_is_search_pattern(text, m))
         if sec:
             ln = line_number_for_offset(text, sec.start())
             result.findings.append(

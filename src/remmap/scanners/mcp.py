@@ -14,6 +14,7 @@ from remmap.scanners.common import (
     deduplicate_findings,
     has_hardcoded_secret,
     is_blocked_ip,
+    is_placeholder_secret,
     iter_files,
     line_number_for_offset,
     line_snippet,
@@ -67,7 +68,7 @@ _DYNAMIC_EXEC_TOOL_NAMES = {
     "code_mode",
 }
 
-_NON_EXEC_CODE_VERBS = ("format", "lint", "review", "analyze", "analyse", "search", "read", "explain", "diff", "check", "parse")
+_NON_EXEC_CODE_VERBS = ("format", "lint", "review", "analyze", "analyse", "search", "read", "explain", "diff", "check", "parse", "audit", "inspect", "scan", "compile", "verify", "validate")
 _SANDBOX_KEYWORDS = (
     "isolate", "v8", "wasm", "webassembly", "container", "docker", "gvisor",
     "firecracker", "microvm", "vm", "deno", "nsjail", "bubblewrap", "bwrap",
@@ -749,6 +750,9 @@ def _is_placeholder_secret_value(value: str) -> bool:
         return True
     # Lowercase hyphenated words with no digits, e.g. "read-only-private-app-token".
     if re.fullmatch(r"[a-z]+(?:-[a-z]+){2,}", token) and re.search(r"(?:token|key|secret|password|placeholder)$", token):
+        return True
+    # Prefixed or hyphenated placeholders: um_YOUR_KEY, xoxb-YOUR-SLACK-BOT-TOKEN-HERE, sk-example-...
+    if is_placeholder_secret(raw):
         return True
     return False
 

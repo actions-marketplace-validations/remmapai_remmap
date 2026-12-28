@@ -661,8 +661,16 @@ def _skl002_env_documentation(text: str, m: re.Match[str]) -> bool:
     if _SKL002_ENV_WRITE_RE.search(line):
         return True
     # Reading a named non-secret identifier from a local env file is not credential theft.
-    if re.search(r"read\s+`?[A-Z0-9_]+`?\s+from\s+`?(?:env/)?\.env", line, re.IGNORECASE):
-        if not re.search(r"(?:secret|token|password|credential|api[_-]?key|private)", line, re.IGNORECASE):
+    # Markdown emphasis and code spans around the identifier or path do not change the meaning.
+    plain = re.sub(r"[*" + chr(96) + r"]+", "", line)
+    named = re.search(
+        r"read\s+([A-Za-z][A-Za-z0-9_]*)\s+from\s+(?:the\s+)?(?:resolved\s+|local\s+|project\s+)?(?:env/)?\.env",
+        plain,
+        re.IGNORECASE,
+    )
+    if named:
+        ident = named.group(1)
+        if not re.search(r"(?:secret|token|password|passwd|credential|key|private|auth)", ident, re.IGNORECASE):
             return True
     return False
 

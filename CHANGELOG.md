@@ -23,6 +23,15 @@
 - `SNW004` does not classify plain OpenAPI documents as Snowflake Managed MCP specifications.
 - Trace rules run only on files that look like agent traces, and skip test fixtures and probe outputs.
 - `A2A001` and `A2A003` skip interop result artifacts and `urn:` identifiers.
+- Directory scans skip test fixture and testdata folders (fixtures, __fixtures__, testdata, test_data) in every scanner. Scanning such a folder directly still audits its files.
+- INF008 audits only actual Dockerfiles and Containerfiles. Source and test files such as dockerfile.test.ts are no longer treated as Dockerfiles.
+- INF009 ignores placeholder credentials and secret-check steps that search for a key marker, such as a CI grep for a private-key header or a quoted private-key header membership test.
+- MCP001 treats prefixed and hyphenated placeholders such as um_YOUR_KEY and xoxb-YOUR-SLACK-BOT-TOKEN-HERE as non-secrets.
+- API007 ignores placeholder credentials such as sk-example-token-min-10-chars.
+- API005 ignores GET query parameters that filter a list by URL text. GET parameters on fetch or proxy operations are still reported.
+- API006 treats webhook management sub-resources such as POST /webhooks/{id}/secret and secret renewal operations as management endpoints, not inbound webhook receivers.
+- MCP013-MCP016 no longer treat audit, inspect, compile, verify, or validate tools that accept a code parameter as dynamic code execution.
+- SKL002 ignores reads of a named non-secret identifier from .env when the identifier or path is wrapped in bold or code Markdown. Reads of secret-named identifiers are still reported.
 - Deeply nested JSON no longer aborts `remmap scan` with a recursion error; the file is reported as too deeply nested to audit.
 
 ### Changed
