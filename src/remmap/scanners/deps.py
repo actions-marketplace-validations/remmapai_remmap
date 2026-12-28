@@ -32,7 +32,7 @@ from remmap.scanners.site import _SafeRedirectHandler
 try:
     import tomllib  # type: ignore[import-not-found]
 except ModuleNotFoundError:  # Python 3.10 fallback
-    tomllib = None  # type: ignore[assignment]
+    from remmap import _vendor_tomli as tomllib  # type: ignore[no-redef,import-not-found]
 
 DEFAULT_OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch"
 _OSV_BATCH_SIZE = 100
@@ -880,8 +880,6 @@ def _audit_pyproject_toml(
         if _PLAIN_HTTP_RE.search(raw) or _URL_CRED_RE.search(raw) or _VCS_SPEC_RE.search(raw):
             _check_url_risks(raw, rel, lineno, findings)
 
-    if tomllib is None:
-        return
     try:
         data = tomllib.loads(text)
     except Exception:
@@ -978,8 +976,6 @@ def _audit_uv_or_poetry_lock(
     findings: list[Finding],
     resolved: list[ResolvedDependency],
 ) -> None:
-    if tomllib is None:
-        return
     try:
         data = tomllib.loads(text)
     except Exception:
@@ -1021,8 +1017,6 @@ def _audit_cargo_toml(
         if _PLAIN_HTTP_RE.search(raw) or _URL_CRED_RE.search(raw):
             _check_url_risks(raw, rel, lineno, findings)
 
-    if tomllib is None:
-        return
     try:
         data = tomllib.loads(text)
     except Exception:
@@ -1071,8 +1065,6 @@ def _audit_cargo_lock(
     findings: list[Finding],
     resolved: list[ResolvedDependency],
 ) -> None:
-    if tomllib is None:
-        return
     try:
         data = tomllib.loads(text)
     except Exception:

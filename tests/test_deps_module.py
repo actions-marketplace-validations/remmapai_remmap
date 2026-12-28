@@ -407,3 +407,58 @@ def test_sarif_ocsf_cli_and_mcp_integration(tmp_path: Path):
     payload = json.loads(resp["result"]["content"][0]["text"])
     assert payload["files_scanned"] >= 1
     assert any(f["rule_id"] == "DEP009" for f in payload["findings"])
+
+
+def test_bundled_toml_parser_audits_python_and_rust_files(tmp_path: Path, monkeypatch):
+    """Exercise the Python 3.10 TOML fallback on every supported interpreter."""
+    from remmap import _vendor_tomli
+    from remmap.scanners import deps
+
+    monkeypatch.setattr(deps, "tomllib", _vendor_tomli)
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\n"
+        'name = "demo"\n'
+        "dependencies = [\n"
+        '  "custom-internal-package *",\n'
+        '  "pinned-internal-package==1.2.3",  # pinned\n'
+        "]\n\n"
+        "[[tool.uv.index]]\n"
+        'name = "private"\n'
+        'url = "https://packages.example.com/simple"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "poetry.lock").write_text(
+        '[[package]]\nname = "langchain"\nversion = "0.1.14"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "Cargo.toml").write_text(
+        '[dependencies]\nserde = "*"\n'
+        'mycrate = { git = "https://github.com/example/mycrate.git", branch = "main" }\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "Cargo.lock").write_text(
+        '[[package]]\nname = "serde"\nversion = "1.0.200"\n'
+        'source = "registry+https://github.com/rust-lang/crates.io-index"\n',
+        encoding="utf-8",
+    )
+
+    pairs = {(f.rule_id, f.target) for f in scan_deps(tmp_path).findings}
+    assert {
+        ("DEP002", "pyproject.toml"),
+        ("DEP003", "pyproject.toml"),
+        ("DEP003", "Cargo.toml"),
+        ("DEP005", "Cargo.toml"),
+        ("DEP006", "Cargo.lock"),
+        ("DEP013", "poetry.lock"),
+    } <= pairs
+
+    for name in ("pyproject.toml", "uv.lock"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        parsed = _vendor_tomli.loads(text)
+        assert parsed
+        if sys.version_info >= (3, 11):
+            import tomllib
+            assert parsed == tomllib.loads(text)
+
+    with pytest.raises(_vendor_tomli.TOMLDecodeError):
+        _vendor_tomli.loads("[dependencies")

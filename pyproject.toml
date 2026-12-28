@@ -61,6 +61,8 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "remmap" = [
+    "_vendor_tomli/LICENSE",
+    "_vendor_tomli/py.typed",
     "scanners/_crosswalk/_data/*",
     "scanners/_ai_crawl_log/data/*",
     "_packs/**/*",

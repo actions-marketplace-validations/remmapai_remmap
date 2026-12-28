@@ -2,7 +2,7 @@
 
 **Unified AI, MCP, Agentic, ML Model & Snowflake Security CLI.**
 
-Zero runtime dependencies (Python 3.10+ stdlib only). Native **SARIF 2.1.0**, **OCSF 1.3.0 Security Finding** (`class_uid: 2001`), and **OWASP Agentic Top 10 (`ASI01`–`ASI10`) / OWASP MCP Top 10 (`MCP01`–`MCP10`)** tagging across every subcommand.
+Zero runtime dependencies (Python 3.10+; includes a bundled TOML parser for Python 3.10). Native **SARIF 2.1.0**, **OCSF 1.3.0 Security Finding** (`class_uid: 2001`), and **OWASP Agentic Top 10 (`ASI01`–`ASI10`) / OWASP MCP Top 10 (`MCP01`–`MCP10`)** tagging across every subcommand.
 
 ## Quick Start
 
