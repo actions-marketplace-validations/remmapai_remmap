@@ -56,6 +56,12 @@ from remmap.scanners.iam import scan_iam
 from remmap.scanners.k8s_iac import scan_k8s_iac
 from remmap.scanners.license import scan_license
 from remmap.scanners.bgp import scan_bgp
+from remmap.scanners.a2a import scan_a2a_live
+from remmap.scanners.guardrails import scan_guard_text
+from remmap.scanners.mcp_auth import scan_mcp_auth, scan_mcp_auth_live
+from remmap.scanners.xmcp import scan_xmcp, scan_xmcp_live
+from remmap.scanners.mcp_conformance import scan_mcp_conformance, scan_mcp_conformance_live
+from remmap.scanners.mcp_monitor import scan_mcp_monitor, scan_mcp_monitor_live
 from remmap.scanners.firewall import scan_firewall
 from remmap.scanners.dns import scan_dns, scan_dns_live
 from remmap.scanners.dnssec import DEFAULT_DOH_RESOLVER, scan_dnssec, scan_dnssec_live
@@ -217,11 +223,16 @@ def build_parser() -> argparse.ArgumentParser:
         ("dnssec", "Audit DNSSEC chain, DS/DNSKEY/RRSIG, CAA, DANE/TLSA offline or with --live (DNSSEC001-DNSSEC016)."),
         ("tls", "Audit X.509 PEM/DER certs, server TLS configs, PQC KEX, or live endpoints with --live (TLS001-TLS030)."),
         ("rpki", "Audit BGP RPKI/ROA announcements (JSON/CSV/MRT) offline or with --live --asn (RPKI001-RPKI009)."),
+        ("mcp-auth", "Audit MCP & A2A OAuth 2.1 / PKCE / JWKS / JWT configs offline or with --live (AUTH001-AUTH018)."),
+        ("xmcp", "Audit MCP HTTP headers, X-Mesh-Mcp-Tool, CORS, Origin, and Session-ID offline or with --live (XMCP001-XMCP020)."),
+        ("mcp-conformance", "Audit MCP JSON-RPC 2.0 & Streamable HTTP protocol conformance offline or with --live (MCONF001-MCONF014)."),
+        ("mcp-monitor", "Audit MCP tool-list drift/rug-pulls offline or probe endpoints with --live (MMON001-MMON006)."),
+        ("guard", "Inspect prompt or tool-output text/files with deterministic local runtime guardrails (RG-INJ/EXF/STR/OBF/CLS)."),
     ]
     for name, help_text in path_commands:
         p = sub.add_parser(name, help=help_text)
         p.add_argument("target", nargs="?", default=".", help="File, directory, or live host/domain/prefix with --live (default: .).")
-        if name in {"dns", "dnssec", "tls", "rpki"}:
+        if name in {"dns", "dnssec", "tls", "rpki", "a2a", "mcp-auth", "xmcp", "mcp-conformance", "mcp-monitor"}:
             p.add_argument("--live", action="store_true", help="Run SSRF-protected live network check (offline by default).")
         if name == "dnssec":
             p.add_argument("--resolver", default=DEFAULT_DOH_RESOLVER, help="HTTPS DoH resolver URL for --live.")
@@ -766,7 +777,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "trace": scan_trace,
         "api": scan_api,
         "infra": scan_infra,
-        "a2a": scan_a2a,
+        "a2a": (lambda t: scan_a2a_live(t) if getattr(args, "live", False) else scan_a2a(t)),
         "gateway": scan_gateway,
         "guardrails": scan_guardrails,
         "sbom": scan_sbom,
@@ -784,6 +795,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "dnssec": (lambda t: scan_dnssec_live(t, resolver=getattr(args, "resolver", DEFAULT_DOH_RESOLVER), dane_port=getattr(args, "dane_port", None)) if getattr(args, "live", False) else scan_dnssec(t)),
         "tls": (lambda t: scan_tls_live(t) if getattr(args, "live", False) else scan_tls(t)),
         "rpki": (lambda t: scan_rpki_live(t, getattr(args, "asn", "") or "", service=getattr(args, "service", DEFAULT_RPKI_SERVICE)) if getattr(args, "live", False) else scan_rpki(t, roas=getattr(args, "roas", None))),
+        "mcp-auth": (lambda t: scan_mcp_auth_live(t) if getattr(args, "live", False) else scan_mcp_auth(t)),
+        "xmcp": (lambda t: scan_xmcp_live(t) if getattr(args, "live", False) else scan_xmcp(t)),
+        "mcp-conformance": (lambda t: scan_mcp_conformance_live(t) if getattr(args, "live", False) else scan_mcp_conformance(t)),
+        "mcp-monitor": (lambda t: scan_mcp_monitor_live(t) if getattr(args, "live", False) else scan_mcp_monitor(t)),
+        "guard": (lambda t: scan_guard_text(Path(t).read_text(encoding="utf-8", errors="replace"), target_label=str(t)) if Path(t).is_file() else scan_guard_text(str(t), target_label="<cli>")),
         "redteam": scan_redteam,
     }
 

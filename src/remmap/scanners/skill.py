@@ -891,5 +891,55 @@ def scan_skill(target: str | Path) -> ScanResult:
                 make_finding("SKL010", rel, "Hardcoded secret or private key embedded in agent skill.", line=ln)
             )
 
+
+    # Wave 3 deep skill parity (SKL011-SKL037: AST taint, shell/JS analyzers, frontmatter, capabilities, zip-slip)
+    try:
+        from remmap.rules import RULES
+        from remmap.rules_wave3 import SKILL_STANDALONE_TO_FLAGSHIP
+        from remmap.scanners._skill_scan.engine import scan_paths as _deep_skill_scan
+
+        deep_rep = _deep_skill_scan([str(root)], check_osv=False)
+        for item in deep_rep.get("findings", []):
+            raw_id = str(item.get("rule_id") or "")
+            fid = SKILL_STANDALONE_TO_FLAGSHIP.get(raw_id)
+            if not fid or fid not in RULES or fid <= "SKL010":
+                continue
+            raw_path = str(item.get("path") or item.get("file") or "")
+            raw_text = ""
+            try:
+                pp_chk = Path(raw_path)
+                if pp_chk.is_file():
+                    raw_text = safe_read_text(pp_chk) or ""
+            except Exception:
+                pass
+            if fid == "SKL019" and not raw_text.lstrip().startswith("---"):
+                # Plain Markdown skills without optional YAML frontmatter are valid
+                continue
+            if fid == "SKL035" and any(
+                marker in raw_text
+                for marker in ("hard_deny", "denyRead", "deniedDomains", "NEVER DO THIS", "**Incorrect:**", "detector")
+            ):
+                # Defensive security docs / deny-list definitions are not undeclared capabilities
+                continue
+            raw_path = str(item.get("path") or item.get("file") or "")
+            target_rel = raw_path
+            try:
+                pp = Path(raw_path)
+                if pp.exists():
+                    target_rel = rel_target(pp, root)
+            except Exception:
+                pass
+            result.findings.append(
+                make_finding(
+                    fid,
+                    target=target_rel or str(target),
+                    line=int(item.get("line") or 1),
+                    message=str(item.get("message") or ""),
+                    evidence=str(item.get("snippet") or item.get("evidence") or "")[:300],
+                )
+            )
+    except Exception:
+        pass
+
     result.findings = deduplicate_findings(result.findings)
     return result

@@ -175,3 +175,60 @@ def scan_guardrails(target: str | Path) -> ScanResult:
             result.files_scanned += 1
     result.findings = deduplicate_findings(result.findings)
     return result
+
+
+def scan_guard_text(
+    text: str,
+    *,
+    context: str = "prompt",
+    target_label: str = "<input>",
+) -> ScanResult:
+    """Run deterministic local runtime guardrails (RG-INJ/EXF/STR/OBF/CLS) on prompt or tool-output text."""
+    from remmap.rules import RULES
+    from remmap.scanners._guard.guard import Guard
+    from remmap.scanners._guard.types import ContextKind
+
+    result = ScanResult(subcommand="guard", target=target_label, scanners_run=["guardrails"])
+    result.files_scanned = 1
+    ctx = ContextKind.TOOL_OUTPUT if str(context).strip().lower() in {"tool", "tool_output", "tool-output"} else ContextKind.PROMPT
+    guard = Guard()
+    verdict = guard.check_tool_output(text) if ctx == ContextKind.TOOL_OUTPUT else guard.check_prompt(text)
+    for gf in getattr(verdict, "findings", []):
+        rid = str(getattr(gf, "rule_id", "") or "")
+        if rid not in RULES:
+            continue
+        result.findings.append(
+            make_finding(
+                rid,
+                target=target_label,
+                line=1,
+                message=str(getattr(gf, "message", "") or ""),
+                evidence=str(getattr(gf, "matched_text", "") or getattr(gf, "snippet", "") or "")[:300],
+            )
+        )
+    result.findings = deduplicate_findings(result.findings)
+    return result
+
+
+def sanitize_guard_text(text: str, *, context: str = "prompt") -> dict:
+    """Inspect and sanitize untrusted prompt or tool-output text with the runtime guard engine."""
+    from remmap.scanners._guard.guard import Guard
+    from remmap.scanners._guard.types import ContextKind
+
+    ctx = ContextKind.TOOL_OUTPUT if str(context).strip().lower() in {"tool", "tool_output", "tool-output"} else ContextKind.PROMPT
+    guard = Guard()
+    verdict = guard.check_tool_output(text) if ctx == ContextKind.TOOL_OUTPUT else guard.check_prompt(text)
+    return {
+        "action": getattr(verdict.action, "value", str(verdict.action)),
+        "blocked": str(getattr(verdict.action, "value", verdict.action)).lower() in {"block", "reject"},
+        "sanitized_text": str(getattr(verdict, "sanitized_text", None) or guard.sanitize(text, context=ctx)),
+        "findings": [
+            {
+                "rule_id": getattr(f, "rule_id", ""),
+                "category": getattr(f, "category", ""),
+                "severity": getattr(getattr(f, "severity", None), "value", "medium"),
+                "message": getattr(f, "message", ""),
+            }
+            for f in getattr(verdict, "findings", [])
+        ],
+    }

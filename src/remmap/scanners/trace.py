@@ -245,5 +245,38 @@ def scan_trace(target: str | Path) -> ScanResult:
                     last_tool_sig = sig
                     repeat_count = 1
 
+
+    # Wave 3 deep trace parity (TRC009-TRC026: OTLP protobuf/JSON, cost budgets, cache misses, retry storms, delegation loops)
+    try:
+        from remmap.rules import RULES
+        from remmap.rules_wave3 import TRACE_STANDALONE_TO_FLAGSHIP
+        from remmap.scanners._trace_audit.engine import audit_path as _deep_trace_audit
+
+        deep_rep = _deep_trace_audit(root)
+        for df in getattr(deep_rep, "findings", []):
+            raw_id = str(getattr(df, "rule_id", "") or "")
+            fid = TRACE_STANDALONE_TO_FLAGSHIP.get(raw_id)
+            if not fid or fid not in RULES or fid <= "TRC008":
+                continue
+            raw_file = str(getattr(df, "file", "") or getattr(df, "source_file", "") or str(target))
+            target_rel = raw_file
+            try:
+                pp = Path(raw_file)
+                if pp.exists():
+                    target_rel = rel_target(pp, root)
+            except Exception:
+                pass
+            result.findings.append(
+                make_finding(
+                    fid,
+                    target=target_rel,
+                    line=int(getattr(df, "line", 1) or 1),
+                    message=str(getattr(df, "message", "") or getattr(df, "title", "")),
+                    evidence=str(getattr(df, "evidence", "") or "")[:300],
+                )
+            )
+    except Exception:
+        pass
+
     result.findings = deduplicate_findings(result.findings)
     return result

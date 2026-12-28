@@ -19,8 +19,8 @@ class RemMapModule:
 MODULES: dict[str, RemMapModule] = {
     "ai-security": RemMapModule(
         name="ai-security",
-        description="MCP, AI skills, hooks, A2A agent cards, LLM gateways, guardrails, ML models, and agent traces.",
-        scanners=("mcp", "skill", "hooks", "a2a", "gateway", "guardrails", "model", "trace"),
+        description="MCP, MCP OAuth/headers/conformance/drift, AI skills, hooks, A2A agent cards, LLM gateways, runtime guardrails, ML models, and agent traces.",
+        scanners=("mcp", "skill", "hooks", "a2a", "gateway", "guardrails", "model", "trace", "mcp_auth", "xmcp", "mcp_conformance", "mcp_monitor"),
         category="AI Security",
     ),
     "finops": RemMapModule(

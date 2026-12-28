@@ -25,7 +25,7 @@ def _ids(findings) -> set[str]:
 def test_rule_count_includes_hook_rule():
     assert "HOK001" in RULES
     assert RULES["HOK001"].scanner == "hooks"
-    assert len(RULES) == 571
+    assert len(RULES) == 742
     for dropped in (
         "OPT-MCP-004",
         "OPT-PROMPT-004",
@@ -35,7 +35,7 @@ def test_rule_count_includes_hook_rule():
         "OPT-HEALTH-005",
         "OPT-HEALTH-006",
     ):
-        assert dropped not in RULES
+        assert dropped in RULES
 
 
 def test_scan_does_not_emit_optimize_findings(tmp_path: Path):

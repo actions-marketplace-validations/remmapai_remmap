@@ -965,5 +965,63 @@ def scan_mcp(target: str | Path) -> ScanResult:
                     make_finding("MCP001", rel, "Hardcoded secret detected in MCP configuration.", line=ln)
                 )
 
+
+    # Wave 3 deep MCP parity (MCP019-MCP028: hidden Unicode, directive markup, cross-tool shadowing, IoT/OT actuation)
+    try:
+        from remmap.rules import RULES
+        from remmap.rules_wave3 import MCP_STANDALONE_TO_FLAGSHIP
+        from remmap.scanners._mcp_scan.scanner import scan_path as _deep_mcp_scan
+
+        deep_res = _deep_mcp_scan(root, threat_feed=None)
+        for df in getattr(deep_res, "findings", []):
+            raw_id = str(getattr(df, "rule_id", "") or "")
+            fid = MCP_STANDALONE_TO_FLAGSHIP.get(raw_id)
+            if not fid or fid not in RULES or fid <= "MCP018":
+                continue
+            if fid == "MCP024":
+                # Only flag unauthenticated remote MCP when auth is explicitly disabled
+                raw_path_chk = str(getattr(df, "file_path", "") or getattr(df, "file", "") or "")
+                raw_txt_chk = ""
+                try:
+                    pp_chk = Path(raw_path_chk)
+                    if pp_chk.is_file():
+                        raw_txt_chk = (safe_read_text(pp_chk) or "").lower()
+                except Exception:
+                    pass
+                explicit_no_auth = any(
+                    tok in raw_txt_chk
+                    for tok in (
+                        '"auth": "none"',
+                        '"auth": false',
+                        '"requireauth": false',
+                        '"require_auth": false',
+                        '"authentication": "none"',
+                        '"noauth": true',
+                        '"allowunauthenticated": true',
+                        '"authtype": "none"',
+                    )
+                )
+                if not explicit_no_auth:
+                    continue
+            raw_path = str(getattr(df, "file_path", "") or getattr(df, "file", "") or "")
+            target_rel = raw_path
+            try:
+                pp = Path(raw_path)
+                if pp.exists():
+                    target_rel = rel_target(pp, root)
+            except Exception:
+                pass
+            result.findings.append(
+                make_finding(
+                    fid,
+                    target=target_rel or str(target),
+                    line=int(getattr(df, "line", 1) or 1),
+                    message=str(getattr(df, "message", "") or getattr(df, "title", "")),
+                    evidence=str(getattr(df, "evidence", "") or "")[:300],
+                )
+            )
+    except Exception:
+        pass
+
     result.findings = deduplicate_findings(result.findings)
     return result

@@ -318,5 +318,87 @@ def scan_a2a(target: str | Path) -> ScanResult:
                     result.findings.extend(audit_card(item, f"{rel}#agents[{idx}]"))
         elif isinstance(data, dict):
             result.findings.extend(audit_card(data, rel))
+
+    # Wave 3 deep A2A parity (A2A011-A2A022 from _a2a_audit)
+    try:
+        from remmap.rules import RULES
+        from remmap.rules_wave3 import A2A_STANDALONE_TO_FLAGSHIP
+        from remmap.scanners._a2a_audit.engine import audit_json_text as _deep_a2a_audit
+
+        for path in iter_files(root):
+            if path.suffix.lower() != ".json":
+                continue
+            text = safe_read_text(path)
+            if not text or not is_a2a_file(path, text):
+                continue
+            rel = rel_target(path, root)
+            parts = {part.lower() for part in path.parts[:-1]}
+            if "interop" in parts:
+                continue
+            try:
+                parsed_obj = json.loads(text)
+            except Exception:
+                continue
+            if isinstance(parsed_obj, dict) and str(parsed_obj.get("url", "")).lower().startswith("urn:"):
+                continue
+            deep_findings = _deep_a2a_audit(text, path=rel)
+            for df in deep_findings:
+                fid = A2A_STANDALONE_TO_FLAGSHIP.get(str(df.rule_id))
+                if not fid or fid not in RULES or fid <= "A2A010":
+                    continue
+                if fid == "A2A022" and "omits " in str(getattr(df, "message", "") or "").lower():
+                    # Do not flag optional metadata omissions on valid hardened Agent Cards
+                    continue
+                result.findings.append(
+                    make_finding(
+                        fid,
+                        target=rel,
+                        line=int(getattr(df, "line", 1) or 1),
+                        message=str(getattr(df, "message", "") or ""),
+                        evidence=str(getattr(df, "evidence", "") or "")[:300],
+                    )
+                )
+    except Exception:
+        pass
+
+    result.findings = deduplicate_findings(result.findings)
+    return result
+
+
+def scan_a2a_live(url: str, *, timeout: float = 10.0, resolve_dns: bool = True) -> ScanResult:
+    """Audit a live A2A Agent Card URL with strict SSRF/Tailscale blocking."""
+    from remmap.rules import RULES
+    from remmap.rules_wave3 import A2A_STANDALONE_TO_FLAGSHIP
+    from remmap.scanners._a2a_audit.engine import audit_targets as _deep_a2a_targets
+    from remmap.scanners.common import validate_public_url
+
+    result = ScanResult(subcommand="a2a", target=url, scanners_run=["a2a"])
+    ok, reason = validate_public_url(url, resolve_dns=resolve_dns)
+    if not ok:
+        result.errors.append(f"Blocked unsafe target (SSRF protection): {reason}")
+        return result
+    try:
+        report = _deep_a2a_targets([url], live=True, timeout=timeout)
+    except Exception as exc:
+        result.errors.append(f"Live A2A audit failed: {exc}")
+        return result
+    result.files_scanned = 1
+    for item in report.get("findings", []):
+        raw_id = str(item.get("rule_id") or "")
+        if raw_id == "A2A000":
+            result.errors.append(str(item.get("message") or "Malformed Agent Card"))
+            continue
+        fid = A2A_STANDALONE_TO_FLAGSHIP.get(raw_id)
+        if not fid or fid not in RULES:
+            continue
+        result.findings.append(
+            make_finding(
+                fid,
+                target=url,
+                line=int(item.get("line") or 1),
+                message=str(item.get("message") or ""),
+                evidence=str(item.get("evidence") or "")[:300],
+            )
+        )
     result.findings = deduplicate_findings(result.findings)
     return result

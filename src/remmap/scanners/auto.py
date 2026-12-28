@@ -31,6 +31,10 @@ from remmap.scanners.dnssec import is_dnssec_file, scan_dnssec
 from remmap.scanners.tls import is_tls_file, scan_tls
 from remmap.scanners.rpki import is_rpki_file, scan_rpki
 from remmap.scanners.trace import is_trace_file, scan_trace
+from remmap.scanners.mcp_auth import is_mcp_auth_file, scan_mcp_auth
+from remmap.scanners.xmcp import is_xmcp_file, scan_xmcp
+from remmap.scanners.mcp_conformance import is_mcp_conformance_file, scan_mcp_conformance
+from remmap.scanners.mcp_monitor import is_mcp_monitor_file, scan_mcp_monitor
 
 
 def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -> ScanResult:
@@ -98,6 +102,14 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
             needed.add("tls")
         if is_rpki_file(path, text):
             needed.add("rpki")
+        if is_mcp_auth_file(path, text):
+            needed.add("mcp_auth")
+        if is_xmcp_file(path, text):
+            needed.add("xmcp")
+        if is_mcp_conformance_file(path, text):
+            needed.add("mcp_conformance")
+        if is_mcp_monitor_file(path, text):
+            needed.add("mcp_monitor")
 
     scanner_order = [
         ("snowflake", scan_snowflake),
@@ -125,6 +137,10 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
         ("dnssec", scan_dnssec),
         ("tls", scan_tls),
         ("rpki", scan_rpki),
+        ("mcp_auth", scan_mcp_auth),
+        ("xmcp", scan_xmcp),
+        ("mcp_conformance", scan_mcp_conformance),
+        ("mcp_monitor", scan_mcp_monitor),
     ]
 
     for name, fn in scanner_order:

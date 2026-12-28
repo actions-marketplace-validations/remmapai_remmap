@@ -835,6 +835,35 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "audit_ai_security",
+        "description": "Run Wave 3 deep AI-security scanners (mcp_auth, xmcp, mcp_conformance, mcp_monitor, a2a, skill, mcp, model, trace). Offline by default; live checks enforce strict SSRF/private-IP/Tailscale blocking.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "type": "string",
+                    "enum": ["mcp_auth", "xmcp", "mcp_conformance", "mcp_monitor", "a2a", "skill", "mcp", "model", "trace"],
+                    "description": "Which AI-security scanner to run.",
+                },
+                "target": {"type": "string", "description": "Local path or (when live=true) public HTTPS URL."},
+                "live": {"type": "boolean", "default": False, "description": "Enable SSRF-protected live check for mcp_auth, xmcp, mcp_conformance, mcp_monitor, or a2a."},
+            },
+            "required": ["mode", "target"],
+        },
+    },
+    {
+        "name": "guard_check",
+        "description": "Inspect and sanitize untrusted LLM prompts or tool outputs using deterministic local runtime guardrails (RG-INJ/EXF/STR/OBF/CLS).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Prompt or tool-output text to inspect and sanitize."},
+                "context": {"type": "string", "enum": ["prompt", "tool_output"], "default": "prompt"},
+            },
+            "required": ["text"],
+        },
+    },
+    {
         "name": "audit_network",
         "description": "Run Wave 2 deep network security scanners (netconfig, bgp, firewall, dns, dmarc, dnssec, tls, rpki). Offline by default; live checks enforce strict SSRF/private-IP/Tailscale blocking.",
         "inputSchema": {
@@ -1036,6 +1065,55 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any]
             "findings_count": len(res.findings),
             "findings": [f.to_dict() for f in res.findings],
         }, False
+
+    if name == "audit_ai_security":
+        mode = str(arguments.get("mode", "")).strip().lower()
+        target = str(arguments.get("target", "")).strip()
+        live = bool(arguments.get("live", False))
+        if mode == "mcp_auth":
+            from remmap.scanners.mcp_auth import scan_mcp_auth, scan_mcp_auth_live
+            res = scan_mcp_auth_live(target) if live else scan_mcp_auth(target)
+        elif mode == "xmcp":
+            from remmap.scanners.xmcp import scan_xmcp, scan_xmcp_live
+            res = scan_xmcp_live(target) if live else scan_xmcp(target)
+        elif mode == "mcp_conformance":
+            from remmap.scanners.mcp_conformance import scan_mcp_conformance, scan_mcp_conformance_live
+            res = scan_mcp_conformance_live(target) if live else scan_mcp_conformance(target)
+        elif mode == "mcp_monitor":
+            from remmap.scanners.mcp_monitor import scan_mcp_monitor, scan_mcp_monitor_live
+            res = scan_mcp_monitor_live(target) if live else scan_mcp_monitor(target)
+        elif mode == "a2a":
+            from remmap.scanners.a2a import scan_a2a, scan_a2a_live
+            res = scan_a2a_live(target) if live else scan_a2a(target)
+        elif mode == "skill":
+            from remmap.scanners.skill import scan_skill
+            res = scan_skill(target)
+        elif mode == "mcp":
+            from remmap.scanners.mcp import scan_mcp
+            res = scan_mcp(target)
+        elif mode == "model":
+            from remmap.scanners.model import scan_model
+            res = scan_model(target)
+        elif mode == "trace":
+            from remmap.scanners.trace import scan_trace
+            res = scan_trace(target)
+        else:
+            return {"error": f"Unsupported audit_ai_security mode: {mode!r}"}, True
+        return {
+            "mode": mode,
+            "live": live,
+            "target": target,
+            "files_scanned": res.files_scanned,
+            "errors": res.errors,
+            "total_findings": len(res.findings),
+            "findings": [f.to_dict() for f in res.findings],
+        }, bool(res.errors and not res.files_scanned)
+
+    if name == "guard_check":
+        from remmap.scanners.guardrails import sanitize_guard_text
+        text = str(arguments.get("text", ""))
+        context = str(arguments.get("context", "prompt"))
+        return sanitize_guard_text(text, context=context), False
 
     if name == "audit_network":
         mode = str(arguments.get("mode", "")).strip().lower()

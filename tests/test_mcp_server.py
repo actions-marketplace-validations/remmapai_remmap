@@ -236,7 +236,7 @@ def test_jsonrpc_stdio_roundtrip():
     assert responses[0]["result"]["serverInfo"] == {"name": "remmap", "version": __version__}
     assert responses[1] == {"jsonrpc": "2.0", "id": 2, "result": {}}
     tool_names = [t["name"] for t in responses[2]["result"]["tools"]]
-    assert tool_names == ["triage_advisory", "scan_repo", "audit_site", "map_framework", "optimize_repo", "doctor_check", "audit_runtime", "watch_status", "explain_rule", "scan_diff", "scan_snippet", "list_modules", "compliance_report", "redteam_scan", "audit_network", "threat_feed"]
+    assert tool_names == ["triage_advisory", "scan_repo", "audit_site", "map_framework", "optimize_repo", "doctor_check", "audit_runtime", "watch_status", "explain_rule", "scan_diff", "scan_snippet", "list_modules", "compliance_report", "redteam_scan", "audit_ai_security", "guard_check", "audit_network", "threat_feed"]
     assert responses[3]["id"] == 4
     assert responses[3]["result"]["isError"] is False
     payload = responses[3]["result"]["structuredContent"]

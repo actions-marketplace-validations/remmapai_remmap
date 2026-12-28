@@ -23,6 +23,10 @@ from remmap.scanners.firewall import scan_firewall
 from remmap.scanners.rpki import scan_rpki
 from remmap.scanners.tls import scan_tls
 from remmap.scanners.trace import scan_trace
+from remmap.scanners.mcp_auth import scan_mcp_auth, scan_mcp_auth_live
+from remmap.scanners.xmcp import scan_xmcp, scan_xmcp_live, sanitize_xmcp_headers
+from remmap.scanners.mcp_conformance import scan_mcp_conformance, scan_mcp_conformance_live
+from remmap.scanners.mcp_monitor import scan_mcp_monitor, scan_mcp_monitor_snapshot, scan_mcp_monitor_live
 
 __all__ = [
     "scan_a2a",
@@ -48,4 +52,14 @@ __all__ = [
     "scan_rpki",
     "scan_tls",
     "scan_trace",
+    "scan_mcp_auth",
+    "scan_mcp_auth_live",
+    "scan_xmcp",
+    "scan_xmcp_live",
+    "sanitize_xmcp_headers",
+    "scan_mcp_conformance",
+    "scan_mcp_conformance_live",
+    "scan_mcp_monitor",
+    "scan_mcp_monitor_snapshot",
+    "scan_mcp_monitor_live",
 ]

@@ -276,5 +276,37 @@ def scan_model(target: str | Path) -> ScanResult:
         elif ext in (".h5", ".keras"):
             result.findings.extend(_audit_keras_h5(path, raw, rel))
 
+
+    # Wave 3 deep ML model parity (MDL011-MDL037: pickle VM, TorchScript, Keras/HDF5, SafeTensors, GGUF, NumPy, ONNX)
+    try:
+        from remmap.rules import RULES
+        from remmap.rules_wave3 import MODEL_STANDALONE_TO_FLAGSHIP
+        from remmap.scanners._model_scan.engine import scan_paths as _deep_model_scan
+
+        deep_results = _deep_model_scan([root])
+        for fr in deep_results:
+            fr_p = str(getattr(fr, 'file_path', '') or getattr(fr, 'path', '') or str(target))
+            rel_m = rel_target(Path(fr_p), root) if Path(fr_p).exists() else fr_p
+            if result.files_scanned == 0:
+                result.files_scanned += 1
+            for df in getattr(fr, "findings", []):
+                raw_id = str(getattr(df, "rule_id", "") or "")
+                fid = MODEL_STANDALONE_TO_FLAGSHIP.get(raw_id)
+                if not fid or fid not in RULES:
+                    continue
+                if fid <= "MDL010" and any(f.rule_id == fid and f.target == rel_m for f in result.findings):
+                    continue
+                result.findings.append(
+                    make_finding(
+                        fid,
+                        target=rel_m,
+                        line=int(getattr(df, "line", 1) or 1),
+                        message=str(getattr(df, "message", "") or getattr(df, "title", "")),
+                        evidence=str(getattr(df, "evidence", "") or "")[:300],
+                    )
+                )
+    except Exception:
+        pass
+
     result.findings = deduplicate_findings(result.findings)
     return result

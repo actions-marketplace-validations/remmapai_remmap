@@ -86,6 +86,39 @@ def scan_optimize_with_metrics(target_path: str | Path) -> tuple[ScanResult, Opt
         findings.extend(scan_cost_file(fpath, rel_path, text))
         findings.extend(scan_health_file(fpath, rel_path, text))
         findings.extend(scan_a2a_efficiency(fpath, text, rel_path))
+    # Wave 3 full FinOps parity (7 additional rules from _agent_optimize)
+    try:
+        from remmap.rules import RULES, make_finding
+        from remmap.scanners._agent_optimize.engine import scan_path as _deep_opt_scan
+
+        _MISSING_OPT = {
+            "OPT-COST-002",
+            "OPT-COST-004",
+            "OPT-HEALTH-005",
+            "OPT-HEALTH-006",
+            "OPT-MCP-004",
+            "OPT-PROMPT-004",
+            "OPT-PROMPT-006",
+        }
+        deep_opt = _deep_opt_scan(resolved)
+        for df in getattr(deep_opt, "findings", []):
+            rid = str(getattr(df, "rule_id", "") or "")
+            if rid not in _MISSING_OPT or rid not in RULES:
+                continue
+            target_rel = str(getattr(df, "file", "") or getattr(df, "target", "") or "")
+            findings.append(
+                make_finding(
+                    rid,
+                    target=target_rel or str(target_path),
+                    line=int(getattr(df, "line", 1) or 1),
+                    message=str(getattr(df, "message", "") or ""),
+                    evidence=str(getattr(df, "evidence", "") or "")[:300],
+                    metadata=dict(getattr(df, "metadata", {}) or {}),
+                )
+            )
+    except Exception:
+        pass
+
     findings = deduplicate_findings(findings)
     findings.sort(key=lambda f: (-f.severity.rank, f.target, f.line, f.rule_id))
     result.findings = findings
