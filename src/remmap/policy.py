@@ -5,7 +5,34 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
-import tomllib
+try:
+    import tomllib  # type: ignore[import-not-found]
+except ModuleNotFoundError:  # Python 3.10 fallback (zero-dependency)
+    tomllib = None  # type: ignore[assignment]
+
+
+def _parse_simple_toml(text: str) -> dict[str, Any]:
+    """Minimal zero-dependency TOML subset parser for Python 3.10 (.remmap.toml)."""
+    import ast
+    root: dict[str, Any] = {}
+    current: dict[str, Any] = root
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            sec = line[1:-1].strip()
+            current = root.setdefault(sec, {})
+            continue
+        if "=" in line:
+            k, v = line.split("=", 1)
+            key = k.strip().strip('"').strip("'")
+            val_s = v.strip()
+            try:
+                current[key] = ast.literal_eval(val_s)
+            except (SyntaxError, ValueError):
+                current[key] = val_s.strip('"').strip("'")
+    return root
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -86,7 +113,8 @@ def load_policy(
 
         if cfg_file is not None:
             policy.config_source = str(cfg_file)
-            data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+            raw_toml = cfg_file.read_text(encoding="utf-8")
+            data = tomllib.loads(raw_toml) if tomllib is not None else _parse_simple_toml(raw_toml)
             section = data.get("scan") if isinstance(data.get("scan"), dict) else data
             if isinstance(section, dict):
                 raw_ignore = section.get("ignore_rules") or section.get("ignore-rules") or []

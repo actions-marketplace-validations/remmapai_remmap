@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.5 (2026-12-28)
+
+- **Python 3.10 Compatibility**: Added a zero-dependency .remmap.toml fallback parser in remmap.policy so Python 3.10 environments (without stdlib tomllib) work cleanly alongside Python 3.11-3.13.
+
 ## 0.4.4 (2026-12-28)
 
 - **CI Baselines & Policy Config (`.remmap.toml`, `.remmapignore`, `--baseline`, `--write-baseline`, `--ignore-rule`, `--exclude`)**: Adopt `remmap` incrementally in existing repositories by snapshotting pre-existing findings into a deterministic baseline file (`--write-baseline .remmap-baseline.json`) and failing CI only on newly introduced findings (`--baseline .remmap-baseline.json --fail-on high`).
