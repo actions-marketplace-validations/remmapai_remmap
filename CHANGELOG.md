@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.15.1] - 2026-12-28
+
+### Fixed
+- **Dependency auditing on Python 3.10 (`deps`)**: Bundle the MIT-licensed tomli 2.5.0 parser so Python 3.10 audits `pyproject.toml`, `uv.lock`, `poetry.lock`, `Cargo.toml`, and `Cargo.lock` consistently with Python 3.11+. RemMap remains installable without runtime dependencies.
+- Updated version assertions and the development lockfile for the current release.
+
 ## [0.15.0] - 2026-12-28
 
 ### Fixed — Weekly Ecosystem Benchmark Precision & Stability

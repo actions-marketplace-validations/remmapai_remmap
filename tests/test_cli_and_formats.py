@@ -20,7 +20,7 @@ def test_version_flag(capsys):
     assert exc.value.code == 0
     out = capsys.readouterr().out.strip()
     assert out == f"remmap {__version__}"
-    assert __version__ == "0.15.0"
+    assert __version__ == "0.15.1"
 
 
 def test_rule_registry_counts_and_integrity():
