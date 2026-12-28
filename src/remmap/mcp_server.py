@@ -923,6 +923,74 @@ MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "audit_site_agent_readiness",
+        "description": "Audit llms.txt / llms-full.txt (LLMS001-LLMS026) and Schema.org / JSON-LD structured metadata (SCH001-SCH029) offline or via SSRF-safe live URL.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "description": "Local file/directory path or public https:// URL (when live=true)."},
+                "kind": {"type": "string", "enum": ["llms", "schema", "both"], "default": "both"},
+                "live": {"type": "boolean", "default": False, "description": "Perform SSRF-safe live URL fetch (blocks private IPs & Tailscale CGNAT)."},
+            },
+            "required": ["target"],
+        },
+    },
+    {
+        "name": "audit_crawl_log",
+        "description": "Analyze web/CDN access logs (Nginx, Apache, CloudFront, Cloudflare) for AI crawler attribution, spoofed bots, and robots.txt violations (ACL001-ACL021).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path to access log file or directory."},
+                "robots_path": {"type": "string", "description": "Optional robots.txt path."},
+                "llms_path": {"type": "string", "description": "Optional llms.txt path."},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "audit_telemetry",
+        "description": "Audit OpenTelemetry GenAI / agent telemetry configs and JSONL logs for PII, secrets, and missing redaction (TL000-TL108).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path to telemetry config, JSONL log, or directory."},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "triage_snapshot",
+        "description": "Safe read-only first-responder cyber triage snapshot validator (TRI001-TRI018) or incident checklist lookup.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path to read-only triage snapshot directory."},
+                "checklist": {"type": "string", "description": "Optional checklist name (list, linux, macos, windows, cloud, ai-agent)."},
+                "ioc_paths": {"type": "array", "items": {"type": "string"}, "description": "Optional CSV/STIX IOC files."},
+            },
+        },
+    },
+    {
+        "name": "cra_and_packs",
+        "description": "EU CRA Article 14 triage/deadline clock/ENISA drafts, multi-framework regulatory citation audit (crosswalk), and bundled security packs (Semgrep, OPA, Nuclei, Promptfoo, .remmap.toml profiles).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["cra_triage", "cra_clock", "cra_draft", "crosswalk_citations", "crosswalk_drift", "crosswalk_lookup", "packs_list", "packs_show", "packs_profile"],
+                    "default": "packs_list",
+                },
+                "kind": {"type": "string", "enum": ["vulnerability", "vuln", "incident"], "default": "vulnerability"},
+                "aware_at": {"type": "string", "description": "ISO-8601 UTC timestamp for CRA clock/draft."},
+                "cve": {"type": "string", "description": "Optional CVE ID."},
+                "actively_exploited": {"type": "boolean"},
+                "query": {"type": "string", "description": "Crosswalk query or pack/profile name."},
+            },
+        },
+    },
 ]
 
 
@@ -1227,6 +1295,75 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any]
                 event_format=str(event_format) if event_format else None,
             ), False
         except ValueError as exc:
+            return {"error": str(exc)}, True
+
+    if name == "audit_site_agent_readiness":
+        from remmap.scanners.llms import scan_llms, scan_llms_url
+        from remmap.scanners.schema_audit import scan_schema, scan_schema_url
+        target = str(arguments.get("target") or "")
+        kind = str(arguments.get("kind") or "both").lower()
+        live = bool(arguments.get("live", False))
+        out = {}
+        if kind in ("llms", "both"):
+            r = scan_llms_url(target) if live else scan_llms(target)
+            out["llms"] = r.to_dict()
+        if kind in ("schema", "both"):
+            r = scan_schema_url(target) if live else scan_schema(target)
+            out["schema"] = r.to_dict()
+        return out, False
+
+    if name == "audit_crawl_log":
+        from remmap.scanners.crawl_log import scan_crawl_log
+        r = scan_crawl_log(
+            str(arguments.get("path") or ""),
+            robots_path=arguments.get("robots_path"),
+            llms_path=arguments.get("llms_path"),
+        )
+        return r.to_dict(), False
+
+    if name == "audit_telemetry":
+        from remmap.scanners.telemetry import scan_telemetry
+        r = scan_telemetry(str(arguments.get("path") or ""))
+        return r.to_dict(), False
+
+    if name == "triage_snapshot":
+        from remmap.scanners.triage import list_triage_checklists, render_triage_checklist, scan_triage
+        ck = arguments.get("checklist")
+        if ck:
+            ck_s = str(ck).strip().lower()
+            if ck_s == "list":
+                return {"checklists": list_triage_checklists()}, False
+            return {"checklist": ck_s, "content": render_triage_checklist(ck_s, fmt="text")}, False
+        r = scan_triage(str(arguments.get("path") or ""), ioc_paths=arguments.get("ioc_paths") or [])
+        return r.to_dict(), False
+
+    if name == "cra_and_packs":
+        from remmap.cra_clock import build_cra_draft, compute_cra_clock, triage_cra
+        from remmap.crosswalk import audit_regulatory_citations, load_drift_report, lookup_crosswalk
+        from remmap.packs import list_packs, render_profile_toml, show_pack
+        action = str(arguments.get("action") or "packs_list").strip().lower()
+        try:
+            if action == "cra_triage":
+                return triage_cra(str(arguments.get("kind") or "vuln"), actively_exploited=arguments.get("actively_exploited"), cve=arguments.get("cve")), False
+            if action == "cra_clock":
+                return compute_cra_clock(str(arguments.get("kind") or "vuln"), str(arguments.get("aware_at") or "")), False
+            if action == "cra_draft":
+                return build_cra_draft(str(arguments.get("kind") or "vuln"), aware_at=arguments.get("aware_at"), cve=arguments.get("cve")), False
+            if action == "crosswalk_citations":
+                return audit_regulatory_citations(framework=arguments.get("query")), False
+            if action == "crosswalk_drift":
+                return load_drift_report(), False
+            if action == "crosswalk_lookup":
+                return lookup_crosswalk(str(arguments.get("query") or "ASI01")), False
+            if action == "packs_list":
+                return list_packs(), False
+            if action == "packs_show":
+                return show_pack(str(arguments.get("query") or "semgrep")), False
+            if action == "packs_profile":
+                q = str(arguments.get("query") or "agent-strict")
+                return {"profile": q, "toml": render_profile_toml(q)}, False
+            return {"error": f"Unknown cra_and_packs action: {action!r}"}, True
+        except Exception as exc:
             return {"error": str(exc)}, True
 
     return {"error": f"Unknown tool: {name}"}, True

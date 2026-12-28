@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.14.0] - 2026-12-28
+
+### Added — Wave 4 Full Consolidation (864 Rules, 9 Modules, 24 MCP Tools)
+- **llms.txt / llms-full.txt Linting (`network` module, `LLMS001`–`LLMS026`)**: Full offline + SSRF-safe `--live` linting for `llms.txt` / `llms-full.txt` structure, token/byte budgets, broken links, dangerous URL schemes, and prompt-injection directives (`remmap llms-lint`).
+- **Schema.org / JSON-LD Auditing (`network` module, `SCH001`–`SCH029`)**: Full offline + SSRF-safe `--live` JSON-LD / Schema.org structured metadata auditing (`remmap schema-audit`).
+- **AI Crawler Access Log Analysis (`network` module, `ACL001`–`ACL021`)**: Web/CDN access log attribution (Nginx, Apache, CloudFront, Cloudflare), spoofed AI bot CIDR verification, `robots.txt`/`llms.txt` compliance cross-checking, and WAF rule export (`remmap crawl-log`).
+- **Safe Read-Only First-Responder Triage (`runtime` module, `TRI001`–`TRI018`)**: Read-only cyber triage snapshot validation, IOC matching (CSV/STIX), and platform checklists (`remmap triage`).
+- **OpenTelemetry GenAI Telemetry Linting (`ai-security` module, `TL000`, `TL001`–`TL006`, `TL101`–`TL108`)**: OTel collector/agent `.env` config auditing, JSONL trace PII/secret leak detection, and deterministic log scrubbing (`remmap telemetry-lint --scrub`).
+- **Multi-Framework Crosswalk & EU CRA Article 14 Clock (`compliance` module, `CW001`–`CW006`, `CRA001`–`CRA006`)**: Deterministic regulatory citation checker, EU AI Act mismatch audit, MITRE ATLAS / OWASP drift engine, STIX export (`remmap crosswalk`), and EU CRA Article 14 triage, 24h/72h/14d reporting clock, and ENISA draft generator (`remmap cra`).
+- **Bundled Security Packs & `.remmap.toml` Profiles**: Shipped Semgrep YAML, OPA Rego, Nuclei YAML, and Promptfoo OWASP ASI packs plus 5 curated `.remmap.toml` profiles (`remmap packs list|show|export|profile`).
+- **5 New MCP Tools (24 total)**: `audit_site_agent_readiness`, `audit_crawl_log`, `audit_telemetry`, `triage_snapshot`, and `cra_and_packs`.
+- **SSRF & Tailscale CGNAT Hardening**: All Wave 4 live network fetchers strictly block loopback, RFC1918 private networks, link-local metadata endpoints, and Tailscale CGNAT (`100.64.0.0/10`).
+
 ## [0.13.0] - 2026-12-28
 
 ### Added (Enterprise SIEM Upgrades & Audit Precision Fixes)

@@ -26,8 +26,8 @@ from remmap.scanners.tls import scan_tls, scan_tls_live
 
 
 def test_v0110_version_rule_counts_and_network_module() -> None:
-    assert __version__ == "0.13.0"
-    assert len(RULES) == 743
+    assert __version__ == "0.14.0"
+    assert len(RULES) == 864
     assert len(WAVE2_RULES) == 180
 
     for rid, meta in WAVE2_RULES.items():
@@ -45,7 +45,7 @@ def test_v0110_version_rule_counts_and_network_module() -> None:
 
     mods, scanners = resolve_modules(modules=["network"])
     assert mods == ["network"]
-    assert {"network", "bgp", "firewall", "dns", "dmarc", "dnssec", "tls", "rpki", "site"} == scanners
+    assert {"network", "bgp", "firewall", "dns", "dmarc", "dnssec", "tls", "rpki", "site", "llms", "schema", "crawl_log"} == scanners
 
     _mods_no_net, scanners_no_net = resolve_modules(disable_modules=["network"])
     assert scanners_no_net.isdisjoint({"bgp", "firewall", "dns", "dnssec", "tls", "rpki"})

@@ -62,6 +62,21 @@ from remmap.scanners.mcp_auth import scan_mcp_auth, scan_mcp_auth_live
 from remmap.scanners.xmcp import scan_xmcp, scan_xmcp_live
 from remmap.scanners.mcp_conformance import scan_mcp_conformance, scan_mcp_conformance_live
 from remmap.scanners.mcp_monitor import scan_mcp_monitor, scan_mcp_monitor_live
+from remmap.scanners.llms import scan_llms, scan_llms_url
+from remmap.scanners.schema_audit import scan_schema, scan_schema_url
+from remmap.scanners.crawl_log import export_crawl_waf, scan_crawl_log
+from remmap.scanners.telemetry import scan_telemetry, scrub_telemetry_text
+from remmap.scanners.triage import list_triage_checklists, render_triage_checklist, scan_triage
+from remmap.crosswalk import (
+    audit_regulatory_citations,
+    load_drift_report,
+    load_stix_bundle,
+    lookup_crosswalk,
+    map_crosswalk,
+    tag_advisory_text,
+)
+from remmap.cra_clock import build_cra_draft, compute_cra_clock, render_cra_markdown, triage_cra
+from remmap.packs import export_pack, list_packs, render_profile_toml, show_pack
 from remmap.scanners.firewall import scan_firewall
 from remmap.scanners.dns import scan_dns, scan_dns_live
 from remmap.scanners.dnssec import DEFAULT_DOH_RESOLVER, scan_dnssec, scan_dnssec_live
@@ -229,12 +244,17 @@ def build_parser() -> argparse.ArgumentParser:
         ("xmcp", "Audit MCP HTTP headers, X-Mesh-Mcp-Tool, CORS, Origin, and Session-ID offline or with --live (XMCP001-XMCP020)."),
         ("mcp-conformance", "Audit MCP JSON-RPC 2.0 & Streamable HTTP protocol conformance offline or with --live (MCONF001-MCONF014)."),
         ("mcp-monitor", "Audit MCP tool-list drift/rug-pulls offline or probe endpoints with --live (MMON001-MMON006)."),
+        ("llms-lint", "Lint llms.txt / llms-full.txt for structure, budgets, broken links, and prompt injection (LLMS001-LLMS026)."),
+        ("schema-audit", "Audit JSON-LD / Schema.org structured metadata offline or with --live (SCH001-SCH029)."),
+        ("crawl-log", "Analyze web/CDN access logs for AI crawler attribution, spoofed bots & robots.txt compliance (ACL001-ACL021)."),
+        ("telemetry-lint", "Audit OpenTelemetry GenAI configs & JSONL agent logs for PII/secrets (TL000-TL108)."),
+        ("triage", "Safe read-only first-responder cyber triage snapshot validator & checklists (TRI001-TRI018)."),
         ("guard", "Inspect prompt or tool-output text/files with deterministic local runtime guardrails (RG-INJ/EXF/STR/OBF/CLS)."),
     ]
     for name, help_text in path_commands:
         p = sub.add_parser(name, help=help_text)
         p.add_argument("target", nargs="?", default=".", help="File, directory, or live host/domain/prefix with --live (default: .).")
-        if name in {"dns", "dnssec", "tls", "rpki", "a2a", "mcp-auth", "xmcp", "mcp-conformance", "mcp-monitor"}:
+        if name in {"dns", "dnssec", "tls", "rpki", "a2a", "mcp-auth", "xmcp", "mcp-conformance", "mcp-monitor", "llms-lint", "schema-audit"}:
             p.add_argument("--live", action="store_true", help="Run SSRF-protected live network check (offline by default).")
         if name == "dnssec":
             p.add_argument("--resolver", default=DEFAULT_DOH_RESOLVER, help="HTTPS DoH resolver URL for --live.")
@@ -243,6 +263,20 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--asn", default=None, help="Origin ASN (e.g. AS13335) for --live RPKI check.")
             p.add_argument("--roas", action="append", default=None, help="Optional ROA file path(s) for offline RPKI audit.")
             p.add_argument("--service", default=DEFAULT_RPKI_SERVICE, help="HTTPS RPKI validator URL for --live.")
+        if name == "llms-lint":
+            p.add_argument("--check-links", action="store_true", help="Perform SSRF-safe live HTTP checks on linked URLs.")
+            p.add_argument("--max-tokens", type=int, default=None, help="Maximum estimated token budget.")
+            p.add_argument("--max-bytes", type=int, default=None, help="Maximum file byte size budget.")
+        if name == "crawl-log":
+            p.add_argument("--robots", default=None, help="Optional robots.txt path for compliance cross-check.")
+            p.add_argument("--llms", default=None, help="Optional llms.txt path for compliance cross-check.")
+            p.add_argument("--sitemap", default=None, help="Optional sitemap.xml path for compliance cross-check.")
+            p.add_argument("--export-waf", choices=("cloudflare", "nginx", "caddy", "robots"), default=None, help="Export WAF/edge rules.")
+        if name == "telemetry-lint":
+            p.add_argument("--scrub", action="store_true", help="Scrub secrets/PII from a JSONL telemetry log and print redacted output.")
+        if name == "triage":
+            p.add_argument("--iocs", action="append", default=[], help="Optional CSV/STIX IOC file(s) to match against snapshot.")
+            p.add_argument("--checklist", default=None, help="Print a read-only first-responder checklist (list, linux, macos, windows, cloud, ai-agent).")
         _add_common_flags(p)
         if name == "scan":
             p.add_argument("--modules", default=None, help="Comma-separated modules to enable (see: remmap modules).")
@@ -405,6 +439,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override the recommended RemMap event format for this platform.",
     )
     p_siem.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    p_cra = sub.add_parser("cra", help="EU Cyber Resilience Act Article 14 triage, 24h/72h/14d clock, and ENISA drafts.")
+    p_cra.add_argument("action", choices=("triage", "clock", "draft"), help="CRA action to run.")
+    p_cra.add_argument("--kind", choices=("vulnerability", "vuln", "incident"), default="vulnerability", help="CRA event kind (default: vuln).")
+    p_cra.add_argument("--aware-at", default=None, help="ISO-8601 UTC timestamp of awareness.")
+    p_cra.add_argument("--fix-available-at", default=None, help="ISO-8601 UTC timestamp when fix became available.")
+    p_cra.add_argument("--cve", default=None, help="CVE identifier (e.g. CVE-2026-12345).")
+    p_cra.add_argument("--actively-exploited", action="store_true", default=None, help="Mark vulnerability as actively exploited.")
+    p_cra.add_argument("--product", default=None, help="Product name for ENISA notification draft.")
+    p_cra.add_argument("--summary", default=None, help="Brief incident/vulnerability summary for draft.")
+    p_cra.add_argument("-f", "--format", choices=("text", "json", "markdown"), default="text")
+
+    p_cw = sub.add_parser("crosswalk", help="Multi-framework AI security crosswalk, regulatory citation audit, drift & STIX export.")
+    p_cw.add_argument("action", choices=("lookup", "map", "citations", "drift", "advisories", "export-stix"), help="Crosswalk action.")
+    p_cw.add_argument("query", nargs="?", default=None, help="Query ID, framework, or advisory title.")
+    p_cw.add_argument("--from-fw", default=None, help="Source framework for 'map'.")
+    p_cw.add_argument("--to-fw", default=None, help="Target framework for 'map'.")
+    p_cw.add_argument("--framework", default=None, help="Filter framework for 'citations'.")
+    p_cw.add_argument("--description", default="", help="Advisory description for 'advisories' tagging.")
+    p_cw.add_argument("-f", "--format", choices=("text", "json"), default="json")
+
+    p_packs = sub.add_parser("packs", help="List, inspect, or export bundled security packs (Semgrep, OPA, Nuclei, Promptfoo) & .remmap.toml profiles.")
+    p_packs.add_argument("action", nargs="?", default="list", choices=("list", "show", "export", "profile"), help="Pack action (default: list).")
+    p_packs.add_argument("name", nargs="?", default=None, help="Pack or profile name (semgrep, opa, nuclei, promptfoo, all, agent-strict, enterprise-compliance, ...).")
+    p_packs.add_argument("--out", default="./remmap-packs", help="Destination directory for 'export'.")
+    p_packs.add_argument("-f", "--format", choices=("text", "json"), default="text")
 
     p_fin = sub.add_parser("finops", help="Analyze LLM context budgets, prompt-cache busting risks, and monthly tier costs.")
     p_fin.add_argument("target", nargs="?", default=".", help="File or directory to analyze (default: .).")
@@ -799,6 +859,89 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stdout.write(format_siem_text(data))
         return 0
 
+    if args.subcommand == "cra":
+        if args.action == "triage":
+            payload = triage_cra(args.kind, actively_exploited=args.actively_exploited, cve=args.cve)
+        elif args.action == "clock":
+            if not args.aware_at:
+                sys.stderr.write("Error: --aware-at ISO-8601 timestamp is required for 'remmap cra clock'.\n")
+                return 2
+            payload = compute_cra_clock(args.kind, args.aware_at, fix_available_at=args.fix_available_at)
+        else:
+            payload = build_cra_draft(args.kind, product=args.product, aware_at=args.aware_at, summary=args.summary, cve=args.cve)
+        if args.format == "json":
+            sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+        else:
+            sys.stdout.write(render_cra_markdown(payload, mode=args.action) + "\n")
+        return 0
+
+    if args.subcommand == "crosswalk":
+        if args.action == "lookup":
+            payload = lookup_crosswalk(args.query or "ASI01")
+        elif args.action == "map":
+            payload = map_crosswalk(args.from_fw or "owasp-agentic", args.query or "ASI01", to_framework=args.to_fw)
+        elif args.action == "citations":
+            payload = audit_regulatory_citations(framework=args.framework)
+        elif args.action == "drift":
+            payload = load_drift_report()
+        elif args.action == "advisories":
+            payload = tag_advisory_text(args.query or "AI Agent Advisory", args.description or args.query or "")
+        else:
+            payload = load_stix_bundle()
+        sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+        return 0
+
+    if args.subcommand == "packs":
+        if args.action == "list":
+            data = list_packs()
+            if args.format == "json":
+                sys.stdout.write(json.dumps(data, indent=2) + "\n")
+            else:
+                lines = ["Bundled RemMap Security Packs:"]
+                for pk in data["packs"]:
+                    lines.append(f"  - {pk['name']} ({pk['kind']}, {pk['file_count']} files): {pk['description']}")
+                lines.append("\nCurated .remmap.toml Policy Profiles:")
+                for pr in data["profiles"]:
+                    lines.append(f"  - {pr['name']} (fail_on={pr['fail_on']}): {pr['description']}")
+                sys.stdout.write("\n".join(lines) + "\n")
+            return 0
+        if args.action == "profile":
+            if not args.name:
+                sys.stderr.write("Error: specify a profile name.\n")
+                return 2
+            toml_txt = render_profile_toml(args.name)
+            sys.stdout.write(json.dumps({"profile": args.name, "toml": toml_txt}, indent=2) + "\n" if args.format == "json" else toml_txt)
+            return 0
+        if args.action == "show":
+            if not args.name:
+                sys.stderr.write("Error: specify a pack or profile name.\n")
+                return 2
+            data = show_pack(args.name)
+            sys.stdout.write(json.dumps(data, indent=2) + "\n")
+            return 0
+        if args.action == "export":
+            exported = export_pack(args.name or "all", args.out)
+            sys.stdout.write(json.dumps({"exported": exported}, indent=2) + "\n" if args.format == "json" else "\n".join(exported) + "\n")
+            return 0
+
+    if args.subcommand == "triage" and getattr(args, "checklist", None):
+        ck = str(args.checklist).strip().lower()
+        if ck == "list":
+            items = list_triage_checklists()
+            sys.stdout.write(json.dumps(items, indent=2) + "\n" if args.format == "json" else "\n".join(f"- {i['name']}: {i['title']} ({i['steps']} steps)" for i in items) + "\n")
+        else:
+            sys.stdout.write(render_triage_checklist(ck, fmt="json" if args.format == "json" else "text") + "\n")
+        return 0
+
+    if args.subcommand == "telemetry-lint" and getattr(args, "scrub", False):
+        p = Path(args.target)
+        if not p.is_file():
+            sys.stderr.write(f"Error: --scrub requires a JSONL file path, got {args.target}\n")
+            return 2
+        scrubbed, count = scrub_telemetry_text(p.read_text(encoding="utf-8", errors="replace"), path=str(p))
+        sys.stdout.write(scrubbed + "\n")
+        return 0
+
     if args.subcommand == "optimize":
         result = scan_optimize(args.target)
         if args.ai:
@@ -856,6 +999,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "xmcp": (lambda t: scan_xmcp_live(t) if getattr(args, "live", False) else scan_xmcp(t)),
         "mcp-conformance": (lambda t: scan_mcp_conformance_live(t) if getattr(args, "live", False) else scan_mcp_conformance(t)),
         "mcp-monitor": (lambda t: scan_mcp_monitor_live(t) if getattr(args, "live", False) else scan_mcp_monitor(t)),
+        "llms-lint": (lambda t: scan_llms_url(t, max_tokens=getattr(args, "max_tokens", None), max_bytes=getattr(args, "max_bytes", None), check_links=getattr(args, "check_links", False)) if getattr(args, "live", False) else scan_llms(t, max_tokens=getattr(args, "max_tokens", None), max_bytes=getattr(args, "max_bytes", None), check_links=getattr(args, "check_links", False))),
+        "schema-audit": (lambda t: scan_schema_url(t) if getattr(args, "live", False) else scan_schema(t)),
+        "crawl-log": (lambda t: scan_crawl_log(t, robots_path=getattr(args, "robots", None), llms_path=getattr(args, "llms", None), sitemap_path=getattr(args, "sitemap", None))),
+        "telemetry-lint": scan_telemetry,
+        "triage": (lambda t: scan_triage(t, ioc_paths=getattr(args, "iocs", []))),
         "guard": (lambda t: scan_guard_text(Path(t).read_text(encoding="utf-8", errors="replace"), target_label=str(t)) if Path(t).is_file() else scan_guard_text(str(t), target_label="<cli>")),
         "redteam": scan_redteam,
     }

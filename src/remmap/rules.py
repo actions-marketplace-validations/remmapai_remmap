@@ -2025,6 +2025,10 @@ from remmap.rules_wave3 import WAVE3_RULES  # noqa: E402
 
 RULES.update(WAVE3_RULES)
 
+from remmap.rules_wave4 import WAVE4_RULES  # noqa: E402
+
+RULES.update(WAVE4_RULES)
+
 
 def get_rule(rule_id: str) -> RuleMetadata:
     return RULES[rule_id]

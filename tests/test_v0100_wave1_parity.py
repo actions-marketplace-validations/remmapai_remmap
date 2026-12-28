@@ -30,10 +30,10 @@ from remmap.threats import (
 
 
 def test_v0100_version_rules_and_modules() -> None:
-    assert __version__ == "0.13.0"
-    assert len(RULES) == 743
+    assert __version__ == "0.14.0"
+    assert len(RULES) == 864
     tools_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
-    assert tools_resp is not None and len(tools_resp["result"]["tools"]) == 19
+    assert tools_resp is not None and len(tools_resp["result"]["tools"]) == 24
     assert "iam" in MODULES["infra"].scanners
     assert "k8s_iac" in MODULES["infra"].scanners
     assert "ci" in MODULES["infra"].scanners
