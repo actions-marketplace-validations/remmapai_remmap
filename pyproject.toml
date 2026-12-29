@@ -65,6 +65,7 @@ where = ["src"]
     "_vendor_tomli/py.typed",
     "scanners/_crosswalk/_data/*",
     "scanners/_ai_crawl_log/data/*",
+    "data/*",
     "_packs/**/*",
     "_packs/*/*",
     "_packs/*/*/*",

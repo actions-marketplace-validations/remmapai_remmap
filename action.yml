@@ -1,5 +1,5 @@
 name: "RemMap AI Security Scan"
-description: "Unified AI, MCP, agent, infrastructure, network, and dependency SCA security scanner (880 rules, 10 modules) with SARIF, OCSF, ECS, CEF, LEEF, and PR Summary output."
+description: "Unified AI, MCP, agent, infrastructure, network, and dependency SCA security scanner (881 rules, 10 modules) with SARIF, OCSF, ECS, CEF, LEEF, and PR Summary output."
 author: "RemMap"
 branding:
   icon: "shield"

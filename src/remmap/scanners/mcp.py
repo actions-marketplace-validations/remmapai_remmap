@@ -1081,5 +1081,8 @@ def scan_mcp(target: str | Path) -> ScanResult:
     except Exception:
         pass
 
+    from remmap.scanners.mcp_bind import append_mcp_bind_findings
+
+    append_mcp_bind_findings(result, root)
     result.findings = deduplicate_findings(result.findings)
     return result

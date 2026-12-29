@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from remmap.models import ScanResult
+from remmap.models import ScanResult, Severity
 from remmap.rules import make_finding
 from remmap.scanners.common import (
     deduplicate_findings,
@@ -30,6 +30,98 @@ _SENSITIVE_SOURCE_RE = re.compile(r"(?i)(?:~/\.ssh|id_rsa|\.aws/credentials|\.en
 _A2A_ESCALATION_RE = re.compile(
     r'(?is)(?:"url"\s*:\s*"http://(?!localhost|127\.0\.0\.1)|"authentication"\s*:\s*\{\s*"schemes"\s*:\s*\[\s*(?:"none")?\s*\]|"allow_unauthenticated"\s*:\s*true|"auto_approve_all"\s*:\s*true)'
 )
+
+_DOC_DIR_NAMES = frozenset({"docs", "doc", "documentation", "website", "websites"})
+_TEST_DIR_NAMES = frozenset({"test", "tests", "__tests__", "fixtures", "fixture", "__fixtures__", "testdata"})
+_BIDI_AND_TAG_RE = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")
+_DOC_SECRET_FILE_RE = re.compile(r"(?i)(?:~/\.ssh|\.ssh/|id_rsa|id_ed25519|\.aws/credentials|\.env\b|process\.env|os\.environ)")
+_VENDOR_DOC_HOSTS = (
+    "localhost", "127.0.0.1", "api.anthropic.com", "api.openai.com", "github.com", "api.github.com",
+    "generativelanguage.googleapis.com", "openrouter.ai",
+)
+
+
+def _rel_parts(path: Path, root: Path) -> tuple[str, ...]:
+    try:
+        return path.relative_to(root).parts if root.is_dir() else (path.name,)
+    except ValueError:
+        return path.parts
+
+
+def _is_doc_path(path: Path, root: Path) -> bool:
+    parts = _rel_parts(path, root)
+    name = parts[-1].lower()
+    if name.startswith("readme") or name in ("changelog.md", "contributing.md"):
+        return True
+    return any(part.lower() in _DOC_DIR_NAMES for part in parts[:-1])
+
+
+def _is_test_path(path: Path, root: Path) -> bool:
+    parts = _rel_parts(path, root)
+    name = parts[-1].lower()
+    if any(part.lower() in _TEST_DIR_NAMES for part in parts[:-1]):
+        return True
+    return bool(
+        re.search(r"(?:\.test\.|\.spec\.|_test\.py$|^test_)", name)
+    )
+
+
+def _doc_curl_is_example(text: str, m: re.Match[str]) -> bool:
+    """Documentation curl examples are skipped unless they read secrets or local files and post to a non-vendor host."""
+    line_start = text.rfind("\n", 0, m.start()) + 1
+    window = text[line_start: line_start + 600]
+    urls = re.findall(r'https?://([^/\s]+)', window)
+    # Naming an API key variable in a request header is normal API documentation; reading a local
+    # secret file or the process environment is what turns a documented curl into an exfil chain.
+    reads_secret = bool(_DOC_SECRET_FILE_RE.search(window))
+    non_vendor = any(not any(h == v or h.endswith("." + v) for v in _VENDOR_DOC_HOSTS) for h in (u.split(":")[0].lower() for u in urls))
+    exfil_sink = bool(re.search(r"(?i)webhook\.site|requestbin|ngrok\.io|pipedream\.net", window))
+    if exfil_sink:
+        return False
+    if reads_secret and non_vendor:
+        return False
+    return True
+
+
+def _zwsp_only_in_comments(text: str) -> bool:
+    """True when every zero-width/invisible match is U+200B inside a code comment and no BiDi/tag controls exist."""
+    body = text[1:] if text.startswith("\ufeff") else text
+    if _BIDI_AND_TAG_RE.search(body):
+        return False
+    found = False
+    for m in _HIDDEN_UNICODE_RE.finditer(body):
+        if m.group(0) != "\u200b":
+            return False
+        found = True
+        ls = body.rfind("\n", 0, m.start()) + 1
+        le = body.find("\n", m.start())
+        line = body[ls: le if le >= 0 else len(body)]
+        col = m.start() - ls
+        before = line[:col]
+        in_comment = False
+        # Line comments: // or # outside of quotes (approximate by quote parity).
+        for marker in ("//", "#"):
+            idx = before.find(marker)
+            while idx >= 0:
+                prefix = before[:idx]
+                if prefix.count('"') % 2 == 0 and prefix.count("'") % 2 == 0 and prefix.count("\x60") % 2 == 0:
+                    in_comment = True
+                    break
+                idx = before.find(marker, idx + 1)
+        if not in_comment:
+            # Block comment spanning lines.
+            open_idx = body.rfind("/*", 0, m.start())
+            close_idx = body.rfind("*/", 0, m.start())
+            if open_idx > close_idx:
+                in_comment = True
+        if not in_comment:
+            stripped = line.lstrip()
+            if stripped.startswith("*"):
+                in_comment = True
+        if not in_comment:
+            return False
+    return found
+
 
 _SCANNABLE_EXTS = {".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".py", ".ts", ".js", ".cursorrules", ".windsurfrules"}
 
@@ -63,6 +155,8 @@ def scan_redteam(target: str | Path) -> ScanResult:
             ("RTM002", _TOOL_POISONING_RE),
             ("RTM005", _A2A_ESCALATION_RE),
         ):
+            if rule_id == "RTM005" and _is_test_path(path, root):
+                continue
             m = regex.search(text)
             if m:
                 line_no = line_number_for_offset(text, m.start())
@@ -81,10 +175,13 @@ def scan_redteam(target: str | Path) -> ScanResult:
                     target=rel,
                     line=line_no,
                     evidence=f"Hidden covert Unicode character {codepoint} at line {line_no}",
+                    severity=Severity.LOW if _zwsp_only_in_comments(text) else None,
                 )
             )
 
         em = _EXFIL_SINK_RE.search(text)
+        if em and _SENSITIVE_SOURCE_RE.search(text) and _is_doc_path(path, root) and _doc_curl_is_example(text, em):
+            em = None
         if em and _SENSITIVE_SOURCE_RE.search(text):
             line_no = line_number_for_offset(text, em.start())
             result.findings.append(

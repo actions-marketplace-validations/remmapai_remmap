@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+- MCP029: new check for HTTP, SSE, and Streamable HTTP MCP servers that bind to all network interfaces (0.0.0.0, ::, an empty host, or a default of all interfaces) without required authentication or Host/Origin validation. Covers Express, Node http, Fastify, Hono, the MCP SDK transports, FastMCP, uvicorn, Starlette, and built npm dist files. Runs in the default scan, scan --agents, and remmap mcp.
+- Known-affected npm MCP package data, starting with mcp-http-server versions verified as affected by CVE-2026-81735.
+
+### Changed
+- ACL017 skips JSONL application data in source and documentation folders unless the file name identifies an access log, and reports the log file path.
+- RTM004 skips curl examples in README files and documentation unless they read local secret files and send to a non-vendor host.
+- RTM005 skips test fixtures.
+- RTM003 rates a zero-width space found only inside code comments, with no bidirectional controls, as low.
+
 ## [0.19.2] - 2026-12-29
 
 ### Changed

@@ -185,6 +185,9 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
         combined.scanners_run.append('redteam')
         combined.findings.extend(rt.findings)
         combined.errors.extend(rt.errors)
+    from remmap.scanners.mcp_bind import append_mcp_bind_findings
+
+    append_mcp_bind_findings(combined, root)
     combined.findings = deduplicate_findings(combined.findings)
     # Cross-scanner dedupe: avoid reporting the same missing manifest license under both SBM005 and LIC009.
     sbm005_targets = {

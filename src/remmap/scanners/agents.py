@@ -527,6 +527,16 @@ def scan_agents(
             for err in sub.errors:
                 combined.errors.append(_redact_text(err))
 
+    # MCP029: HTTP MCP servers bound to all interfaces (repository sources, including built dist files).
+    if include_repo and root.exists() and _allowed("mcp"):
+        from remmap.scanners.mcp_bind import scan_mcp_bind
+
+        bind_findings, _ = scan_mcp_bind(root)
+        if bind_findings:
+            _record_scanner("mcp")
+            base = root if root.is_dir() else root.parent
+            for finding in bind_findings:
+                combined.findings.append(finding)
     combined.scanners_run = scanners_used
     combined.findings = deduplicate_findings(combined.findings)
     return combined

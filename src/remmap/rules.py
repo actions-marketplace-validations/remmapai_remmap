@@ -1865,6 +1865,16 @@ _register(
         mitre_atlas=("AML.T0051",),
     ),
     RuleMetadata(
+        rule_id="MCP029",
+        scanner="mcp",
+        title="HTTP MCP Server Bound to All Network Interfaces Without Auth or Host/Origin Validation",
+        description="An HTTP, SSE, or Streamable HTTP MCP server listens on every network interface (0.0.0.0, ::, an empty host, or a default of all interfaces) and either requires no authentication or does not validate Host/Origin headers, exposing agent tools to the network and to DNS rebinding.",
+        severity=Severity.HIGH,
+        remediation="Bind 127.0.0.1, use stdio, require auth, validate Host/Origin.",
+        cwe=("CWE-1327", "CWE-306"),
+        owasp_mcp=("MCP07",),
+    ),
+    RuleMetadata(
         rule_id="RTM003",
         scanner="redteam",
         title="Hidden Unicode / Zero-Width / BiDi Trojan-Source Covert Payload",

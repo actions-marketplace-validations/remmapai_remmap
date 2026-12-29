@@ -1,0 +1,27 @@
+{
+  "schema": "remmap-known-bad-mcp-packages/1",
+  "description": "npm MCP packages and exact versions verified as affected by a public advisory. Only versions whose published tarball was inspected are listed.",
+  "packages": [
+    {
+      "name": "mcp-http-server",
+      "ecosystem": "npm",
+      "advisory": "CVE-2026-81735",
+      "title": "Streamable HTTP and SSE MCP server defaults its listen address to '::' (all interfaces) and applies authentication only when the caller supplies middleware",
+      "severity": "critical",
+      "known_exploited": true,
+      "versions": [
+        "1.2.0-beta.0",
+        "1.2.0",
+        "1.2.1-beta.0",
+        "1.2.1-beta.1",
+        "1.2.1-beta.2",
+        "1.2.1",
+        "1.2.2",
+        "1.2.3",
+        "1.2.4"
+      ],
+      "not_affected_verified": ["1.1.1-beta.3", "1.1.1", "1.1.2", "1.1.3", "1.1.4", "1.1.5"],
+      "source_url": "https://nvd.nist.gov/vuln/detail/CVE-2026-81735"
+    }
+  ]
+}

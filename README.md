@@ -77,7 +77,7 @@ Step-by-step guide: [Set up remmap in a repository](https://remmap.com/guides/se
 
 | Command | Scope | Rules |
 | :--- | :--- | :--- |
-| `remmap scan <path>` | Auto-detect and run all applicable security scanners in one pass | 880 built-in rules across 10 modules (including 127 core AI/MCP/infra rules and `HOK001`) |
+| `remmap scan <path>` | Auto-detect and run all applicable security scanners in one pass | 881 built-in rules across 10 modules (including 127 core AI/MCP/infra rules and `HOK001`) |
 | `remmap snowflake <path>` | Snowflake SQL/DDL, Terraform, Cortex, Managed MCP, RSS & `ACCOUNT_USAGE` posture | `SNW001`–`SNW028` (28) |
 | `remmap mcp <path>` | MCP configs, OAuth/PKCE, Origin/CORS, SSRF, tool poisoning & rug-pull checks | `MCP001`–`MCP016` (16, incl. Code-Mode) |
 | `remmap skill <path>` | `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules` prompt-injection & exfil | `SKL001`–`SKL010` (10) |
@@ -165,6 +165,18 @@ remmap mcp
 ```
 
 > Scanning MCP configs from the CLI still works identically: pass a path or flag (e.g. `remmap mcp . --format sarif`).
+
+## HTTP MCP Server Bind Exposure (`MCP029`)
+
+`MCP029` is a new check for HTTP, SSE, and Streamable HTTP MCP servers. It reports a server that listens on every network interface (`0.0.0.0`, `::`, an empty host, or a default of all interfaces, including Node `listen(port)` with no host) when the server requires no authentication or does not validate `Host`/`Origin` headers (DNS rebinding). It covers TypeScript and JavaScript servers built with Express, Node `http`, Fastify, or Hono and the MCP SDK transports, Python servers built with FastMCP, uvicorn, or Starlette, and the built `dist/*.js` files shipped in npm packages.
+
+Localhost binds, stdio servers, binds selected by an environment variable or flag whose default is localhost, and test fixtures or documentation are not reported. The check runs in `remmap scan`, `remmap scan --agents`, and `remmap mcp`.
+
+Remediation: bind 127.0.0.1, use stdio, require auth, validate Host/Origin.
+
+remmap also ships a small list of npm MCP package versions verified as affected by public advisories, starting with `mcp-http-server` versions affected by CVE-2026-81735. A package is reported only when its published build still defaults to all interfaces.
+
+This release also sharpens precision: `ACL017` skips JSONL application data in source and documentation folders and reports the log file path, `RTM004` skips curl examples in README and docs, `RTM005` skips test fixtures, and a zero-width space that appears only inside a code comment, with no bidirectional controls, is rated low by `RTM003`.
 
 ## Output Formats & CI Gating
 
