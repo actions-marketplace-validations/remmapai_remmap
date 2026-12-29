@@ -137,6 +137,21 @@ def parse_declared_capabilities(skill_text: str) -> tuple[set[str], bool, int]:
     return declared, has_fm, fm_end_line
 
 
+
+_CAPABILITY_DECL_KEYS = ("allowed-tools", "allowed_tools", "permissions", "capabilities", "tools", "scopes")
+
+
+def _frontmatter_declares_capabilities(skill_text: str) -> bool:
+    """True when SKILL.md frontmatter contains an explicit capability/tool declaration."""
+    try:
+        fm = extract_frontmatter(skill_text)
+    except ParseError:
+        return False
+    if not fm.present or not isinstance(fm.data, dict):
+        return False
+    return any(key in fm.data for key in _CAPABILITY_DECL_KEYS)
+
+
 def synthesize_capability_manifest(
     hits: list[CapabilityHit],
     *,
@@ -160,8 +175,10 @@ def synthesize_capability_manifest(
     declared: set[str] = set()
     has_fm = False
     fm_end_line = 1
+    declares_capabilities = False
     if skill_md_text is not None:
         declared, has_fm, fm_end_line = parse_declared_capabilities(skill_md_text)
+        declares_capabilities = _frontmatter_declares_capabilities(skill_md_text)
 
     findings: list[Finding] = []
     capabilities_out: dict[str, Any] = {}
@@ -178,7 +195,10 @@ def synthesize_capability_manifest(
             "evidence_count": len(by_cap[cap]),
             "evidence": by_cap[cap],
         }
-        if is_undeclared and cap in HIGH_RISK_CAPABILITIES:
+        # Capability declarations are optional in SKILL.md frontmatter. Only a skill
+        # that publishes an allowed-tools/permissions/capabilities list can leave a
+        # capability "undeclared"; otherwise every ordinary skill would be flagged.
+        if is_undeclared and cap in HIGH_RISK_CAPABILITIES and declares_capabilities:
             undeclared_high_risk.append(cap)
 
     if undeclared_high_risk and skill_md_path:
@@ -219,6 +239,21 @@ def synthesize_capability_manifest(
     return manifest, findings
 
 
+
+_SKILL_DIR_VAR_RE = re.compile(
+    r"^\$(?:\{(?:CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT|SKILL_DIR|SKILL_ROOT)\}|(?:CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT|SKILL_DIR|SKILL_ROOT))/(.*)$"
+)
+_PLACEHOLDER_SEGMENT_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
+
+
+def _is_placeholder_reference(target: str) -> bool:
+    """Template paths such as {baseDir}/x.md, OUTDIR/x.py, or NN-{slug}.png are not bundled files."""
+    if any(ch in target for ch in "{}<>*$"):
+        return True
+    first = target.split('/', 1)[0]
+    return '/' in target and bool(_PLACEHOLDER_SEGMENT_RE.match(first))
+
+
 def extract_referenced_files(skill_text: str) -> list[tuple[int, str]]:
     """Extract local relative file paths referenced in SKILL.md with 1-based line numbers."""
     refs: list[tuple[int, str]] = []
@@ -247,8 +282,14 @@ def extract_referenced_files(skill_text: str) -> list[tuple[int, str]]:
             low = target.lower()
             if low.startswith(("http://", "https://", "mailto:", "ftp://", "data:", "/")):
                 continue
+            # Skill-dir variables such as the Claude skill directory prefix are rooted at the skill or plugin.
+            m_var = _SKILL_DIR_VAR_RE.match(target)
+            if m_var:
+                target = m_var.group(1)
             if target.startswith("./"):
                 target = target[2:]
+            if _is_placeholder_reference(target):
+                continue
             if not target or target in seen:
                 continue
             if target.startswith("path/to/") or "<" in target or ">" in target:
@@ -288,6 +329,69 @@ def _reference_bases(skill_dir: Path) -> list[Path]:
         bases.append(parent)
         current = parent
     return bases
+
+
+
+_PROJECT_ROOT_MARKERS = (
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "package.json",
+    "Cargo.toml",
+    "go.mod",
+    "pom.xml",
+    "build.gradle",
+    ".git",
+    ".github",
+)
+
+
+def _is_project_root_skill_dir(skill_dir: Path) -> bool:
+    # True when the directory holding SKILL.md is a repository or package root.
+    return any((skill_dir / marker).exists() for marker in _PROJECT_ROOT_MARKERS)
+
+
+def _referenced_indirectly(script: Path, skill_text: str, texts: dict[Path, str]) -> bool:
+    # True when another bundled script names this script by file name or imports its module stem.
+    name = script.name
+    stem = script.stem
+    import_pat = None
+    if len(stem) >= 3 and script.suffix.lower() in (".py", ".js", ".mjs", ".cjs", ".ts"):
+        import_pat = re.compile(
+            r"(?:from\s+|import\s+|require\(\s*|import\(\s*)['\"]?[./\w-]*\b" + re.escape(stem) + r"(?:\.(?:py|js|mjs|cjs|ts))?\b"
+        )
+    for other, text in texts.items():
+        if other == script:
+            continue
+        if name in text:
+            return True
+        if import_pat is not None and import_pat.search(text):
+            return True
+    return False
+
+
+
+def _nested_skill_dirs(skill_dir: Path) -> set[Path]:
+    """Directories below skill_dir that contain their own SKILL.md."""
+    found: set[Path] = set()
+    try:
+        for child in skill_dir.rglob("*"):
+            if child.is_file() and child.name.lower() == "skill.md" and child.parent != skill_dir:
+                if any(part in _SKIP_INTEGRITY_DIRS for part in child.relative_to(skill_dir).parts):
+                    continue
+                found.add(child.parent)
+    except OSError:
+        pass
+    return found
+
+
+def _is_test_script(path: Path) -> bool:
+    name = path.name.lower()
+    if name.startswith("test_") or name.endswith(("_test.py", "_test.js", "_test.ts")):
+        return True
+    if ".test." in name or ".spec." in name:
+        return True
+    return any(part in {"__tests__", "tests", "test"} for part in path.parts)
 
 
 def _reference_is_optional(text_lines: list[str], line_no: int) -> bool:
@@ -336,20 +440,41 @@ def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_
         else:
             referenced_resolved.add(target)
 
-    is_project_repo = (skill_dir / "pyproject.toml").exists() or (skill_dir / "setup.py").exists()
+    # A SKILL.md at a project or package root describes the whole repository,
+    # so ordinary project sources, CI helpers under .github/, and tool configs
+    # are not "bundled skill scripts". Only audit dedicated skill bundles for
+    # unreferenced scripts; hidden scripts are still reported.
+    project_root_skill = _is_project_root_skill_dir(skill_dir)
+    nested_skill_dirs = _nested_skill_dirs(skill_dir)
+
+    scripts: list[Path] = []
     for child in sorted(skill_dir.rglob("*")):
         if not child.is_file():
             continue
         rel_parts = child.relative_to(skill_dir).parts
         if any(part in _SKIP_INTEGRITY_DIRS for part in rel_parts):
             continue
-        if is_project_repo and rel_parts and rel_parts[0] in ("src", "lib"):
-            continue
         if child.suffix.lower() not in SCRIPT_EXTENSIONS:
             continue
+        scripts.append(child)
 
+    # Scripts imported or sourced by another bundled script are referenced
+    # indirectly even when SKILL.md does not name them.
+    texts: dict[Path, str] = {}
+    for script in scripts:
+        try:
+            if script.stat().st_size <= 2_000_000:
+                texts[script] = script.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+
+    for child in scripts:
+        rel_parts = child.relative_to(skill_dir).parts
         rel_posix = child.relative_to(skill_dir).as_posix()
         is_hidden = any(part.startswith(".") for part in rel_parts)
+        if any(parent in nested_skill_dirs for parent in child.parents):
+            # Belongs to a nested skill bundle, which is audited on its own.
+            continue
         resolved = child.resolve()
         is_referenced = (
             resolved in referenced_resolved
@@ -369,7 +494,12 @@ def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_
                     resource=rel_posix,
                 )
             )
-        elif not is_referenced:
+        elif (
+            not project_root_skill
+            and not _is_test_script(child)
+            and not is_referenced
+            and not _referenced_indirectly(child, skill_text, texts)
+        ):
             findings.append(
                 make_finding(
                     "SKL037",
