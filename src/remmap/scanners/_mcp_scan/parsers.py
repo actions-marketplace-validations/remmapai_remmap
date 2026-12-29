@@ -118,11 +118,11 @@ def _extract_from_structured_data(data: Any, file_path: str, raw_text: str, kind
         if isinstance(data, list):
             for entry in data:
                 if isinstance(entry, dict) and "name" in entry and ("inputSchema" in entry or "description" in entry):
-                    # Persona/agent catalogs list entries with a system prompt, not MCP tools.
-                    if "prompt" in entry and not any(k in entry for k in ("inputSchema", "input_schema", "parameters")):
-                        continue
                     tool = _coerce_tool_dict(entry, raw_text)
                     if tool:
+                        # Persona/agent catalogs may repeat display names; still inspect their content.
+                        if "prompt" in entry and not any(k in entry for k in ("inputSchema", "input_schema", "parameters")):
+                            tool.source_kind = "persona-catalog"
                         artifact.tools.append(tool)
         return artifact
 

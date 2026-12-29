@@ -613,7 +613,7 @@ def scan_path(
         seen_tools: set[str] = set()
         for tool in artifact.tools:
             result.tools_inspected += 1
-            if tool.name in seen_tools and not _is_test_or_example:
+            if tool.name in seen_tools and not _is_test_or_example and tool.source_kind != "persona-catalog":
                 file_findings.append(
                     _make_finding(
                         "MCP005",

@@ -133,17 +133,73 @@ _AUTH017_LOCALE_DIRS = {"i18n", "locale", "locales", "lang", "langs", "translati
 _AUTH017_LABEL_SUFFIXES = (
     "label", "placeholder", "help", "hint", "title", "description", "tooltip", "text", "message", "caption",
 )
-_AUTH017_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{3,}$")
+_AUTH017_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9]*_[A-Z0-9_]+$")
+_AUTH017_AWS_RE = re.compile(r"^(?:AKIA|ASIA)[A-Z0-9]{16}$")
 _AUTH017_PLACEHOLDER_RE = re.compile(
-    r"(?i)^(?:your|my|the|example|sample|dummy|test|fake|placeholder|changeme|change-me|replace|insert|enter|xxx+|<|\$|\{\{)"
-    r"|^(?:sk|pk|phc)[-_](?:x{2,}|\.{2,})"
-    r"|(?:\.\.\.|xxx|your[_-])"
+    r"(?i)^(?:your|example|sample|dummy|placeholder|insert|enter|replace)(?:[-_ ].*)?$"
+    r"|^(?:changeme|change-me|change_me)(?:[-_].*)?$"
+    r"|^(?:my|the|test|fake)[-_](?:api|key|token|secret|client|access|auth|password)(?:[-_][a-z]+)*$"
+    r"|^<[^>]*>$|^\{\{.*\}\}$|^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$"
+    r"|^\[[^\]]*\]$"
 )
+
+
+def _auth017_placeholder(value: str) -> bool:
+    v = value.strip()
+    if _AUTH017_PLACEHOLDER_RE.search(v):
+        return True
+    low = v.lower()
+    if ("..." in v or chr(0x2026) in v) and len(v) < 80:
+        return True
+    return bool(re.fullmatch(r"(?i)(?:[a-z]+[-_])?x{4,}", low))
+
+
+def _auth017_credential_like(value: str) -> bool:
+    """True for values that look like actual credentials, regardless of context."""
+    v = value.strip()
+    if _auth017_placeholder(v):
+        return False
+    if re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", v):
+        return True
+    if _AUTH017_AWS_RE.match(v):
+        return True
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]*:[^/\s@]+@", v):
+        return True
+    if any(ch.isspace() for ch in v) or not v.isascii():
+        return False
+    if v.startswith(_KNOWN_SECRET_PREFIXES) and len(v) >= 16 and re.fullmatch(r"[A-Za-z0-9_\-.]+", v):
+        return True
+    if v.startswith(("#/", "http://", "https://", "/", "./", "../")):
+        return False
+    if _AUTH017_ENV_NAME_RE.match(v):
+        return False
+    return bool(
+        len(v) >= 16
+        and re.fullmatch(r"[A-Za-z0-9_\-+/=.]+", v)
+        and re.search(r"\d", v)
+        and re.search(r"[A-Za-z]", v)
+    )
 
 
 def _auth017_is_non_secret(full_key: str, value: str, path: str) -> bool:
     """True when an AUTH017 candidate is a label, placeholder, env var name, URL, or schema pointer."""
-    parts = [seg for seg in re.split(r"[\/]", str(path).lower()) if seg]
+    v = value.strip()
+    bearer = re.match(r"(?i)^bearer\s+(\S+)$", v)
+    if full_key.lower().endswith("authorization") and bearer:
+        token = bearer.group(1)
+        return (
+            _auth017_placeholder(token)
+            or _is_env_reference(token)
+            or (bool(_AUTH017_ENV_NAME_RE.match(token)) and not _AUTH017_AWS_RE.match(token))
+            or token.upper() in {"TOKEN", "REDACTED", "API_KEY", "YOUR", "***"}
+            or bool(re.fullmatch(r"[*xX._-]+", token))
+        )
+    if _auth017_credential_like(v):
+        return False
+    if _auth017_placeholder(v):
+        return True
+
+    parts = [seg for seg in str(path).lower().replace(chr(92), "/").split("/") if seg]
     if any(seg in _AUTH017_LOCALE_DIRS for seg in parts[:-1]):
         return True
     leaf = re.split(r"[.\[]", full_key.lower())[-1].rstrip("]")
@@ -151,14 +207,11 @@ def _auth017_is_non_secret(full_key: str, value: str, path: str) -> bool:
         return True
     if leaf.endswith(("_env", "_env_var", "_env_name", "_url", "_endpoint", "_path", "_file")):
         return True
-    v = value.strip()
-    if " " in v or "	" in v:
+    if any(ch.isspace() for ch in v):
         return True
     if v.startswith(("#/", "http://", "https://", "/", "./", "../")):
         return True
     if _AUTH017_ENV_NAME_RE.match(v):
-        return True
-    if _AUTH017_PLACEHOLDER_RE.search(v):
         return True
     # UI copy in non-Latin scripts (labels), which never appears in generated credentials.
     if any(ord(ch) > 0x2E80 for ch in v):
