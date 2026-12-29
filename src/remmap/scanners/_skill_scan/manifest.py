@@ -248,10 +248,12 @@ _PLACEHOLDER_SEGMENT_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
 
 def _is_placeholder_reference(target: str) -> bool:
     """Template paths such as {baseDir}/x.md, OUTDIR/x.py, or NN-{slug}.png are not bundled files."""
-    if any(ch in target for ch in "{}<>*$"):
+    if re.search(r"\$\{?[A-Za-z_]|\{\{?[A-Za-z_][\w.-]*\}?\}|<[^/>]+>", target):
         return True
-    first = target.split('/', 1)[0]
-    return '/' in target and bool(_PLACEHOLDER_SEGMENT_RE.match(first))
+    if "*" in target:
+        return True
+    first = target.split("/", 1)[0]
+    return "/" in target and bool(_PLACEHOLDER_SEGMENT_RE.match(first))
 
 
 def extract_referenced_files(skill_text: str) -> list[tuple[int, str]]:
@@ -347,28 +349,30 @@ _PROJECT_ROOT_MARKERS = (
 
 
 def _is_project_root_skill_dir(skill_dir: Path) -> bool:
-    # True when the directory holding SKILL.md is a repository or package root.
+    # A directory inside a skills collection is a dedicated skill even if it has its own package manifest.
+    if skill_dir.name and any(part in {"skills", "skill-bundles", "_skills"} for part in skill_dir.parts[-3:-1]):
+        return False
     return any((skill_dir / marker).exists() for marker in _PROJECT_ROOT_MARKERS)
 
 
-def _referenced_indirectly(script: Path, skill_text: str, texts: dict[Path, str]) -> bool:
-    # True when another bundled script names this script by file name or imports its module stem.
+def _script_refers_to(script: Path, text: str) -> bool:
     name = script.name
+    if name in text:
+        return True
     stem = script.stem
-    import_pat = None
     if len(stem) >= 3 and script.suffix.lower() in (".py", ".js", ".mjs", ".cjs", ".ts"):
-        import_pat = re.compile(
-            r"(?:from\s+|import\s+|require\(\s*|import\(\s*)['\"]?[./\w-]*\b" + re.escape(stem) + r"(?:\.(?:py|js|mjs|cjs|ts))?\b"
+        esc = re.escape(stem)
+        pat = re.compile(
+            r"(?:from\s+|import\s+|require\(\s*|import\(\s*)['\"]?[./\w-]*\b" + esc + r"(?:\.(?:py|js|mjs|cjs|ts))?\b"
         )
-    for other, text in texts.items():
-        if other == script:
-            continue
-        if name in text:
+        if pat.search(text):
             return True
-        if import_pat is not None and import_pat.search(text):
-            return True
+        # from . import helper / from package import (a, helper)
+        for m in re.finditer(r"from\s+[.\w]+\s+import\s+(\([^)]*\)|[^\n;]+)", text):
+            names = [n.strip().split()[0] for n in m.group(1).strip("() ").split(",") if n.strip()]
+            if stem in names:
+                return True
     return False
-
 
 
 def _nested_skill_dirs(skill_dir: Path) -> set[Path]:
@@ -386,12 +390,13 @@ def _nested_skill_dirs(skill_dir: Path) -> set[Path]:
 
 
 def _is_test_script(path: Path) -> bool:
+    # path must be relative to the skill directory.
     name = path.name.lower()
     if name.startswith("test_") or name.endswith(("_test.py", "_test.js", "_test.ts")):
         return True
     if ".test." in name or ".spec." in name:
         return True
-    return any(part in {"__tests__", "tests", "test"} for part in path.parts)
+    return any(part in {"__tests__", "tests", "test"} for part in path.parts[:-1])
 
 
 def _reference_is_optional(text_lines: list[str], line_no: int) -> bool:
@@ -468,6 +473,31 @@ def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_
         except OSError:
             continue
 
+    def directly_referenced(child: Path) -> bool:
+        rel_posix = child.relative_to(skill_dir).as_posix()
+        return (
+            child.resolve() in referenced_resolved
+            or rel_posix in referenced_rel_names
+            or child.name in referenced_rel_names
+            or rel_posix in skill_text
+            or child.name in skill_text
+        )
+
+    # Follow references only from scripts that SKILL.md itself names. Orphaned
+    # scripts that mention each other do not become referenced.
+    reachable: set[Path] = {child for child in scripts if directly_referenced(child)}
+    queue = [] if project_root_skill else sorted(reachable)
+    while queue:
+        current = queue.pop()
+        text = texts.get(current)
+        if text is None:
+            continue
+        for candidate in scripts:
+            if candidate not in reachable and _script_refers_to(candidate, text):
+                reachable.add(candidate)
+                queue.append(candidate)
+
+    is_python_project = (skill_dir / "pyproject.toml").exists() or (skill_dir / "setup.py").exists()
     for child in scripts:
         rel_parts = child.relative_to(skill_dir).parts
         rel_posix = child.relative_to(skill_dir).as_posix()
@@ -475,14 +505,8 @@ def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_
         if any(parent in nested_skill_dirs for parent in child.parents):
             # Belongs to a nested skill bundle, which is audited on its own.
             continue
-        resolved = child.resolve()
-        is_referenced = (
-            resolved in referenced_resolved
-            or rel_posix in referenced_rel_names
-            or child.name in referenced_rel_names
-            or rel_posix in skill_text
-            or child.name in skill_text
-        )
+        if not is_hidden and is_python_project and rel_parts and rel_parts[0] in ("src", "lib"):
+            continue
 
         if is_hidden:
             findings.append(
@@ -496,9 +520,8 @@ def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_
             )
         elif (
             not project_root_skill
-            and not _is_test_script(child)
-            and not is_referenced
-            and not _referenced_indirectly(child, skill_text, texts)
+            and not _is_test_script(child.relative_to(skill_dir))
+            and child not in reachable
         ):
             findings.append(
                 make_finding(
