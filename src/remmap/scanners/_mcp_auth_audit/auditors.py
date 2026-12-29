@@ -128,6 +128,44 @@ def _is_overbroad_scope(scope: str) -> bool:
     return False
 
 
+
+_AUTH017_LOCALE_DIRS = {"i18n", "locale", "locales", "lang", "langs", "translations", "translation", "messages"}
+_AUTH017_LABEL_SUFFIXES = (
+    "label", "placeholder", "help", "hint", "title", "description", "tooltip", "text", "message", "caption",
+)
+_AUTH017_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{3,}$")
+_AUTH017_PLACEHOLDER_RE = re.compile(
+    r"(?i)^(?:your|my|the|example|sample|dummy|test|fake|placeholder|changeme|change-me|replace|insert|enter|xxx+|<|\$|\{\{)"
+    r"|^(?:sk|pk|phc)[-_](?:x{2,}|\.{2,})"
+    r"|(?:\.\.\.|xxx|your[_-])"
+)
+
+
+def _auth017_is_non_secret(full_key: str, value: str, path: str) -> bool:
+    """True when an AUTH017 candidate is a label, placeholder, env var name, URL, or schema pointer."""
+    parts = [seg for seg in re.split(r"[\/]", str(path).lower()) if seg]
+    if any(seg in _AUTH017_LOCALE_DIRS for seg in parts[:-1]):
+        return True
+    leaf = re.split(r"[.\[]", full_key.lower())[-1].rstrip("]")
+    if leaf.endswith(_AUTH017_LABEL_SUFFIXES) or "credential_labels" in full_key.lower():
+        return True
+    if leaf.endswith(("_env", "_env_var", "_env_name", "_url", "_endpoint", "_path", "_file")):
+        return True
+    v = value.strip()
+    if " " in v or "	" in v:
+        return True
+    if v.startswith(("#/", "http://", "https://", "/", "./", "../")):
+        return True
+    if _AUTH017_ENV_NAME_RE.match(v):
+        return True
+    if _AUTH017_PLACEHOLDER_RE.search(v):
+        return True
+    # UI copy in non-Latin scripts (labels), which never appears in generated credentials.
+    if any(ord(ch) > 0x2E80 for ch in v):
+        return True
+    return False
+
+
 def _is_env_reference(value: str) -> bool:
     s = value.strip()
     if not s:
@@ -674,15 +712,16 @@ def _walk_config(
                 is_auth_header = k_low == "authorization" and v_clean.lower().startswith("bearer ")
                 has_known_prefix = v_clean.startswith(_KNOWN_SECRET_PREFIXES)
                 if (is_secret_key and len(v_clean) >= 8) or is_auth_header or has_known_prefix:
-                    findings.append(
-                        Finding(
-                            "AUTH017",
-                            "error",
-                            path,
-                            f"Hardcoded static token, API key, or secret found at '{full_key}'",
-                            line=line,
+                    if not _auth017_is_non_secret(full_key, v_clean, path):
+                        findings.append(
+                            Finding(
+                                "AUTH017",
+                                "error",
+                                path,
+                                f"Hardcoded static token, API key, or secret found at '{full_key}'",
+                                line=line,
+                            )
                         )
-                    )
 
             if isinstance(val, (dict, list)):
                 _walk_config(val, full_key, path, line_map, findings, state)
