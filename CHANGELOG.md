@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.15.2] - 2026-12-28
+
+### Added
+- **Dependency pre-commit hook**: Added `remmap-deps` to audit package manifests, lockfiles, and registry configuration offline.
+- **GitLab CI/CD component**: Added `templates/remmap.yml`, which installs a pinned RemMap release and publishes a GitLab Code Quality report.
+
+### Fixed
+- **pre-commit**: Fixed the `remmap-mcp`, `remmap-skill`, and `remmap-snowflake` hooks, which failed with "unrecognized arguments" when given multiple files. These hooks now audit the repository without receiving individual filenames.
+- Updated installation examples and the default GitLab component version to 0.15.2.
+- Version tests now compare the CLI version with `pyproject.toml`, so they remain consistent across releases.
+
 ## [0.15.1] - 2026-12-28
 
 ### Fixed

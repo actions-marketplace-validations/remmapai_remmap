@@ -31,7 +31,12 @@ from remmap.scanners.xmcp import sanitize_xmcp_headers, scan_xmcp, scan_xmcp_liv
 
 
 def test_v0120_version_rules_modules_and_mcp_tools() -> None:
-    assert __version__ == "0.15.1"
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10
+        from remmap import _vendor_tomli as tomllib
+    project = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    assert __version__ == tomllib.loads(project)["project"]["version"]
     assert len(RULES) == 880
     assert len(MODULES) == 10
 

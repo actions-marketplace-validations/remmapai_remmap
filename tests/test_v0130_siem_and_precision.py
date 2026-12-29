@@ -87,7 +87,12 @@ def _sample_scan_result() -> ScanResult:
 # ---------------------------------------------------------------------------
 
 def test_supported_formats_include_cef_leef_ecs() -> None:
-    assert __version__ == "0.15.1"
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10
+        from remmap import _vendor_tomli as tomllib
+    project = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    assert __version__ == tomllib.loads(project)["project"]["version"]
     assert "cef" in SUPPORTED_FORMATS
     assert "leef" in SUPPORTED_FORMATS
     assert "ecs" in SUPPORTED_FORMATS

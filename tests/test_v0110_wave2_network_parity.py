@@ -26,7 +26,12 @@ from remmap.scanners.tls import scan_tls, scan_tls_live
 
 
 def test_v0110_version_rule_counts_and_network_module() -> None:
-    assert __version__ == "0.15.1"
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10
+        from remmap import _vendor_tomli as tomllib
+    project = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    assert __version__ == tomllib.loads(project)["project"]["version"]
     assert len(RULES) == 880
     assert len(WAVE2_RULES) == 180
 

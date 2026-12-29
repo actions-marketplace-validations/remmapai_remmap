@@ -87,7 +87,7 @@ If `remmap` is not on `PATH`, use a pinned ephemeral launcher:
     "remmap": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["remmap==0.4.3", "mcp"]
+      "args": ["remmap==0.15.2", "mcp"]
     }
   }
 }
@@ -167,12 +167,12 @@ Add RemMap to [pre-commit](https://pre-commit.com) with the hooks defined in [`.
 ```yaml
 repos:
   - repo: https://github.com/remmapai/remmap
-    rev: bdfab771f67eaf85a1be3e345734cf33d97fa090
+    rev: v0.15.2
     hooks:
       - id: remmap-scan
 ```
 
-The `rev` above is the commit that ships the hook fixes and the `remmap-deps` hook. Release tags up to `v0.15.1` contain the earlier hook definitions, where `remmap-mcp`, `remmap-skill`, and `remmap-snowflake` fail when pre-commit passes them more than one matching file. The next release tag will include the fixed hooks.
+Use `v0.15.2` or later for the fixed `remmap-mcp`, `remmap-skill`, and `remmap-snowflake` hooks and the `remmap-deps` hook.
 
 | Hook | Runs | When |
 | :--- | :--- | :--- |
@@ -188,7 +188,7 @@ Each hook fails the commit when it reports findings at high severity or above. p
 
 ## GitLab CI/CD
 
-[`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.15.1 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
+[`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.15.2 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
 
 A GitLab CI/CD component is included from the GitLab project that hosts it, using `include: component: <gitlab-host>/<project-path>/remmap@<version>`. Until this component is published to a GitLab project, copy [`integrations/ci/gitlab-ci.yml`](integrations/ci/gitlab-ci.yml) into `.gitlab-ci.yml`; it runs the same scan and Code Quality report.
 

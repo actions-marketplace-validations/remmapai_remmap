@@ -20,7 +20,12 @@ def test_version_flag(capsys):
     assert exc.value.code == 0
     out = capsys.readouterr().out.strip()
     assert out == f"remmap {__version__}"
-    assert __version__ == "0.15.1"
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10
+        from remmap import _vendor_tomli as tomllib
+    project = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    assert __version__ == tomllib.loads(project)["project"]["version"]
 
 
 def test_rule_registry_counts_and_integrity():
