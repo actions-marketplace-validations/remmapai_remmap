@@ -38,6 +38,9 @@ jobs:
         id: version
         run: echo "version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")" >> "$GITHUB_OUTPUT"
 
+      - name: Create SBOM output directory
+        run: mkdir -p sbom
+
       - name: Generate CycloneDX SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
