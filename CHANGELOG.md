@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.17.0] - 2026-12-29
+
+### Added
+- **`remmap init` project setup**: With no integration flags, `remmap init` now detects the repository type and writes a minimal, pinned setup. GitHub repositories get `.github/workflows/remmap.yml`, which runs the RemMap Action pinned to the full commit SHA of the release, uploads SARIF to code scanning, and sets `persist-credentials: false`. GitLab repositories get an `include` of the RemMap CI/CD component pinned to the release version; an existing `.gitlab-ci.yml` is extended, never replaced. A `remmap-scan` pre-commit entry is created or appended. Supports `--dry-run` (prints a unified diff), `--yes`, `--force`, `--platform github|gitlab`, `--config` (starter `.remmap.toml` enabling only the modules that match detected MCP configs, agent skill files, Dockerfiles, CI files, and dependency manifests), and `--no-pre-commit`. On a terminal it shows the diff and asks before writing. Running it again changes nothing.
+- **`remmap badge`**: Prints a Shields.io endpoint JSON document for the repository's own scan (`remmap | passing`, or `remmap | N findings` at or above `--fail-on`), can write it to a file such as `.remmap/badge.json`, and `--snippet` prints README Markdown for the endpoint badge and a static "scanned with remmap" badge. Both badges link to https://remmap.com.
+- **Action badge input**: The GitHub Action accepts `badge: "true"` to write `.remmap/badge.json` and upload it as the `remmap-badge` artifact, with `badge-fail-on` to set the threshold.
+
+### Changed
+- **`remmap init` default**: The previous default, which also registered the Claude Code Stop hook and the remmap MCP server in `.mcp.json`, is now available as `remmap init --integrations`. The individual flags (`--pre-commit`, `--github-action`, `--claude-hook`, `--mcp`, `--cursor`, `--vscode`, `--codex`, `--policy`, `--custom-rules`) behave as before.
+- **Generated GitHub workflow**: `remmap init --github-action` now writes the same SHA-pinned workflow as the new default.
+- Updated installation examples, bundled skills, and the default GitLab component version to 0.17.0.
+
 ## [0.16.0] - 2026-12-28
 
 ### Fixed — Ecosystem Benchmark Precision

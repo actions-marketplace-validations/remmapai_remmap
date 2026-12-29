@@ -2,7 +2,7 @@
 name: remmap-premerge-supply-chain
 description: Run a pre-merge AI supply-chain check on the changes in a branch or the git staging area with the RemMap CLI. Covers dependency manifests and lockfiles, install scripts, MCP configs, agent skills, CI workflows, and secrets in recent git history, then proposes fixes before merge. Use before merging a pull request, before committing, or when reviewing changes that add packages, MCP servers, skills, or workflows.
 license: MIT
-compatibility: Requires the remmap CLI 0.16.0 or later (Python 3.10+) or uvx, and git. Offline by default; `--live` adds passive OSV.dev lookups.
+compatibility: Requires the remmap CLI 0.17.0 or later (Python 3.10+) or uvx, and git. Offline by default; `--live` adds passive OSV.dev lookups.
 metadata:
   author: remmapai
   homepage: https://remmap.com
@@ -20,10 +20,10 @@ Check only what a branch or commit changes, so existing findings elsewhere in th
 
 ## Steps
 
-1. Check the CLI (if missing, use `uvx remmap==0.16.0` in place of `remmap`):
+1. Check the CLI (if missing, use `uvx remmap==0.17.0` in place of `remmap`):
 
    ```bash
-   remmap --version || uvx remmap==0.16.0 --version
+   remmap --version || uvx remmap==0.17.0 --version
    ```
 
 2. Identify the base branch (usually `main` or `master`):

@@ -115,7 +115,7 @@ def test_init_registers_popular_harnesses_and_does_not_self_flag(tmp_path: Path,
     (tmp_path / ".cursor").mkdir()
     (tmp_path / ".vscode").mkdir()
     (tmp_path / ".codex").mkdir()
-    report = run_init(tmp_path)
+    report = run_init(tmp_path, pre_commit=True, github_action=True, claude_hook=True, mcp=True, cursor=True, vscode=True, codex=True)
     integrations = {a.integration for a in report.actions}
     assert {"mcp", "cursor-mcp", "vscode-mcp", "codex-mcp"} <= integrations
 
@@ -134,7 +134,7 @@ def test_init_registers_popular_harnesses_and_does_not_self_flag(tmp_path: Path,
     ids = {f.rule_id for f in scan_mcp(tmp_path).findings}
     assert "MCP007" not in ids
 
-    second = run_init(tmp_path)
+    second = run_init(tmp_path, pre_commit=True, github_action=True, claude_hook=True, mcp=True, cursor=True, vscode=True, codex=True)
     assert all(a.status == "unchanged" for a in second.actions)
 
 

@@ -16,6 +16,54 @@ uvx remmap scan .
 docker run --rm -v "$PWD:/workspace" ghcr.io/remmapai/remmap scan /workspace
 ```
 
+## Set up in 30 seconds
+
+```bash
+pip install remmap
+remmap init
+```
+
+`remmap init` looks at the repository and writes a minimal, pinned setup:
+
+- **GitHub repositories** (a `.github` directory, or a GitHub remote): `.github/workflows/remmap.yml`, which runs the RemMap GitHub Action pinned to the full commit SHA of the release, uploads SARIF to GitHub code scanning, and uses read-only checkout credentials.
+- **GitLab repositories** (a `.gitlab-ci.yml` file, or a GitLab remote): an `include` of the [RemMap GitLab CI/CD component](https://gitlab.com/explore/catalog/remmapai/remmap) pinned to the release version. An existing `.gitlab-ci.yml` is extended, never replaced.
+- **pre-commit**: a `remmap-scan` entry in `.pre-commit-config.yaml`. An existing config gets the entry appended.
+
+| Option | Effect |
+| :--- | :--- |
+| `--dry-run` | Print the detected repository type and a unified diff of every change, without writing files |
+| `--yes` | Write without prompting (useful in scripts; a non-interactive shell also writes without prompting) |
+| `--force` | Replace an existing `.github/workflows/remmap.yml` or `.remmap.toml` |
+| `--platform github` / `--platform gitlab` | Choose the CI platform instead of detecting it |
+| `--config` | Also write a starter `.remmap.toml` that enables only the modules matching detected files (MCP configs and agent skill files, Dockerfiles and CI files, dependency manifests) |
+| `--no-pre-commit` | Skip the pre-commit entry |
+| `--integrations` | Previous default: also register the Claude Code Stop hook and the remmap MCP server in `.mcp.json` (and Cursor, VS Code, or Codex configs when those directories exist) |
+
+Running `remmap init` again changes nothing. Existing files are never overwritten unless you pass `--force`, and on a terminal `remmap init` shows the diff and asks before writing. The generated files pass remmap's own CI checks, including SHA pinning.
+
+The earlier integrations remain available through their flags: `--pre-commit`, `--github-action`, `--claude-hook`, `--mcp`, `--cursor`, `--vscode`, `--codex`, `--policy`, and `--custom-rules`.
+
+### README badge
+
+`remmap badge` scans the repository it runs in and prints a [Shields.io endpoint](https://shields.io/badges/endpoint-badge) document for that project:
+
+```bash
+remmap badge --output .remmap/badge.json     # {"schemaVersion": 1, "label": "remmap", "message": "passing", ...}
+git add .remmap/badge.json && git commit -m "Update remmap badge"
+remmap badge --snippet                       # Markdown for your README
+```
+
+The badge reads `remmap | passing` when the scan has no findings at or above the threshold (`--fail-on high` by default), or `remmap | N findings` otherwise. Commit `.remmap/badge.json` so Shields.io can read it from your repository, for example:
+
+```markdown
+[![remmap](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FOWNER%2FREPO%2FHEAD%2F.remmap%2Fbadge.json)](https://remmap.com)
+[![scanned with remmap](https://img.shields.io/badge/scanned%20with-remmap-blue)](https://remmap.com)
+```
+
+The GitHub Action accepts `badge: "true"` to write `.remmap/badge.json` and upload it as the `remmap-badge` workflow artifact, and `badge-fail-on` to set the threshold. The badge describes only the repository that generates it.
+
+Step-by-step guide: [Set up remmap in a repository](https://remmap.com/guides/set-up-remmap-in-your-repository).
+
 ## Unified Subcommands
 
 | Command | Scope | Rules |
@@ -87,7 +135,7 @@ If `remmap` is not on `PATH`, use a pinned ephemeral launcher:
     "remmap": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["remmap==0.16.0", "mcp"]
+      "args": ["remmap==0.17.0", "mcp"]
     }
   }
 }
@@ -167,12 +215,12 @@ Add RemMap to [pre-commit](https://pre-commit.com) with the hooks defined in [`.
 ```yaml
 repos:
   - repo: https://github.com/remmapai/remmap
-    rev: v0.16.0
+    rev: v0.17.0
     hooks:
       - id: remmap-scan
 ```
 
-Use `v0.16.0` or later for the fixed `remmap-mcp`, `remmap-skill`, and `remmap-snowflake` hooks and the `remmap-deps` hook.
+Use `v0.17.0` or later for the fixed `remmap-mcp`, `remmap-skill`, and `remmap-snowflake` hooks and the `remmap-deps` hook.
 
 | Hook | Runs | When |
 | :--- | :--- | :--- |
@@ -188,13 +236,13 @@ Each hook fails the commit when it reports findings at high severity or above. p
 
 ## GitLab CI/CD
 
-[`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.16.0 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
+[`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.17.0 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
 
 The component is available in the [GitLab CI/CD Catalog](https://gitlab.com/explore/catalog/remmapai/remmap). Add it to `.gitlab-ci.yml`:
 
 ```yaml
 include:
-  - component: gitlab.com/remmapai/remmap/remmap@0.16.0
+  - component: gitlab.com/remmapai/remmap/remmap@0.17.0
 ```
 
 Alternatively, copy [`integrations/ci/gitlab-ci.yml`](integrations/ci/gitlab-ci.yml) into `.gitlab-ci.yml`; it runs the same scan and Code Quality report.
@@ -230,7 +278,8 @@ MIT — [remmap.com](https://remmap.com)
 | `remmap optimize <path>` | Audit MCP tool-schema bloat, prompt efficiency, cache prefixes & agent loop bounds (optional `--ai` local proposals) |
 | `remmap runtime` | Measure local RAM/VRAM, audit localhost Ollama/llama.cpp/vLLM (`RNT001`–`RNT004`), and advise safe model fit |
 | `remmap fix [--apply]` | Dry-run by default; preview or apply safe deterministic fixes with atomic `.remmap.bak` backups |
-| `remmap init` | Install pre-commit, GitHub Actions (SARIF + PR summary), Claude Code hook, `.mcp.json`, and Cursor / VS Code / Codex configs when those project directories exist or the matching flag is passed |
+| `remmap init` | Detect GitHub or GitLab and write a pinned CI workflow or component include plus a pre-commit entry (`--dry-run`, `--yes`, `--config`); `--integrations` adds the Claude Code hook and MCP server registrations |
+| `remmap badge` | Shields.io endpoint JSON for this repository's own scan, plus README badge snippets |
 | `remmap watch` | Optional AI & agent host event capture (off by default) writing local OCSF 1.3.0 + OTel GenAI JSONL / local syslog for your existing SIEM agent |
 
 Output formats include `text`, `json`, `jsonl`, `sarif`, `ocsf`, `ecs`, `cef`, `leef`, `markdown`, `gitlab`, `html`, and `junit`. Run `remmap siem <splunk|elastic|sentinel|wazuh|qradar|datadog|list>` (or the `siem_config` MCP tool) for turnkey local-only SIEM ingestion configs, or stream local events with `remmap watch --once -f <jsonl|ocsf|ecs|cef|leef> --out /var/log/remmap/watch.log`.

@@ -75,6 +75,15 @@ inputs:
     required: false
     default: ""
 
+  badge:
+    description: "Opt-in: write a Shields.io endpoint JSON badge (.remmap/badge.json) for this repository's own scan and upload it as the 'remmap-badge' workflow artifact. Commit the JSON to publish the badge; see 'remmap badge --snippet'."
+    required: false
+    default: "false"
+  badge-fail-on:
+    description: "Severity threshold for the badge: findings at or above it are counted (critical, high, medium, low)"
+    required: false
+    default: "high"
+
 outputs:
   output-file:
     description: "Path to the generated output file"
@@ -187,3 +196,26 @@ runs:
           echo "RemMap scan failed with exit code $REMMAP_EXIT_CODE (fail-on=$REMMAP_FAIL_ON)"
           exit "${REMMAP_EXIT_CODE:-1}"
         fi
+
+    - name: Write RemMap badge endpoint JSON
+      if: inputs.badge == 'true'
+      shell: bash
+      env:
+        REMMAP_TARGET: ${{ inputs.target }}
+        REMMAP_BADGE_FAIL_ON: ${{ inputs.badge-fail-on }}
+      run: |
+        case "$REMMAP_BADGE_FAIL_ON" in
+          critical|high|medium|low) ;;
+          *) echo "badge-fail-on must be critical, high, medium, or low"; exit 2 ;;
+        esac
+        mkdir -p .remmap
+        remmap badge "$REMMAP_TARGET" --fail-on "$REMMAP_BADGE_FAIL_ON" --output .remmap/badge.json
+        cat .remmap/badge.json
+
+    - name: Upload RemMap badge artifact
+      if: inputs.badge == 'true'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: remmap-badge
+        path: .remmap/badge.json
+        if-no-files-found: error

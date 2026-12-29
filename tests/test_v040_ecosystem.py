@@ -170,18 +170,19 @@ def test_fix_dry_run_default_and_apply_with_backup(tmp_path: Path):
 
 
 def test_init_creates_and_is_idempotent(tmp_path: Path):
-    dry = run_init(tmp_path, dry_run=True)
+    dry = run_init(tmp_path, dry_run=True, pre_commit=True, github_action=True, claude_hook=True, mcp=True)
     assert all(a.status == "would_create" for a in dry.actions)
     assert not (tmp_path / ".mcp.json").exists()
 
-    first = run_init(tmp_path)
+    legacy = dict(pre_commit=True, github_action=True, claude_hook=True, mcp=True)
+    first = run_init(tmp_path, **legacy)
     assert all(a.status == "created" for a in first.actions)
     assert (tmp_path / ".pre-commit-config.yaml").is_file()
     assert (tmp_path / ".github" / "workflows" / "remmap.yml").is_file()
     assert (tmp_path / ".claude" / "settings.json").is_file()
     assert (tmp_path / ".mcp.json").is_file()
 
-    second = run_init(tmp_path)
+    second = run_init(tmp_path, **legacy)
     assert all(a.status == "unchanged" for a in second.actions)
 
 
@@ -286,7 +287,7 @@ def test_cli_end_to_end_v040_subcommands(tmp_path: Path, capsys):
     assert main(["fix", str(tmp_path), "-f", "json"]) == 0
     assert json.loads(capsys.readouterr().out)["mode"] == "dry-run"
 
-    assert main(["init", str(tmp_path), "--dry-run", "-f", "json"]) == 0
+    assert main(["init", str(tmp_path), "--integrations", "--dry-run", "-f", "json"]) == 0
     assert len(json.loads(capsys.readouterr().out)["actions"]) == 4
 
     assert main(["watch", "enable", "--preset", "minimal", "--home", str(home), "-f", "json"]) == 0

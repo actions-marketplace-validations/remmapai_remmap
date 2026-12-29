@@ -358,9 +358,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--codex", action="store_true", help="Register remmap in .codex/config.toml.")
     p_init.add_argument("--policy", action="store_true", help="Scaffold starter .remmap.toml and .remmapignore policy files.")
     p_init.add_argument("--custom-rules", action="store_true", help="Scaffold starter .remmap-rules.toml custom organization rules file.")
-    p_init.add_argument("--dry-run", action="store_true", help="Preview files without writing.")
-    p_init.add_argument("--force", action="store_true", help="Overwrite existing generated workflow.")
+    p_init.add_argument("--dry-run", action="store_true", help="Preview changes as a unified diff without writing.")
+    p_init.add_argument("--force", action="store_true", help="Overwrite an existing generated workflow or .remmap.toml.")
+    p_init.add_argument("--yes", "-y", action="store_true", help="Non-interactive: write the detected setup without prompting.")
+    p_init.add_argument(
+        "--platform",
+        choices=("auto", "github", "gitlab"),
+        default="auto",
+        help="CI platform to configure (default: auto-detect from .github, .gitlab-ci.yml, or the git remote).",
+    )
+    p_init.add_argument("--config", action="store_true", help="Also write a starter .remmap.toml enabling only the modules relevant to the detected files.")
+    p_init.add_argument("--no-pre-commit", action="store_true", help="Do not add a pre-commit hook entry.")
+    p_init.add_argument(
+        "--integrations",
+        action="store_true",
+        help="Legacy setup: pre-commit, GitHub Actions, Claude Code hook, and .mcp.json (plus Cursor / VS Code / Codex configs when those directories exist).",
+    )
     p_init.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    # remmap badge
+    p_badge = sub.add_parser(
+        "badge",
+        help="Write a Shields.io endpoint badge for this project's own remmap scan, or print README badge snippets.",
+    )
+    p_badge.add_argument("target", nargs="?", default=".", help="Project root directory (default: .).")
+    p_badge.add_argument(
+        "--fail-on",
+        choices=("critical", "high", "medium", "low"),
+        default="high",
+        help="Count findings at or above this severity (default: high). Below the threshold the badge reads 'passing'.",
+    )
+    p_badge.add_argument("-o", "--output", default=None, help="Write the endpoint JSON to this file (for example .remmap/badge.json).")
+    p_badge.add_argument("--snippet", action="store_true", help="Print README Markdown snippets instead of JSON.")
+    p_badge.add_argument("--endpoint-url", default=None, help="Public URL where the endpoint JSON is committed (used by --snippet).")
 
     # remmap watch
     p_watch = sub.add_parser(
@@ -830,6 +860,80 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2 if rep.errors else 0
 
     if args.subcommand == "init":
+        legacy_flag = any(
+            (
+                args.pre_commit,
+                args.github_action,
+                args.claude_hook,
+                args.mcp,
+                args.cursor,
+                args.vscode,
+                args.codex,
+                args.policy,
+                args.custom_rules,
+                args.integrations,
+            )
+        )
+        if not legacy_flag:
+            from remmap.init_cmd import run_setup
+
+            preview = run_setup(
+                args.target,
+                platform=args.platform,
+                pre_commit=False if args.no_pre_commit else None,
+                config=args.config,
+                dry_run=True,
+                force=args.force,
+            )
+            changes = any(a.diff for a in preview.actions)
+            interactive = sys.stdin.isatty() and not args.yes and not args.dry_run and args.format != "json"
+            if args.dry_run or not changes:
+                rep = preview if args.dry_run else run_setup(
+                    args.target,
+                    platform=args.platform,
+                    pre_commit=False if args.no_pre_commit else None,
+                    config=args.config,
+                    dry_run=False,
+                    force=args.force,
+                )
+                if not args.dry_run:
+                    rep.dry_run = False
+            elif interactive:
+                sys.stdout.write(format_init_text(preview))
+                try:
+                    answer = input("Write these changes? [y/N] ").strip().lower()
+                except EOFError:
+                    answer = ""
+                if answer in ("y", "yes"):
+                    rep = run_setup(
+                        args.target,
+                        platform=args.platform,
+                        pre_commit=False if args.no_pre_commit else None,
+                        config=args.config,
+                        dry_run=False,
+                        force=args.force,
+                    )
+                else:
+                    sys.stdout.write("No files written. Re-run with --yes to write without prompting.\n")
+                    return 0
+            else:
+                rep = run_setup(
+                    args.target,
+                    platform=args.platform,
+                    pre_commit=False if args.no_pre_commit else None,
+                    config=args.config,
+                    dry_run=False,
+                    force=args.force,
+                )
+            rendered = json.dumps(rep.to_dict(), indent=2) + "\n" if args.format == "json" else format_init_text(rep)
+            sys.stdout.write(rendered)
+            return 0
+        if args.integrations and not any((args.pre_commit, args.github_action, args.claude_hook, args.mcp, args.cursor, args.vscode, args.codex)):
+            args.pre_commit = args.github_action = args.claude_hook = args.mcp = True
+            root = Path(args.target).resolve()
+            args.cursor = (root / ".cursor").is_dir()
+            args.vscode = (root / ".vscode").is_dir()
+            args.codex = (root / ".codex").is_dir()
         rep = run_init(
             args.target,
             pre_commit=args.pre_commit,
@@ -846,6 +950,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         rendered = json.dumps(rep.to_dict(), indent=2) + "\n" if args.format == "json" else format_init_text(rep)
         sys.stdout.write(rendered)
+        return 0
+
+    if args.subcommand == "badge":
+        from remmap.badge import (
+            build_badge,
+            default_endpoint_url,
+            endpoint_badge_markdown,
+            render_badge_json,
+            scan_for_badge,
+            static_badge_markdown,
+        )
+
+        root = Path(args.target)
+        if not root.exists():
+            sys.stderr.write(f"remmap badge: target not found: {args.target}\n")
+            return 2
+        try:
+            result = scan_for_badge(args.target)
+            badge = build_badge(result, args.fail_on)
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"remmap badge: {exc}\n")
+            return 2
+        if args.snippet:
+            endpoint = args.endpoint_url or default_endpoint_url(root.resolve()) or "https://example.com/path/to/.remmap/badge.json"
+            sys.stdout.write(endpoint_badge_markdown(endpoint) + "\n")
+            sys.stdout.write(static_badge_markdown() + "\n")
+            return 0
+        text = render_badge_json(badge)
+        if args.output:
+            out = Path(args.output)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, encoding="utf-8")
+            sys.stderr.write(f"Wrote badge endpoint JSON: {out}\n")
+        else:
+            sys.stdout.write(text)
         return 0
 
     if args.subcommand == "watch":

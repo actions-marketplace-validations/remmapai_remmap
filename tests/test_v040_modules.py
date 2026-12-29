@@ -146,11 +146,12 @@ def test_init_failure_paths_and_idempotence(tmp_path: Path):
 
     good = tmp_path / "good"
     good.mkdir()
-    first = run_init(good)
+    legacy = dict(pre_commit=True, github_action=True, claude_hook=True, mcp=True)
+    first = run_init(good, **legacy)
     assert all(a.status == "created" for a in first.actions)
     json.loads((good / ".mcp.json").read_text(encoding="utf-8"))
     json.loads((good / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    second = run_init(good)
+    second = run_init(good, **legacy)
     assert all(a.status == "unchanged" for a in second.actions)
 
 
