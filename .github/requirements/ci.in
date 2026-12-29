@@ -1,0 +1,5 @@
+pip
+setuptools>=68
+wheel
+pytest>=8.0
+pyyaml>=6.0

@@ -24,6 +24,7 @@ RpkiQuery = Callable[[str], dict[str, Any] | None]
 
 def _default_tls_inspect(host: str, port: int = 443) -> dict[str, Any]:
     ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     with socket.create_connection((host, port), timeout=6) as sock:
         with ctx.wrap_socket(sock, server_hostname=host) as ssock:
             cert = ssock.getpeercert() or {}

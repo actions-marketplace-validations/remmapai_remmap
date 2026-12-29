@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -21,7 +22,7 @@ from remmap.mcp_server import (
 def _mock_feeds_factory(calls: list[str], *, fail_nvd: bool = False):
     def fake_get(url: str) -> tuple[int, str]:
         calls.append(url)
-        if "services.nvd.nist.gov" in url:
+        if urlsplit(url).hostname == "services.nvd.nist.gov":
             if fail_nvd:
                 return 503, ""
             return 200, json.dumps(

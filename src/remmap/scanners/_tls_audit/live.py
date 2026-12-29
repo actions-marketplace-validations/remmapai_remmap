@@ -153,6 +153,7 @@ def _default_ssl_handshake(ip: str, port: int, host: str, timeout: float) -> SSL
     der_bytes: bytes | None = None
 
     ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     try:
         with socket.create_connection((ip, port), timeout=timeout) as raw_sock:
             with ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
@@ -167,6 +168,7 @@ def _default_ssl_handshake(ip: str, port: int, host: str, timeout: float) -> SSL
         verify_code = exc.verify_code
         verify_message = exc.verify_message
         unverified_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        unverified_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         unverified_ctx.check_hostname = False
         unverified_ctx.verify_mode = ssl.CERT_NONE
         try:

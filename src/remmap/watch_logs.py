@@ -50,7 +50,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(AKIA[0-9A-Z]{16})\b"), "[REDACTED_AWS_KEY]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
     (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}"), r"\1[REDACTED_TOKEN]"),
-    (re.compile(r"(?i)((?:api[_-]?key|secret|token|password|passwd|authorization)\s*[:=]\s*['\"]?)([^\s'\",;}{]{6,})"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)((?:api[_-]?key|secret|token|password|passwd|authorization)['\"]?\s*[:=]\s*['\"]?)([^\s'\",;}{]{6,})"), r"\1[REDACTED]"),
 )
 
 
@@ -62,6 +62,12 @@ def scrub_secrets(text: str) -> str:
     return cur
 
 
+_SENSITIVE_FIELD_RE = re.compile(
+    r"(?i)(?:^|[_.-])(?:api[_-]?key|apikey|secret|password|passwd|pwd|token|authorization|private[_-]?key)$"
+)
+_REDACTED_OR_REFERENCE_RE = re.compile(r"^(?:\[REDACTED(?:[_:][A-Za-z0-9_-]+)?\]|\$\{[^}]+\}|\$[A-Z_][A-Z0-9_]*)$")
+
+
 def scrub_obj(obj: Any) -> Any:
     """Recursively scrub secrets from strings inside JSON-serializable structures."""
     if isinstance(obj, str):
@@ -69,7 +75,19 @@ def scrub_obj(obj: Any) -> Any:
     if isinstance(obj, list):
         return [scrub_obj(x) for x in obj]
     if isinstance(obj, dict):
-        return {k: scrub_obj(v) for k, v in obj.items()}
+        cleaned = {}
+        for k, v in obj.items():
+            normalized = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", k) if isinstance(k, str) else ""
+            if (
+                isinstance(v, str)
+                and v
+                and _SENSITIVE_FIELD_RE.search(normalized)
+                and not _REDACTED_OR_REFERENCE_RE.match(v)
+            ):
+                cleaned[k] = "[REDACTED]"
+            else:
+                cleaned[k] = scrub_obj(v)
+        return cleaned
     return obj
 
 

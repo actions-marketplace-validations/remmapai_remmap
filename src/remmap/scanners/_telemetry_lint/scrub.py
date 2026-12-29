@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from . import detect
 from .logs_audit import ATTRIBUTION_KEYS, flatten, get_any, iter_records
+
+
+_SENSITIVE_FIELD_RE = re.compile(
+    r"(?i)(?:^|[_.-])(?:api[_-]?key|apikey|secret|password|passwd|pwd|token|authorization|private[_-]?key)$"
+)
 
 
 def _replace_spans(text: str, spans: list[tuple[str, int, int]]) -> str:
@@ -55,7 +61,22 @@ def scrub_value(value: Any, stats: dict[str, int], kinds: list[str]) -> Any:
         kinds.extend(k)
         return new
     if isinstance(value, dict):
-        return {k: scrub_value(v, stats, kinds) for k, v in value.items()}
+        cleaned = {}
+        for k, v in value.items():
+            normalized = "".join(("_" + ch if ch.isupper() and j > 0 and k[j - 1].islower() else ch) for j, ch in enumerate(k)) if isinstance(k, str) else ""
+            if (
+                isinstance(v, str)
+                and v
+                and _SENSITIVE_FIELD_RE.search(normalized)
+                and not detect._is_placeholder(v)
+            ):
+                cleaned[k] = "[REDACTED:credential_field]"
+                stats["secrets_redacted"] = stats.get("secrets_redacted", 0) + 1
+                key = "secret:credential_field"
+                stats[key] = stats.get(key, 0) + 1
+            else:
+                cleaned[k] = scrub_value(v, stats, kinds)
+        return cleaned
     if isinstance(value, list):
         return [scrub_value(v, stats, kinds) for v in value]
     return value

@@ -23,7 +23,7 @@ def is_kustomize_file(doc: Any, filename: str) -> bool:
     if isinstance(doc, dict):
         kind = str(doc.get("kind") or "")
         api = str(doc.get("apiVersion") or "")
-        if kind == "Kustomization" or "kustomize.config.k8s.io" in api:
+        if kind == "Kustomization" or re.fullmatch(r"kustomize\.config\.k8s\.io/v[0-9]+(?:(?:alpha|beta)[0-9]+)?", api) is not None:
             return True
     return False
 
