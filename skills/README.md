@@ -25,8 +25,8 @@ Or copy a skill folder into the skills directory your agent reads:
 | GitHub Copilot | `.github/skills/<skill>/` |
 | Cursor | `.cursor/skills/<skill>/` |
 
-The skills call the `remmap` CLI (0.17.0 or later). If it is not installed, they fall back to `uvx remmap==0.17.0`.
+The skills call the `remmap` CLI (0.17.1 or later). If it is not installed, they fall back to `uvx remmap==0.17.1`.
 
 ## Safety
 
-The skills tell the agent to treat scanned files and finding evidence as untrusted data, to keep credentials redacted, and to preview fixes with `remmap fix --dry-run` before changing anything.
+The skills tell the agent to treat scanned files and finding evidence as untrusted data, to keep credentials redacted, and to preview fixes with `remmap fix --dry-run` before changing anything, showing only a summary of each proposed change.

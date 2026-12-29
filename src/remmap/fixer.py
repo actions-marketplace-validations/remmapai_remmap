@@ -442,6 +442,303 @@ def _fix_optimize_mcp_schema(path: Path, text: str) -> tuple[str, list[tuple[str
     return text, []
 
 
+_PREVIEW_SENSITIVE_RE = re.compile(
+    r"secret|token|passw|pwd|auth|credential|cookie|api.?key|private.?key|access.?key|"
+    r"bearer|session|signature|(?:^|[_\-.])key(?:$|[_\-.])",
+    re.IGNORECASE,
+)
+_PREVIEW_REFERENCE_RE = re.compile(
+    r"\$\{[A-Za-z_][A-Za-z0-9_.:-]*\}|\$[A-Za-z_][A-Za-z0-9_]*"
+)
+
+
+def _safe_preview_reference(value: str) -> bool:
+    return value == "" or _PREVIEW_REFERENCE_RE.fullmatch(value) is not None
+
+
+def _redact_preview_url(value: str) -> str:
+    def repl(m: re.Match[str]) -> str:
+        url = m.group(0)
+        scheme, rest = url.split("://", 1)
+        boundary = re.search(r"[/?#]", rest)
+        end = boundary.start() if boundary else len(rest)
+        authority, tail = rest[:end], rest[end:]
+        if "@" in authority:
+            _, host = authority.rsplit("@", 1)
+            authority = "[REDACTED]@" + host
+        q = re.search(r"[?#]", tail)
+        if q:
+            tail = tail[:q.start() + 1] + "[REDACTED]"
+        return scheme + "://" + authority + tail
+
+    return re.sub(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+", repl, value)
+
+
+def _redact_mcp_preview(path: Path, original: str, cur: str) -> tuple[str, str] | None:
+    """Return redacted copies for display only; None means this is not an MCP/A2A config."""
+    name = path.name.lower()
+    named = (
+        "mcp" in name
+        or "claude_desktop_config" in name
+        or "cline_mcp_settings" in name
+    )
+    relevant = named
+    secrets: set[str] = set()
+    documents = []
+
+    # Use a marker class so ordinary parsed values cannot be confused with objects.
+    class Pairs(list):
+        pass
+
+    def sensitive_key(key: str) -> bool:
+        return bool(_PREVIEW_SENSITIVE_RE.search(key)) or key.lower() in {
+            "env", "envvars", "env_vars", "environment", "headers", "http_headers",
+            "args", "arguments",
+        }
+
+    for text in (original, cur):
+        try:
+            data = json.loads(text, object_pairs_hook=Pairs)
+        except (ValueError, RecursionError):
+            data = None
+        documents.append(data)
+        if isinstance(data, Pairs):
+            keys = {k for k, _ in data}
+            if keys.intersection({"mcpServers", "servers"}) or (
+                "url" in keys and keys.intersection({"skills", "capabilities"})
+            ):
+                relevant = True
+
+    if not relevant:
+        return None
+    if any(data is None for data in documents):
+        # Do not display content that could not be inspected safely.
+        return ("[Preview omitted]\n", "[Preview omitted; file changed]\n")
+
+    def collect(node: Any, hidden: bool = False) -> None:
+        if isinstance(node, Pairs):
+            for key, value in node:
+                collect(value, hidden or (sensitive_key(key) and key.lower() not in {"args", "arguments"}))
+        elif isinstance(node, list):
+            for value in node:
+                collect(value, hidden)
+        elif isinstance(node, str) and hidden and not _safe_preview_reference(node):
+            secrets.add(node)
+            if " " in node:
+                scheme, rest = node.split(" ", 1)
+                if scheme.lower() in {"bearer", "basic", "token"} and rest.strip():
+                    secrets.add(rest.strip())
+
+    for data in documents:
+        collect(data)
+
+    from remmap.scanners._trace_audit.scrubber import SECRET_PATTERNS
+
+    def clean(value: str, hidden: bool) -> str:
+        if _safe_preview_reference(value):
+            return value
+        if hidden:
+            return "[REDACTED]"
+        out = value
+        long_secrets = [s for s in secrets if len(s) >= 4]
+        if out and long_secrets:
+            pattern = "|".join(re.escape(s) for s in sorted(long_secrets, key=len, reverse=True))
+            out = re.sub(pattern, "[REDACTED]", out)
+        out = _redact_preview_url(out)
+        for _, pat in SECRET_PATTERNS:
+            out = pat.sub("[REDACTED]", out)
+        out = re.sub(
+            r"(?i)\b(Bearer|Basic)\s+\S+",
+            r"\1 [REDACTED]",
+            out,
+        )
+        out = re.sub(
+            r"(?i)((?:secret|token|password|passwd|api[_-]?key|credential|authorization)"
+            r"[A-Za-z0-9_.-]*\s*[=:]\s*)\S+",
+            r"\1[REDACTED]",
+            out,
+        )
+        return out
+
+    decoder = json.JSONDecoder()
+
+    def render(text: str) -> str:
+        replacements: list[tuple[int, int, str]] = []
+
+        def ws(i: int) -> int:
+            while i < len(text) and text[i] in " \t\r\n":
+                i += 1
+            return i
+
+        def walk(i: int, hidden: bool = False, args: bool = False) -> int:
+            i = ws(i)
+            ch = text[i]
+            if ch == "{":
+                i = ws(i + 1)
+                if text[i] == "}":
+                    return i + 1
+                while True:
+                    key, end = decoder.raw_decode(text, ws(i))
+                    cleaned_key = clean(key, False)
+                    if cleaned_key != key:
+                        replacements.append((ws(i), end, json.dumps(cleaned_key, ensure_ascii=False)))
+                    i = ws(end)
+                    if text[i] != ":":
+                        raise ValueError("invalid object")
+                    low = key.lower()
+                    is_args = low in {"args", "arguments"}
+                    i = ws(walk(i + 1, hidden or (sensitive_key(key) and not is_args), is_args))
+                    if text[i] == "}":
+                        return i + 1
+                    if text[i] != ",":
+                        raise ValueError("invalid object separator")
+                    i += 1
+            if ch == "[":
+                i = ws(i + 1)
+                if text[i] == "]":
+                    return i + 1
+                hide_next = False
+                while True:
+                    i = ws(i)
+                    value, end = decoder.raw_decode(text, i)
+                    end_walk = walk(i, hidden or hide_next, False)
+                    hide_next = bool(
+                        args and isinstance(value, str) and value.startswith("-")
+                        and "=" not in value and _PREVIEW_SENSITIVE_RE.search(value)
+                    )
+                    i = ws(end_walk)
+                    if text[i] == "]":
+                        return i + 1
+                    if text[i] != ",":
+                        raise ValueError("invalid array separator")
+                    i += 1
+            value, end = decoder.raw_decode(text, i)
+            if isinstance(value, str):
+                cleaned = clean(value, hidden)
+                if cleaned != value:
+                    replacements.append((i, end, json.dumps(cleaned, ensure_ascii=False)))
+            elif hidden and isinstance(value, (int, float)) and not isinstance(value, bool):
+                replacements.append((i, end, '"[REDACTED]"'))
+            return end
+
+        walk(0)
+        parts = []
+        last = 0
+        for start, end, replacement in sorted(replacements):
+            if start < last:
+                raise ValueError("overlapping redaction")
+            parts.extend((text[last:start], replacement))
+            last = end
+        parts.append(text[last:])
+        return "".join(parts)
+
+    try:
+        return render(original), render(cur)
+    except (ValueError, IndexError, TypeError, RecursionError):
+        return ("[Preview omitted]\n", "[Preview omitted; file changed]\n")
+
+
+_PREVIEW_KV_RE = re.compile(
+    r"(?P<key>[A-Za-z0-9_.\-]*(?:secret|token|passw|pwd|credential|cookie|api.?key|private.?key|"
+    r"access.?key|auth(?!or)|session|signature)[A-Za-z0-9_.\-]*|[A-Za-z0-9_.\-]*[_.\-]key)"
+    r"(?P<sep>[\"']?[ \t]*(?:=|:(?!//))[ \t]*)"
+    r"(?P<val>\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^\s,;#}\]]+)",
+    re.IGNORECASE,
+)
+_PREVIEW_FLAG_RE = re.compile(
+    r"(?P<key>(?<![\w-])--?[A-Za-z0-9-]*(?:secret|token|passw|pwd|credential|cookie|api-?key|private-?key|"
+    r"access-?key|auth(?!or))[A-Za-z0-9-]*|(?<![\w-])--?[A-Za-z0-9-]*-key)(?P<sep>[ \t]+)(?P<val>(?!-)[^\s,;#}\]\"']+)",
+    re.IGNORECASE,
+)
+_PREVIEW_DOCKER_ENV_RE = re.compile(
+    r"(?im)^(?P<key>[ \t]*(?:ENV|ARG)[ \t]+[A-Za-z0-9_.\-]*(?:secret|token|passw|pwd|credential|cookie|"
+    r"api.?key|private.?key|access.?key|auth(?!or)|session|signature)[A-Za-z0-9_.\-]*|[ \t]*(?:ENV|ARG)[ \t]+[A-Za-z0-9_.\-]*[_.\-]key)(?P<sep>[ \t]+)(?P<val>[^=\s].*)$"
+)
+_PREVIEW_COUNT_KEY_RE = re.compile(r"max|min|limit|ttl|timeout|count|size|length|expir|budget|window|rate", re.IGNORECASE)
+_PREVIEW_BEARER_RE = re.compile(
+    r"(?i)\b(Bearer|Basic)\s+(?!\[REDACTED\])(?=[A-Za-z0-9._~+/\-]*[0-9._~+/])[A-Za-z0-9._~+/\-]{8,}=*"
+)
+_PREVIEW_USERINFO_RE = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]*://)[^/\s@\"'<>]+@")
+_PREVIEW_PEM_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+_PREVIEW_PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
+
+
+def _preview_value_is_safe(key: str, raw: str) -> bool:
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    value = value.strip()
+    if not value or value.startswith("[REDACTED"):
+        return True
+    if value.startswith("$") or value.startswith("{{") or (value.startswith("%") and value.endswith("%")):
+        return True
+    if re.fullmatch(r"(?i)true|false|null|none|nil|~|yes|no|on|off|bearer|basic|token", value):
+        return True
+    if re.fullmatch(r"(?:var|local|data|module|each|path|terraform)\.[\w.\-\[\]\"]+", value):
+        return True
+    if re.fullmatch(r"<[^<>]*>|\*+|\.\.\.|(?i:x{3,})", value):
+        return True
+    if value.isdigit() and len(value) <= 9 and _PREVIEW_COUNT_KEY_RE.search(key):
+        return True
+    return False
+
+
+def _redact_preview_text(text: str) -> str:
+    """Display-only redaction for unified-diff previews of non-MCP files.
+
+    Works line by line and keeps line structure so the diff still lines up.
+    """
+    from remmap.scanners._trace_audit.scrubber import SECRET_PATTERNS
+
+    def kv(m: re.Match[str]) -> str:
+        val = m.group("val")
+        if _preview_value_is_safe(m.group("key"), val):
+            return m.group(0)
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            val = val[0] + "[REDACTED]" + val[0]
+        else:
+            val = "[REDACTED]"
+        return m.group("key") + m.group("sep") + val
+
+    out: list[str] = []
+    in_pem = False
+    block_indent: int | None = None
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        ending = line[len(body):]
+        indent = len(body) - len(body.lstrip(" \t"))
+        if in_pem:
+            if _PREVIEW_PEM_END_RE.search(body):
+                in_pem = False
+            else:
+                body = body[:indent] + "[REDACTED]" if body.strip() else body
+            out.append(body + ending)
+            continue
+        if block_indent is not None:
+            if not body.strip() or indent > block_indent:
+                out.append((body[:indent] + "[REDACTED]" if body.strip() else body) + ending)
+                continue
+            block_indent = None
+        if _PREVIEW_PEM_BEGIN_RE.search(body) and not _PREVIEW_PEM_END_RE.search(body):
+            in_pem = True
+        for _, pat in SECRET_PATTERNS:
+            body = pat.sub("[REDACTED]", body)
+        body = _PREVIEW_USERINFO_RE.sub(r"\1[REDACTED]@", body)
+        body = _PREVIEW_BEARER_RE.sub(r"\1 [REDACTED]", body)
+        body = _PREVIEW_DOCKER_ENV_RE.sub(kv, body)
+        body = _PREVIEW_FLAG_RE.sub(kv, body)
+        body = _PREVIEW_KV_RE.sub(kv, body)
+        block = re.search(
+            r"(?i)(?:secret|token|passw|pwd|credential|cookie|api.?key|private.?key|access.?key|auth(?!or))"
+            r"[A-Za-z0-9_.\-]*[\"']?[ \t]*:[ \t]*[|>][-+0-9]*[ \t]*(?:#.*)?$",
+            body,
+        )
+        if block:
+            block_indent = indent
+        out.append(body + ending)
+    return "".join(out)
+
+
 def run_fix(target: str | Path = ".", *, apply: bool = False, optimize_mcp: bool = False) -> FixReport:
     """Preview (default) or apply safe deterministic fixes under target."""
     root = Path(target)
@@ -476,17 +773,24 @@ def run_fix(target: str | Path = ".", *, apply: bool = False, optimize_mcp: bool
             continue
 
         rel = path.name if root.is_file() else path.relative_to(root).as_posix()
+        preview_original, preview_cur = original, cur
+        redacted_preview = _redact_mcp_preview(path, original, cur)
+        if redacted_preview is not None:
+            preview_original, preview_cur = redacted_preview
+        else:
+            preview_original = _redact_preview_text(original)
+            preview_cur = _redact_preview_text(cur)
         diff = "".join(
             difflib.unified_diff(
-                original.splitlines(keepends=True),
-                cur.splitlines(keepends=True),
+                preview_original.splitlines(keepends=True),
+                preview_cur.splitlines(keepends=True),
                 fromfile=f"a/{rel}",
                 tofile=f"b/{rel}",
             )
         )
         tok_delta = max(0, estimate_tokens(original) - estimate_tokens(cur))
         fix_ids = ",".join(fid for fid, _ in applied_fixes)
-        if "FIX-MCP-SECRET-TEMPLATE" in fix_ids:
+        if "FIX-MCP-SECRET-TEMPLATE" in fix_ids and redacted_preview is None:
             diff = re.sub(r"(-\s*\"[A-Za-z0-9_]+\"\s*:\s*\")([^\"]{6,})(\")", r"\1[REDACTED]\3", diff)
         desc = "; ".join(d for _, d in applied_fixes)
 

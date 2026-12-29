@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.17.1] - 2026-12-29
+
+### Security
+- **`remmap fix` previews**: Credential values are now redacted in the diffs shown by `remmap fix` in text and JSON output, including unchanged context lines. MCP and A2A JSON configs are redacted structurally (env, headers, credential-style arguments, URL userinfo and query strings); other supported files (env files, Dockerfiles, YAML, Terraform, Helm values) are redacted by credential-style keys, flags, known token formats, and private key blocks. MCP configs that cannot be parsed are not shown. Redaction applies to the preview only: files written by `--apply` and their `.remmap.bak` backups are unchanged.
+
+### Changed
+- Bundled skills: aligned with the reviewed versions, which scan without project suppressions (`--no-config`, `--no-inline-ignore`, `--no-custom-rules`), report incomplete coverage on scan errors, and show only a summary of fix previews.
+- Updated installation examples, bundled skills, and the default GitLab component version to 0.17.1.
+
 ## [0.17.0] - 2026-12-29
 
 ### Added
