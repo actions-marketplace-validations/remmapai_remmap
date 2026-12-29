@@ -1,5 +1,7 @@
 # RemMap
 
+Languages: [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Deutsch](README.de.md)
+
 **Unified AI, MCP, Agentic, ML Model & Snowflake Security CLI.**
 
 Zero runtime dependencies (Python 3.10+; includes a bundled TOML parser for Python 3.10). Native **SARIF 2.1.0**, **OCSF 1.3.0 Security Finding** (`class_uid: 2001`), and **OWASP Agentic Top 10 (`ASI01`–`ASI10`) / OWASP MCP Top 10 (`MCP01`–`MCP10`)** tagging across every subcommand.
