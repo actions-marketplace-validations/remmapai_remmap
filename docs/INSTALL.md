@@ -1,4 +1,4 @@
-# RemMap Installation & Operations Guide (v0.19.2)
+# RemMap Installation & Operations Guide (v0.20.0)
 
 RemMap is a zero-dependency Python 3.10+ CLI and MCP server for AI security, MCP/prompt optimization, local LLM runtime auditing, and optional host AI event capture.
 

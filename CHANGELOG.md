@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-29
+
 ### Added
 - MCP029: new check for HTTP, SSE, and Streamable HTTP MCP servers that bind to all network interfaces (0.0.0.0, ::, an empty host, or a default of all interfaces) without required authentication or Host/Origin validation. Covers Express, Node http, Fastify, Hono, the MCP SDK transports, FastMCP, uvicorn, Starlette, and built npm dist files. Runs in the default scan, scan --agents, and remmap mcp.
 - Known-affected npm MCP package data, starting with mcp-http-server versions verified as affected by CVE-2026-81735.
