@@ -161,12 +161,45 @@ def _iter_subschemas(prop: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+# Nouns that are also common English words or software terms. They count as IoT
+# targets only when the surrounding text has device context.
+_AMBIGUOUS_NOUNS = frozenset({"matter", "switch", "switches", "gate", "gates", "cover", "covers", "plug", "plugs", "socket", "sockets", "relay", "relays"})
+_DEVICE_CONTEXT_RE = re.compile(
+    r"\b(?:smart[\s_-]*home|home[\s_-]*assistant|iot|device|devices|physical|zigbee|z-?wave|thread|"
+    r"garage|door|light|lights|lamp|outlet|appliance|gpio|relay[\s_-]*board|motor|valve|thermostat|hvac|"
+    r"hardware|firmware|actuator|sensor)\b",
+    re.IGNORECASE,
+)
+_SWITCH_VERB_RE = re.compile(r"\bswitch(?:es)?\s+(?:on|off|to|between|into|from|over)\b", re.IGNORECASE)
+
+
+def _device_noun_hits(tool: ExtractedTool) -> set[str]:
+    text = " ".join([tool.name or "", tool.description or "", *list(_schema_properties(tool.input_schema))])
+    toks = set(_tokens(text))
+    hits = toks & _DEVICE_NOUNS
+    ambiguous = hits & _AMBIGUOUS_NOUNS
+    if not ambiguous:
+        return hits
+    strong = hits - _AMBIGUOUS_NOUNS
+    if strong:
+        return hits
+    context_text = text
+    if ambiguous <= {"switch", "switches"}:
+        # "Switch on the recommendation tool" is a verb, not a relay.
+        context_text = _SWITCH_VERB_RE.sub(" ", context_text)
+        if not (set(_tokens(context_text)) & {"switch", "switches"}):
+            return set()
+    if _DEVICE_CONTEXT_RE.search(context_text):
+        return hits
+    # Ambiguous words in a tool name (for example "gate_open") still count.
+    if set(_tokens(tool.name)) & ambiguous and not (ambiguous <= {"matter"}):
+        return hits
+    return set()
+
+
 def is_iot_tool(tool: ExtractedTool) -> bool:
     """True when the tool name, description, or parameters reference IoT/OT targets."""
-    toks = set(_tokens(tool.name)) | set(_tokens(tool.description))
-    for pname in _schema_properties(tool.input_schema):
-        toks |= set(_tokens(pname))
-    if toks & _DEVICE_NOUNS:
+    if _device_noun_hits(tool):
         return True
     return bool(_HA_SERVICE_TOOL_RE.search(tool.name))
 
@@ -176,6 +209,13 @@ def is_read_only_named(tool: ExtractedTool) -> bool:
     toks = _tokens(tool.name)
     if not toks:
         return False
+    # Predicate names describe a read: has_lock, is_in_alarm, rabbitmq_broker_is_in_alarm.
+    if toks[0] in {"is", "has", "was"} or any(t in {"is", "has"} for t in toks[1:]) and not (
+        set(toks) & (set(_STRONG_WRITE_VERBS) - {"lock"})
+    ):
+        return True
+    if toks[0] in {"wait", "await"}:
+        return True
     # "lock" is usually a noun (lock_state); treat it as a verb only when it leads the name.
     strong = set(_STRONG_WRITE_VERBS) - {"lock"}
     read_positions = [i for i, t in enumerate(toks) if t in _READ_VERBS]

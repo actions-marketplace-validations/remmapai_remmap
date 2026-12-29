@@ -625,7 +625,12 @@ def scan_path(
                     )
                 )
             seen_tools.add(tool.name)
-            file_findings.extend(_scan_tool(tool, display_path))
+            tool_findings = _scan_tool(tool, display_path)
+            if _is_test_or_example:
+                # Test, fixture, example, and documentation tools are not deployed
+                # physical-control surfaces; IoT heuristics there are noise.
+                tool_findings = [f for f in tool_findings if f.rule_id not in ("MCP040", "MCP041")]
+            file_findings.extend(tool_findings)
 
         for srv in artifact.servers:
             file_findings.extend(_scan_server_config(srv, display_path))

@@ -2,7 +2,7 @@
 name: remmap-harden-mcp-config
 description: Harden the MCP server configuration of a project or editor with the RemMap CLI. Finds hardcoded secrets, plain-HTTP transports, unpinned packages launched by npx or uvx, shell wrappers, wildcard auto-approve, and over-broad filesystem roots, previews deterministic fixes, and proposes the remaining manual changes. Use when asked to secure, harden, or review an MCP config such as a project mcp.json or a Codex config.toml.
 license: MIT
-compatibility: Requires the remmap CLI 0.15.2 or later (Python 3.10+) or uvx. Scans run offline.
+compatibility: Requires the remmap CLI 0.16.0 or later (Python 3.10+) or uvx. Scans run offline.
 metadata:
   author: remmapai
   homepage: https://remmap.com
@@ -20,10 +20,10 @@ Review MCP client configuration, preview safe automatic fixes, and propose the r
 
 ## Steps
 
-1. Check the CLI (if missing, use `uvx remmap==0.15.2` in place of `remmap`):
+1. Check the CLI (if missing, use `uvx remmap==0.16.0` in place of `remmap`):
 
    ```bash
-   remmap --version || uvx remmap==0.15.2 --version
+   remmap --version || uvx remmap==0.16.0 --version
    ```
 
 2. Find the MCP configs in scope. Typical locations: `.mcp.json` (Claude Code, project), the `mcp.json` file under `.cursor` or `.vscode`, `.codex/config.toml`, and plugin `mcp.json` files. Scan the repository, or a single file if the user named one:

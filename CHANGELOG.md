@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.16.0] - 2026-12-28
+
+### Fixed — Ecosystem Benchmark Precision
+- **Skill file references (`SKL036`)**: Resolve `SKILL.md` references against the skill directory and its ancestor directories up to the repository root, so repository-relative paths such as `.github/copilot-instructions.md` are no longer reported as missing. Conditional references ("If X exists, load it"), optional or generated files, and files a skill says are not available locally are no longer reported.
+- **Skill cleartext HTTP (`SKL012`)**: Ignore `http://` URLs that are XML namespace or schema identifiers (`xmlns`, `schemaLocation`, `$schema`, XML parser feature URIs), archived copies under `web.archive.org`, single-label container or service host names, and documentation placeholder hosts.
+- **Skill package launchers (`SKL011`)**: Ignore prose that mentions `uvx` without a package (for example "uvx rather than" or "uvx or pip") and local paths passed to `npx -y`. Report the full `github:owner/repo` specifier instead of `github`. In structured MCP configs, skip value-taking `npx` flags such as `--prefix` and plugin data variables such as `${PLUGIN_DATA}` when locating the package.
+- **MCP physical-action heuristics (`MCP026`, `MCP027`)**: Require device context before treating ambiguous words (`matter`, `switch`, `gate`, `relay`, `cover`, `plug`, `socket`) as IoT targets, treat predicate tool names (`is_in_alarm`, `has_lock`, `wait_for_lock`) as reads, and skip test, fixture, example, and documentation files.
+- **Regression Suite**: Added 10 unit regression tests.
+
+Rule count is unchanged at 880 rules across 10 modules and 25 MCP tools. On the Week 52 ecosystem benchmark corpus, these fixes removed 235 findings and changed 4 `SKL011` messages to name the full git specifier.
+
 ## [0.15.2] - 2026-12-28
 
 ### Added

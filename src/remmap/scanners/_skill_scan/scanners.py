@@ -68,6 +68,54 @@ SAFE_HTTP_HOSTS = {
     "example.com", "example.org", "example.net", "www.example.com",
     "schema.org", "json-schema.org", "www.w3.org",
 }
+# Hosts that appear only as identifiers (XML namespaces, JSON/XML schema ids) or as
+# documentation placeholders, never as network endpoints a skill connects to.
+_IDENTIFIER_HTTP_HOSTS = {
+    "schemas.microsoft.com",
+    "schemas.datacontract.org",
+    "schemas.openxmlformats.org",
+    "schemas.android.com",
+    "maven.apache.org",
+    "xmlns.jcp.org",
+    "adaptivecards.io",
+    "www.w3.org",
+    "ns.adobe.com",
+    "purl.org",
+    "creativecommons.org",
+    "www.opengis.net",
+    "docbook.org",
+}
+_PLACEHOLDER_HTTP_HOSTS = {
+    "host", "hostname", "server", "test", "other", "user", "myhost",
+    "host.docker.internal", "b",
+}
+_IDENTIFIER_CONTEXT_RE = re.compile(
+    r"""(?:xmlns(?::[\w-]+)?|xsi:schemaLocation|schemaLocation|["']\$schema["']|\$schema)\s*[=:]\s*["']?\s*$"""
+)
+_XML_FEATURE_RE = re.compile(r"http://[\w.-]+/xml/features/|http://xml\.org/sax/features/")
+
+
+def _is_identifier_or_placeholder_http(line: str, match: "re.Match[str]", host: str) -> bool:
+    """True when an http:// URL is a namespace/schema identifier or a placeholder host."""
+    if host in _IDENTIFIER_HTTP_HOSTS or host in _PLACEHOLDER_HTTP_HOSTS:
+        return True
+    # Single-label hosts (http://collector:4318, http://dashboard:18889) are local
+    # container or service names, not external cleartext endpoints.
+    if "." not in host and not host.replace(".", "").isdigit():
+        return True
+    if host.endswith(".example") or ".example." in host or host.endswith((".test", ".invalid")):
+        return True
+    before = line[: match.start()]
+    if _IDENTIFIER_CONTEXT_RE.search(before):
+        return True
+    if _XML_FEATURE_RE.search(line[match.start() : match.start() + 80]):
+        return True
+    # Archived copies keep the original scheme: web.archive.org/web/<ts>/http://...
+    if re.search(r"web\.archive\.org/web/\d+/$|web\.archive\.org/web/\d+[a-z_]*/$", before):
+        return True
+    return False
+
+
 TLS_DISABLE_RE = re.compile(
     r"(?i)("
     r"\bcurl\b[^\n]*(?:\s-k(?:\s|$)|--insecure\b)"
@@ -156,6 +204,19 @@ OPAQUE_HEX_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{200,}(?![0-9a-fA-F])")
 SHELL_BINS = {"sh", "bash", "zsh", "dash", "ksh", "cmd", "cmd.exe", "powershell", "powershell.exe"}
 
 
+_NPX_VALUE_FLAGS = {
+    "--prefix", "--cache", "--userconfig", "--python", "--index-url",
+    "--extra-index-url", "--directory", "--project", "--with", "--with-requirements",
+    "-p", "--package", "--from", "--call", "-c",
+}
+_GIT_SPEC_PREFIXES = {"github", "gitlab", "bitbucket", "gist"}
+_PROSE_WORDS = {
+    "or", "and", "rather", "instead", "than", "to", "the", "a", "an", "is", "in",
+    "with", "from", "for", "via", "as", "if", "when", "then", "not", "vs", "versus",
+    "directly", "locally", "itself", "run", "runs",
+}
+
+
 def _is_pinned_pkg(token: str) -> bool:
     t = token.strip().strip("\"'")
     if not t or t.startswith("-"):
@@ -208,10 +269,25 @@ def _scan_text_lines(text: str, path: str, findings: list[Finding]) -> None:
 
         for m in NPX_YES_RE.finditer(line):
             pkg = m.group(1)
+            # Local paths (npx -y ./src/server) are not registry downloads.
+            if pkg.startswith(("./", "../", "/")):
+                continue
+            # `npx -y github:owner/repo` is a git specifier; the regex stops at ':'.
+            rest = line[m.end(1) :]
+            if pkg.lower() in _GIT_SPEC_PREFIXES and rest.startswith(":"):
+                spec = re.match(r":([^\s]+)", rest)
+                spec_text = spec.group(1) if spec else ""
+                if re.search(r"#[0-9a-f]{40}$", spec_text):
+                    continue
+                findings.append(make_finding("SKL006", f"Unpinned 'npx -y {pkg}:{spec_text}' executes a mutable git reference.", path, line=lno))
+                continue
             if not _is_pinned_pkg(pkg):
                 findings.append(make_finding("SKL006", f"Unpinned 'npx -y {pkg}' executes floating package version.", path, line=lno))
         for m in UVX_RE.finditer(line):
             pkg = m.group(1)
+            # Prose such as "through uvx rather than" or "uvx or pip" is not a command.
+            if pkg.lower() in _PROSE_WORDS:
+                continue
             if not pkg.startswith("-") and not _is_pinned_pkg(pkg):
                 findings.append(make_finding("SKL006", f"Unpinned 'uvx {pkg}' executes floating package version.", path, line=lno))
         for m in PIP_INSTALL_RE.finditer(line):
@@ -234,7 +310,12 @@ def _scan_text_lines(text: str, path: str, findings: list[Finding]) -> None:
 
         for m in HTTP_URL_RE.finditer(line):
             host = m.group(1).split(":")[0].lower()
-            if host and host not in SAFE_HTTP_HOSTS and not host.endswith(".local"):
+            if (
+                host
+                and host not in SAFE_HTTP_HOSTS
+                and not host.endswith(".local")
+                and not _is_identifier_or_placeholder_http(line, m, host)
+            ):
                 http_fix = SarifFix(
                     description="Upgrade cleartext http:// URL to https://.",
                     start_line=lno,
@@ -378,8 +459,17 @@ def _audit_mcp_config(
             if base_cmd in SHELL_BINS and any(a.lower() in ("-c", "/c", "-command", "-enc", "-encodedcommand") for a in args_str):
                 findings.append(make_finding("SKL016", f"MCP server '{srv_name}' invokes a raw shell wrapper ('{cmd}').", path, line=lno, resource=srv_name))
             if base_cmd == "npx":
+                skip_value = False
                 for tok in args_str:
+                    if skip_value:
+                        skip_value = False
+                        continue
+                    if tok in _NPX_VALUE_FLAGS:
+                        skip_value = True
+                        continue
                     if tok in ("-y", "--yes") or tok.startswith("-"):
+                        continue
+                    if tok.startswith("$") or (tok.startswith("${") and tok.endswith("}")):
                         continue
                     if not _is_pinned_pkg(tok):
                         findings.append(make_finding("SKL006", f"MCP server '{srv_name}' runs unpinned npx package '{tok}'.", path, line=lno, resource=srv_name))

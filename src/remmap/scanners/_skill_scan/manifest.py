@@ -258,18 +258,72 @@ def extract_referenced_files(skill_text: str) -> list[tuple[int, str]]:
     return refs
 
 
+_OPTIONAL_REF_RE = re.compile(
+    r"\b(?:if|when|unless)\b[^\n]*\b(?:exists?|present|available)\b"
+    r"|\boptional(?:ly)?\b"
+    r"|\bgenerated\b",
+    re.IGNORECASE,
+)
+_REMOTE_NOTE_RE = re.compile(
+    r"not\s+(?:available|present)\s+locally|\bfrom\s+`?[\w.-]+/[\w.-]+`?\s*\(",
+    re.IGNORECASE,
+)
+
+
+def _reference_bases(skill_dir: Path) -> list[Path]:
+    """Return the skill directory plus ancestors up to the repository root.
+
+    Skills often reference repository-relative paths (for example
+    ``.github/copilot-instructions.md``) that live above the skill directory.
+    The walk stops at the directory containing ``.git``.
+    """
+    bases = [skill_dir]
+    current = skill_dir
+    for _ in range(12):
+        if (current / ".git").exists():
+            break
+        parent = current.parent
+        if parent == current:
+            break
+        bases.append(parent)
+        current = parent
+    return bases
+
+
+def _reference_is_optional(text_lines: list[str], line_no: int) -> bool:
+    """True when the reference is conditional, optional, generated, or remote."""
+    if not (0 < line_no <= len(text_lines)):
+        return False
+    if _OPTIONAL_REF_RE.search(text_lines[line_no - 1]):
+        return True
+    window = text_lines[max(0, line_no - 12) : line_no - 1]
+    return any(_REMOTE_NOTE_RE.search(prev) for prev in window)
+
+
 def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_text: str) -> list[Finding]:
     """Verify SKILL.md local references exist (SKL036) and flag unreferenced/hidden scripts (SKL037)."""
     findings: list[Finding] = []
     refs = extract_referenced_files(skill_text)
     referenced_resolved: set[Path] = set()
     referenced_rel_names: set[str] = set()
+    bases = _reference_bases(skill_dir)
+    text_lines = skill_text.splitlines()
 
     for line_no, rel in refs:
-        target = (skill_dir / rel).resolve()
         referenced_rel_names.add(rel.replace("\\", "/").lstrip("./"))
         referenced_rel_names.add(Path(rel).name)
-        if not target.exists():
+        target = (skill_dir / rel).resolve()
+        found = target.exists()
+        if not found and not rel.startswith("../"):
+            for base in bases[1:]:
+                candidate = base / rel
+                if candidate.exists():
+                    found = True
+                    referenced_resolved.add(candidate.resolve())
+                    break
+        if not found and _reference_is_optional(text_lines, line_no):
+            found = True
+        if not found:
             findings.append(
                 make_finding(
                     "SKL036",

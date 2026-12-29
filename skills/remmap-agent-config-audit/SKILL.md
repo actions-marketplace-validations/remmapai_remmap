@@ -2,7 +2,7 @@
 name: remmap-agent-config-audit
 description: Audit a repository's MCP server configs, agent skills, and instruction files (AGENTS.md, CLAUDE.md, .cursorrules, editor rules) with the RemMap CLI, explain each finding, and propose fixes. Use when asked to check whether a project's MCP servers, skills, or agent setup are safe, or before trusting third-party skills or MCP configs.
 license: MIT
-compatibility: Requires the remmap CLI 0.15.2 or later (Python 3.10+) or uvx. Scans run offline.
+compatibility: Requires the remmap CLI 0.16.0 or later (Python 3.10+) or uvx. Scans run offline.
 metadata:
   author: remmapai
   homepage: https://remmap.com
@@ -23,10 +23,10 @@ Statically inspect the MCP configs and agent instruction files in a repository, 
 1. Make sure the CLI is available:
 
    ```bash
-   remmap --version || uvx remmap==0.15.2 --version
+   remmap --version || uvx remmap==0.16.0 --version
    ```
 
-   If `remmap` is not on `PATH`, prefix every command below with `uvx remmap==0.15.2`.
+   If `remmap` is not on `PATH`, prefix every command below with `uvx remmap==0.16.0`.
 
 2. Scan MCP server configs (`mcp.json` in the project root or under `.cursor` or `.vscode`, `.codex/config.toml`, Claude Desktop configs, and similar):
 
