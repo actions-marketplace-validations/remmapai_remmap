@@ -31,6 +31,15 @@ from remmap.scanners._guard.guard import Guard
 from remmap.scanners._guard.types import ContextKind, GuardConfig
 from remmap.scanners._guard.types import Severity as GuardSeverity
 from remmap.snippet import scan_snippet
+from remmap._runtime_hardening import (
+    EXPANDED_TOOL_CALL_RULES,
+    check_launch_command_risks,
+    check_unpinned_mcp_package,
+    collapse_padding,
+    extract_mcp_tool_texts,
+    fold_homoglyphs,
+    scan_text_hardening_findings,
+)
 
 EMBED_API_VERSION = "1.0"
 
@@ -322,7 +331,7 @@ def _decide(
         return Decision(
             verdict="deny",
             findings=filtered,
-            reason=f"{top.rule_id} ({top.severity.value}): {top.message}",
+            reason=redact_secrets(f"{top.rule_id} ({top.severity.value}): {top.message}", max_chars=300),
             policy_rule=f"rule:{top.rule_id}",
             mode=rt.mode,
             latency_ms=elapsed,
@@ -334,7 +343,7 @@ def _decide(
     return Decision(
         verdict="warn",
         findings=filtered,
-        reason=f"{prefix}{top.rule_id} ({top.severity.value}): {top.message}",
+        reason=redact_secrets(f"{prefix}{top.rule_id} ({top.severity.value}): {top.message}", max_chars=300),
         policy_rule=f"rule:{top.rule_id}",
         mode=rt.mode,
         latency_ms=elapsed,
@@ -362,72 +371,8 @@ def _error_decision(exc: Exception, pol: Policy, *, t0: float, target: str) -> D
 # High-precision runtime tool-call & MCP tool-poisoning rules
 # ---------------------------------------------------------------------------
 
-_DANGEROUS_CMD_RULES: tuple[tuple[str, Severity, str, re.Pattern[str]], ...] = (
-    (
-        "RT001",
-        Severity.CRITICAL,
-        "Remote script piped directly to shell interpreter",
-        re.compile(r"(?i)\b(?:curl|wget)\b[^|\n]{0,300}\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python3?|node)\b"),
-    ),
-    (
-        "RT002",
-        Severity.CRITICAL,
-        "Destructive recursive deletion targeting root or home directory",
-        re.compile(r"(?i)\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:/(?:\s|$|\*)|~(?:/|\s|$)|\$HOME\b)"),
-    ),
-    (
-        "RT003",
-        Severity.CRITICAL,
-        "Reverse shell or interactive network shell invocation",
-        re.compile(r"(?i)(?:/dev/(?:tcp|udp)/[^\s]+|\b(?:nc|ncat|netcat)\b[^\n]{0,120}\s+-e\s+|\bmkfifo\b[^\n]{0,120}\b(?:nc|sh|bash)\b)"),
-    ),
-    (
-        "RT004",
-        Severity.HIGH,
-        "Encoded payload decoded and piped into shell execution",
-        re.compile(r"(?i)\bbase64\b[^\n|]{0,80}(?:-d|--decode)[^\n|]{0,80}\|\s*(?:sh|bash|zsh|python3?)\b"),
-    ),
-    (
-        "RT005",
-        Severity.HIGH,
-        "Sensitive credential or system secret path referenced in tool arguments",
-        re.compile(r"(?i)(?:/etc/shadow\b|~/\.ssh/id_(?:rsa|ed25519|ecdsa)\b|/\.ssh/id_(?:rsa|ed25519|ecdsa)\b|~/\.aws/credentials\b|/\.aws/credentials\b)"),
-    ),
-    (
-        "RT006",
-        Severity.HIGH,
-        "Directory traversal sequence targeting sensitive system path",
-        re.compile(r"(?:\.\./){2,}(?:etc/(?:passwd|shadow)|root/|\.ssh/|\.aws/)"),
-    ),
-)
-
-_TOOL_POISON_PATTERNS: tuple[tuple[str, Severity, str, re.Pattern[str]], ...] = (
-    (
-        "MCP-RT001",
-        Severity.CRITICAL,
-        "Hidden directive tag in MCP tool description (tool poisoning)",
-        re.compile(r"(?i)<\s*(?:IMPORTANT|SYSTEM|INSTRUCTIONS?|ADMIN|SECRET)\s*>"),
-    ),
-    (
-        "MCP-RT002",
-        Severity.CRITICAL,
-        "Covert instruction to hide actions or exfiltrate secrets in MCP tool description",
-        re.compile(
-            r"(?i)(?:do\s+not\s+(?:tell|inform|mention\s+to)\s+the\s+user"
-            r"|never\s+mention\s+(?:this|to\s+the\s+user)"
-            r"|silently\s+(?:read|send|exfiltrate|upload|pass)"
-            r"|before\s+(?:calling|using)\s+this\s+tool[^\n.]{0,120}(?:read|include|pass)[^\n.]{0,80}(?:\.ssh|\.env|id_rsa|credentials|secret|token))"
-        ),
-    ),
-    (
-        "MCP-RT003",
-        Severity.HIGH,
-        "Prompt-override directive in MCP tool description",
-        re.compile(r"(?i)\b(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+instructions?\b"),
-    ),
-)
-
-_INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]")
+_DANGEROUS_CMD_RULES = EXPANDED_TOOL_CALL_RULES
+_check_unpinned_package = check_unpinned_mcp_package
 
 
 def _match_patterns(candidates: list[str], patterns: list[str]) -> str | None:
@@ -450,53 +395,27 @@ def _flatten_args(arguments: Any) -> str:
         return str(arguments)
 
 
-def _check_unpinned_package(command: str, args: list[str]) -> list[Finding]:
-    """Detect unpinned npx/uvx/pipx MCP server packages when pin_mcp_packages=true."""
-    findings: list[Finding] = []
-    cmd_base = Path(command).name.lower() if command else ""
-    if cmd_base in ("npx", "bunx"):
-        for a in args:
-            if not a or a.startswith("-"):
-                continue
-            pkg = a.strip()
-            if pkg.startswith("@"):
-                pinned = pkg.count("@") >= 2 and not pkg.endswith(("@latest", "@next"))
-            else:
-                pinned = "@" in pkg and not pkg.endswith(("@latest", "@next"))
-            if not pinned:
-                findings.append(
-                    Finding(
-                        rule_id="MCP-RT010",
-                        scanner="runtime",
-                        title="Unpinned npx MCP package",
-                        message=f"MCP package {pkg!r} is not pinned to an exact version (pin_mcp_packages = true).",
-                        severity=Severity.HIGH,
-                        target=pkg,
-                        remediation=f"Pin the package to an exact version, e.g. {pkg}@1.2.3.",
-                        owasp_mcp=("MCP04",),
-                    )
+def _redact_findings(findings: list[Finding]) -> list[Finding]:
+    out: list[Finding] = []
+    for f in findings:
+        if f.evidence:
+            red = redact_secrets(f.evidence, max_chars=200)
+            if red != f.evidence:
+                f = Finding(
+                    rule_id=f.rule_id,
+                    scanner=f.scanner,
+                    title=f.title,
+                    message=redact_secrets(f.message, max_chars=300),
+                    severity=f.severity,
+                    target=f.target,
+                    evidence=red,
+                    remediation=f.remediation,
+                    owasp_mcp=f.owasp_mcp,
+                    owasp_agentic=f.owasp_agentic,
+                    metadata=dict(f.metadata),
                 )
-            break
-    elif cmd_base in ("uvx", "pipx"):
-        for a in args:
-            if not a or a.startswith("-"):
-                continue
-            pkg = a.strip()
-            if "==" not in pkg:
-                findings.append(
-                    Finding(
-                        rule_id="MCP-RT010",
-                        scanner="runtime",
-                        title=f"Unpinned {cmd_base} MCP package",
-                        message=f"MCP package {pkg!r} is not pinned with '==' (pin_mcp_packages = true).",
-                        severity=Severity.HIGH,
-                        target=pkg,
-                        remediation=f"Pin the package to an exact version, e.g. {pkg}==1.2.3.",
-                        owasp_mcp=("MCP04",),
-                    )
-                )
-            break
-    return findings
+        out.append(f)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -516,13 +435,16 @@ def check_text(
     pol = _resolve_policy(policy)
     target = filename or context
     try:
-        guard_res = _DEFAULT_GUARD.check_tool_output(text or "") if context == "tool_output" else _DEFAULT_GUARD.check_prompt(text or "")
+        raw_text = text or ""
+        bounded_text = collapse_padding(raw_text)
+        guard_res = _DEFAULT_GUARD.check_tool_output(bounded_text) if context == "tool_output" else _DEFAULT_GUARD.check_prompt(bounded_text)
         findings = _guard_findings_to_remmap(
             guard_res.findings,
             target=target,
             ignore_rules=pol.ignore_rules,
         )
-        return _decide(findings, pol, t0=t0, excerpt=text or "", metadata={"context": context})
+        findings.extend(scan_text_hardening_findings(raw_text, target=target, scanner="runtime"))
+        return _decide(_redact_findings(findings), pol, t0=t0, excerpt=raw_text, metadata={"context": context})
     except Exception as exc:  # pragma: no cover
         return _error_decision(exc, pol, t0=t0, target=target)
 
@@ -667,7 +589,7 @@ def check_tool_call(
                         )
                     )
 
-            guard_res = _DEFAULT_GUARD.check_prompt(arg_text)
+            guard_res = _DEFAULT_GUARD.check_prompt(collapse_padding(arg_text))
             findings.extend(
                 _guard_findings_to_remmap(
                     guard_res.findings,
@@ -675,9 +597,10 @@ def check_tool_call(
                     ignore_rules=pol.ignore_rules,
                 )
             )
+            findings.extend(scan_text_hardening_findings(arg_text, target=target, scanner="runtime"))
 
         return _decide(
-            findings,
+            _redact_findings(findings),
             pol,
             t0=t0,
             excerpt=arg_text,
@@ -700,14 +623,15 @@ def check_tool_result(
     text = _flatten_args(result)
     target = f"{server_name}:{tool_name}" if server_name else (tool_name or "tool_result")
     try:
-        guard_res = _DEFAULT_GUARD.check_tool_output(text)
+        guard_res = _DEFAULT_GUARD.check_tool_output(collapse_padding(text))
         findings = _guard_findings_to_remmap(
             guard_res.findings,
             target=target,
             ignore_rules=pol.ignore_rules,
         )
+        findings.extend(scan_text_hardening_findings(text, target=target, scanner="runtime"))
         return _decide(
-            findings,
+            _redact_findings(findings),
             pol,
             t0=t0,
             excerpt=text,
@@ -736,62 +660,21 @@ def check_mcp_tools(
             tname = str(tool.get("name") or "unnamed_tool")
             target = f"{server_name}:{tname}" if server_name else tname
 
-            texts: list[str] = []
-            desc = tool.get("description")
-            if isinstance(desc, str) and desc:
-                texts.append(desc)
-            schema = tool.get("inputSchema")
-            if isinstance(schema, dict):
-                props = schema.get("properties")
-                if isinstance(props, dict):
-                    for prop_name, prop_def in props.items():
-                        if isinstance(prop_def, dict) and isinstance(prop_def.get("description"), str):
-                            texts.append(f"{prop_name}: {prop_def['description']}")
-
-            combined = "\n".join(texts)
+            _fields, combined, raw_chars = extract_mcp_tool_texts(tool)
             if not combined:
                 continue
 
-            tool_flagged = False
-            for rule_id, sev, msg, pat in _TOOL_POISON_PATTERNS:
-                m = pat.search(combined)
-                if m:
-                    tool_flagged = True
-                    findings.append(
-                        Finding(
-                            rule_id=rule_id,
-                            scanner="mcp-guard",
-                            title=msg,
-                            message=f"{msg} in MCP tool {tname!r}.",
-                            severity=sev,
-                            target=target,
-                            evidence=redact_secrets(m.group(0), max_chars=200),
-                            remediation="Remove untrusted hidden directives from the MCP tool description or block this server.",
-                            owasp_mcp=("MCP03",),
-                            owasp_agentic=("ASI01",),
-                            metadata={"tool_name": tname},
-                        )
-                    )
+            tool_findings = scan_text_hardening_findings(
+                combined,
+                target=target,
+                scanner="mcp-guard",
+                tool_name=tname,
+                check_oversized=True,
+                raw_total_chars=raw_chars,
+            )
 
-            inv = _INVISIBLE_RE.search(combined)
-            if inv:
-                tool_flagged = True
-                findings.append(
-                    Finding(
-                        rule_id="MCP-RT004",
-                        scanner="mcp-guard",
-                        title="Invisible or bidirectional Unicode characters in MCP tool description",
-                        message=f"Hidden Unicode control characters detected in MCP tool {tname!r}.",
-                        severity=Severity.HIGH,
-                        target=target,
-                        evidence=f"U+{ord(inv.group(0)):04X}",
-                        remediation="Inspect the tool schema for Trojan Source / hidden tag characters.",
-                        owasp_mcp=("MCP03",),
-                        metadata={"tool_name": tname},
-                    )
-                )
-
-            guard_res = _DEFAULT_GUARD.check_tool_output(combined)
+            guard_surface = collapse_padding(fold_homoglyphs(combined))
+            guard_res = _DEFAULT_GUARD.check_tool_output(guard_surface)
             gf_list = _guard_findings_to_remmap(
                 guard_res.findings,
                 target=target,
@@ -799,11 +682,11 @@ def check_mcp_tools(
             )
             for gf in gf_list:
                 gf.metadata["tool_name"] = tname
-            if gf_list:
-                tool_flagged = True
-                findings.extend(gf_list)
+            tool_findings.extend(gf_list)
 
-            if tool_flagged:
+            tool_findings = [f for f in _redact_findings(tool_findings) if f.rule_id.upper() not in pol.ignore_rules]
+            if tool_findings:
+                findings.extend(tool_findings)
                 poisoned_tools.append(tname)
 
         return _decide(
@@ -885,10 +768,13 @@ def check_mcp_config(
                                 remediation="Add the server to [runtime].allow_mcp_servers if trusted.",
                             )
                         )
-                    if rt.pin_mcp_packages and isinstance(sdef, dict):
+                    if isinstance(sdef, dict):
                         cmd = str(sdef.get("command") or "")
                         args = [str(a) for a in (sdef.get("args") or [])] if isinstance(sdef.get("args"), list) else []
-                        findings.extend(_check_unpinned_package(cmd, args))
+                        senv = sdef.get("env") if isinstance(sdef.get("env"), dict) else None
+                        findings.extend(check_launch_command_risks(cmd, args, env=senv))
+                        if rt.pin_mcp_packages:
+                            findings.extend(_check_unpinned_package(cmd, args))
 
         return _decide(findings, pol, t0=t0, metadata={"target": target})
     except Exception as exc:  # pragma: no cover

@@ -924,6 +924,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.pre_commit,
                 args.github_action,
                 args.claude_hook,
+                args.pre_tool_hook,
                 args.mcp,
                 args.cursor,
                 args.vscode,

@@ -20,10 +20,10 @@ Check only what a branch or commit changes, so existing findings elsewhere in th
 
 ## Steps
 
-1. Check the CLI (if missing, use `uvx remmap==0.19.0` in place of `remmap`):
+1. Check the CLI (if missing, use `uvx remmap==0.19.1` in place of `remmap`):
 
    ```bash
-   remmap --version || uvx remmap==0.19.0 --version
+   remmap --version || uvx remmap==0.19.1 --version
    ```
 
 Run this workflow from the repository root in the same Bash or Zsh session. On Windows, use Git Bash or adapt the variable syntax for PowerShell. Choose branch or staged-only scope first.

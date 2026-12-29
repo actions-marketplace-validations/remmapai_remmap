@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.19.1] - 2026-12-29
+
+### Security & Hardening
+- Hardened `remmap.embed` runtime checks (`check_mcp_tools`, `check_tool_call`, `check_tool_result`, `check_mcp_config`, `check_text`) while keeping `EMBED_API_VERSION = 1.0` backward compatible:
+  - Deep recursive MCP schema extraction (`title`, `description`, `annotations`, `default`, `examples`, `enum`, nested `properties`, `items`, `anyOf`/`oneOf`/`allOf`, `$defs`) and cross-field split-directive detection.
+  - NFKC and Cyrillic/Greek homoglyph folding, soft-hyphen/bidi/Unicode Tag smuggling detection (exempting legitimate emoji ZWJ sequences), whitespace-padding bypass protection, and oversized tool-description detection (`MCP-RT005`).
+  - Encoded directive detection for base64/base64url/hex (`MCP-RT007`), hidden HTML/Markdown comment and `<details>` directive detection (`MCP-RT008`), and multilingual prompt-injection rules across 9 languages (`MCP-RT009`).
+  - Expanded tool-call exfiltration, credential-path, embedded-secret, and cloud-metadata SSRF rules (`RT001`-`RT009`) with strict secret redaction across findings and reasons.
+  - Stricter MCP launch-command checks (`MCP-RT010`-`MCP-RT012`): exact semver pins for `npx`/`bunx`, `--from`/`run` handling for `uvx`/`pipx`, digest/tag checks for `docker`/`podman`, inline shell/interpreter launch detection, and `LD_PRELOAD`/`DYLD_INSERT_LIBRARIES`/`NODE_OPTIONS` env-injection checks.
+- Hardened `remmap mcp-guard` stdio JSON-RPC proxy: exact partial-read framing, multi-header LSP support, DoS-safe message size caps, JSON-RPC 2.0 batch request/response inspection, notification compliance, bounded pending-request tracking, observe-mode raw-byte passthrough on malformed frames, and enforce-mode `on_error` handling.
+- Hardened `remmap hook pre-tool-use` for real Claude Code, OpenAI Codex, and Cursor (`preToolUse`, `beforeShellExecution`, `beforeMCPExecution`, `beforeReadFile`) JSON schemas and malformed inputs, plus automatic `mcp__<server>__<tool>` server extraction.
+
+### Fixed
+- Fixed `remmap init --pre-tool-hook --yes` ignoring `--pre-tool-hook` and falling through to the default CI/pre-commit setup (`args.pre_tool_hook` added to `legacy_flag` in `cli.py`).
+
 ## [0.19.0] - 2026-12-29
 
 ### Added
