@@ -190,7 +190,14 @@ Each hook fails the commit when it reports findings at high severity or above. p
 
 [`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.15.2 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
 
-A GitLab CI/CD component is included from the GitLab project that hosts it, using `include: component: <gitlab-host>/<project-path>/remmap@<version>`. Until this component is published to a GitLab project, copy [`integrations/ci/gitlab-ci.yml`](integrations/ci/gitlab-ci.yml) into `.gitlab-ci.yml`; it runs the same scan and Code Quality report.
+The component is available in the [GitLab CI/CD Catalog](https://gitlab.com/explore/catalog/remmapai/remmap). Add it to `.gitlab-ci.yml`:
+
+```yaml
+include:
+  - component: gitlab.com/remmapai/remmap/remmap@0.15.2
+```
+
+Alternatively, copy [`integrations/ci/gitlab-ci.yml`](integrations/ci/gitlab-ci.yml) into `.gitlab-ci.yml`; it runs the same scan and Code Quality report.
 
 ## License
 
