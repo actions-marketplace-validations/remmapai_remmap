@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.19.0] - 2026-12-29
+
+### Added
+- **Public Python Embedding API (`remmap.embed`)**: Stable, pure-stdlib, offline Python API (`EMBED_API_VERSION = "1.0"`) exposing `Policy`, `RuntimePolicy`, `Decision`, `check_text`, `check_tool_call`, `check_tool_result`, `check_mcp_tools`, `check_mcp_config`, `check_skill`, `scan_path`, and `redact_secrets`. Every check returns a typed `Decision` (`allow`, `warn`, or `deny`) with standard `Finding` objects.
+- **`[runtime]` policy section in `.remmap.toml`**: Extends `.remmap.toml` with `mode` (`observe` default, `enforce` opt-in), `allow_tools`, `deny_tools`, `allow_mcp_servers`, `deny_mcp_servers`, `pin_mcp_packages`, `fail_on`, `on_error` (`warn` fail-open or `deny` fail-closed), `ignore_rules`, and `log_file`. Works on Python 3.10–3.12 with zero third-party dependencies.
+- **`remmap mcp-guard` stdio MCP security proxy**: Offline pure-stdlib proxy wrapping any MCP server command to inspect launch commands, `tools/list` schemas (tool poisoning, hidden directives, invisible Unicode), `tools/call` arguments, and `tools/call` results. Supports newline-delimited JSON-RPC and `Content-Length` framing, defaults to `observe` mode, and redacts secrets in logs.
+- **`remmap hook pre-tool-use` & `remmap init --pre-tool-hook`**: Claude Code / Codex / Cursor `PreToolUse` hook reading JSON on stdin and returning a structured allow/deny JSON decision (exit `0` in observe mode, exit `2` on deny in enforce mode). Configurable via `remmap init --pre-tool-hook`.
+- **Embedding guide & thin SDK adapter examples**: Added `docs/EMBEDDING.md` plus zero-dependency reference adapters for the OpenAI Agents SDK (`examples/adapters/openai_agents_guardrail.py`) and LangChain (`examples/adapters/langchain_middleware.py`).
+
 ## [0.18.0] - 2026-12-29
 
 ### Added

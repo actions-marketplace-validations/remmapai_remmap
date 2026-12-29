@@ -144,7 +144,7 @@ If `remmap` is not on `PATH`, use a pinned ephemeral launcher:
     "remmap": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["remmap==0.18.0", "mcp"]
+      "args": ["remmap==0.19.0", "mcp"]
     }
   }
 }
@@ -224,7 +224,7 @@ Add RemMap to [pre-commit](https://pre-commit.com) with the hooks defined in [`.
 ```yaml
 repos:
   - repo: https://github.com/remmapai/remmap
-    rev: v0.18.0
+    rev: v0.19.0
     hooks:
       - id: remmap-scan
 ```
@@ -245,13 +245,13 @@ Each hook fails the commit when it reports findings at high severity or above. p
 
 ## GitLab CI/CD
 
-[`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.18.0 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
+[`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.19.0 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
 
 The component is available in the [GitLab CI/CD Catalog](https://gitlab.com/explore/catalog/remmapai/remmap). Add it to `.gitlab-ci.yml`:
 
 ```yaml
 include:
-  - component: gitlab.com/remmapai/remmap/remmap@0.18.0
+  - component: gitlab.com/remmapai/remmap/remmap@0.19.0
 ```
 
 Alternatively, copy [`integrations/ci/gitlab-ci.yml`](integrations/ci/gitlab-ci.yml) into `.gitlab-ci.yml`; it runs the same scan and Code Quality report.
@@ -300,3 +300,14 @@ See [docs/INSTALL.md](docs/INSTALL.md) for full installation, `remmap watch` con
 
 
 <!-- mcp-name: com.remmap/remmap -->
+
+
+## Embeddable Security, Policy & MCP Guard (`v0.19.0`)
+
+Use RemMap's offline, zero-dependency rules engine directly inside Python agent apps, MCP clients, and coding harnesses—all governed by a single `[runtime]` section in `.remmap.toml` (defaulting to `observe` mode; `enforce` is opt-in):
+
+- **Python API (`remmap.embed`)**: `check_text`, `check_tool_call`, `check_tool_result`, `check_mcp_tools`, `check_mcp_config`, `check_skill`, and `scan_path`, returning typed `Decision` objects (`allow` / `warn` / `deny`).
+- **MCP Stdio Proxy (`remmap mcp-guard`)**: Wraps any MCP server command (`remmap mcp-guard --policy .remmap.toml -- npx -y @example/server@1.2.3`) to inspect `tools/list` poisoning, `tools/call` arguments, and tool results with redacted JSONL logging and zero network calls.
+- **PreToolUse Harness Hook (`remmap hook pre-tool-use`)**: Reads Claude Code / Codex / Cursor hook JSON on stdin and returns a structured allow/deny decision; wire it up with `remmap init --pre-tool-hook`.
+- **Thin SDK Adapter Examples**: Zero-dependency examples for OpenAI Agents SDK and LangChain in `examples/adapters/` and full documentation in [`docs/EMBEDDING.md`](docs/EMBEDDING.md).
+

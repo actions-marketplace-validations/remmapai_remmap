@@ -29,10 +29,15 @@ def _parse_simple_toml(text: str) -> dict[str, Any]:
             k, v = line.split("=", 1)
             key = k.strip().strip('"').strip("'")
             val_s = v.strip()
-            try:
-                current[key] = ast.literal_eval(val_s)
-            except (SyntaxError, ValueError):
-                current[key] = val_s.strip('"').strip("'")
+            if val_s == "true":
+                current[key] = True
+            elif val_s == "false":
+                current[key] = False
+            else:
+                try:
+                    current[key] = ast.literal_eval(val_s)
+                except (SyntaxError, ValueError):
+                    current[key] = val_s.strip('"').strip("'")
     return root
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +49,92 @@ from remmap.models import Finding, ScanResult
 BASELINE_SCHEMA = "remmap-baseline-v1"
 DEFAULT_CONFIG_NAMES = (".remmap.toml", "remmap.toml")
 DEFAULT_IGNORE_NAME = ".remmapignore"
+
+
+VALID_RUNTIME_MODES = ("observe", "enforce")
+VALID_RUNTIME_ON_ERROR = ("warn", "deny")
+VALID_FAIL_ON = ("critical", "high", "medium", "low", "none")
+
+
+@dataclass
+class RuntimePolicy:
+    """Runtime policy from the [runtime] section of .remmap.toml."""
+
+    mode: str = "observe"
+    allow_tools: list[str] = field(default_factory=list)
+    deny_tools: list[str] = field(default_factory=list)
+    allow_mcp_servers: list[str] = field(default_factory=list)
+    deny_mcp_servers: list[str] = field(default_factory=list)
+    pin_mcp_packages: bool = False
+    fail_on: str = "high"
+    on_error: str = "warn"
+    ignore_rules: set[str] = field(default_factory=set)
+    log_file: str | None = None
+
+    def __post_init__(self) -> None:
+        self.mode = str(self.mode or "observe").strip().lower()
+        if self.mode not in VALID_RUNTIME_MODES:
+            raise ValueError(f"Invalid runtime mode {self.mode!r}; expected one of {VALID_RUNTIME_MODES}.")
+        self.on_error = str(self.on_error or "warn").strip().lower()
+        if self.on_error not in VALID_RUNTIME_ON_ERROR:
+            raise ValueError(f"Invalid runtime on_error {self.on_error!r}; expected one of {VALID_RUNTIME_ON_ERROR}.")
+        self.fail_on = str(self.fail_on or "high").strip().lower()
+        if self.fail_on not in VALID_FAIL_ON:
+            raise ValueError(f"Invalid runtime fail_on {self.fail_on!r}; expected one of {VALID_FAIL_ON}.")
+        self.ignore_rules = {str(r).strip().upper() for r in self.ignore_rules if str(r).strip()}
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "allow_tools": list(self.allow_tools),
+            "deny_tools": list(self.deny_tools),
+            "allow_mcp_servers": list(self.allow_mcp_servers),
+            "deny_mcp_servers": list(self.deny_mcp_servers),
+            "pin_mcp_packages": self.pin_mcp_packages,
+            "fail_on": self.fail_on,
+            "on_error": self.on_error,
+            "ignore_rules": sorted(self.ignore_rules),
+            "log_file": self.log_file,
+        }
+
+
+def parse_runtime_section(raw: dict[str, Any], *, base_dir: Path | None = None) -> RuntimePolicy:
+    """Parse a [runtime] mapping into a validated RuntimePolicy."""
+    def _str_list(key: str, alt: str | None = None) -> list[str]:
+        val = raw.get(key)
+        if val is None and alt:
+            val = raw.get(alt)
+        if isinstance(val, list):
+            return [str(x).strip() for x in val if str(x).strip()]
+        return []
+
+    mode = str(raw.get("mode", "observe")).strip().lower()
+    on_error = str(raw.get("on_error") or raw.get("on-error") or "warn").strip().lower()
+    fail_on = str(raw.get("fail_on") or raw.get("fail-on") or "high").strip().lower()
+    pin_val = raw.get("pin_mcp_packages")
+    if pin_val is None:
+        pin_val = raw.get("pin-mcp-packages", False)
+    pin_mcp_packages = bool(pin_val) if isinstance(pin_val, bool) else str(pin_val).strip().lower() == "true"
+
+    log_raw = raw.get("log_file") or raw.get("log-file")
+    log_file: str | None = None
+    if isinstance(log_raw, str) and log_raw.strip():
+        lp = Path(log_raw.strip())
+        log_file = str(lp if lp.is_absolute() or base_dir is None else (base_dir / lp))
+
+    ignore_rules = {r.upper() for r in _str_list("ignore_rules", "ignore-rules")}
+    return RuntimePolicy(
+        mode=mode,
+        allow_tools=_str_list("allow_tools", "allow-tools"),
+        deny_tools=_str_list("deny_tools", "deny-tools"),
+        allow_mcp_servers=_str_list("allow_mcp_servers", "allow-mcp-servers"),
+        deny_mcp_servers=_str_list("deny_mcp_servers", "deny-mcp-servers"),
+        pin_mcp_packages=pin_mcp_packages,
+        fail_on=fail_on,
+        on_error=on_error,
+        ignore_rules=ignore_rules,
+        log_file=log_file,
+    )
 
 
 @dataclass
@@ -60,6 +151,7 @@ class RemMapPolicy:
     modules: list[str] | None = None
     disable_modules: list[str] | None = None
     profile: str | None = None
+    runtime: RuntimePolicy = field(default_factory=RuntimePolicy)
 
 
 def finding_fingerprint(finding: Finding) -> str:
@@ -161,6 +253,9 @@ def load_policy(
                 raw_prof = section.get("profile")
                 if isinstance(raw_prof, str) and raw_prof.strip():
                     policy.profile = raw_prof.strip()
+            raw_rt = data.get("runtime")
+            if isinstance(raw_rt, dict):
+                policy.runtime = parse_runtime_section(raw_rt, base_dir=cfg_file.parent)
 
         ignore_file = root / DEFAULT_IGNORE_NAME
         if ignore_file.is_file():

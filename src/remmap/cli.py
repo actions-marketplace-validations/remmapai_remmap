@@ -357,6 +357,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--pre-commit", action="store_true", help="Configure .pre-commit-config.yaml.")
     p_init.add_argument("--github-action", action="store_true", help="Configure .github/workflows/remmap.yml.")
     p_init.add_argument("--claude-hook", action="store_true", help="Configure .claude/settings.json Stop hook.")
+    p_init.add_argument("--pre-tool-hook", action="store_true", help="Configure .claude/settings.json PreToolUse hook (observe mode by default).")
     p_init.add_argument("--mcp", action="store_true", help="Register remmap in .mcp.json.")
     p_init.add_argument("--cursor", action="store_true", help="Register remmap in .cursor/mcp.json.")
     p_init.add_argument("--vscode", action="store_true", help="Register remmap in .vscode/mcp.json.")
@@ -446,6 +447,35 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(p_mcp, default_format=None, default_fail_on=None)
 
     sub.add_parser("serve", help="Run the built-in RemMap MCP stdio server (alias for 'remmap mcp').")
+
+    # remmap mcp-guard (offline stdio MCP security proxy)
+    p_mcp_guard = sub.add_parser(
+        "mcp-guard",
+        help="Offline stdio proxy wrapping an MCP server command to inspect tools/list, tools/call, and results against [runtime] policy.",
+    )
+    p_mcp_guard.add_argument("--policy", default=None, help="Path to .remmap.toml policy file.")
+    p_mcp_guard.add_argument("--mode", choices=("observe", "enforce"), default=None, help="Override runtime mode (default: observe).")
+    p_mcp_guard.add_argument("--server-name", default=None, help="Logical MCP server name for allow/deny policy and logs.")
+    p_mcp_guard.add_argument("--log-file", default=None, help="Optional local JSONL audit log path (secrets redacted).")
+    p_mcp_guard.add_argument(
+        "server_command",
+        nargs=argparse.REMAINDER,
+        help="Wrapped MCP server command after '--' (e.g. -- npx -y @example/server@1.2.3).",
+    )
+
+    # remmap hook pre-tool-use (Claude Code / Codex / Cursor PreToolUse hook)
+    p_hook = sub.add_parser(
+        "hook",
+        help="Agent harness hook entrypoints (e.g. 'remmap hook pre-tool-use').",
+    )
+    hook_sub = p_hook.add_subparsers(dest="hook_action", required=True)
+    p_hook_ptu = hook_sub.add_parser(
+        "pre-tool-use",
+        help="Read PreToolUse JSON on stdin and return an allow/deny decision (observe mode by default).",
+    )
+    p_hook_ptu.add_argument("--policy", default=None, help="Path to .remmap.toml policy file.")
+    p_hook_ptu.add_argument("--mode", choices=("observe", "enforce"), default=None, help="Override runtime mode (default: observe).")
+    p_hook_ptu.add_argument("--log-file", default=None, help="Optional local JSONL audit log path (secrets redacted).")
 
     p_site = sub.add_parser("site", help="Audit a public URL for agent-readiness, security headers, and (with --deep) TLS/DNS/DNSSEC/RPKI.")
     p_site.add_argument("url", help="Public http(s) URL or domain to check.")
@@ -691,6 +721,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.subcommand == "serve":
         return run_stdio_server()
 
+    if args.subcommand == "mcp-guard":
+        from remmap.mcp_guard import run_mcp_guard
+
+        cmd = list(args.server_command or [])
+        if cmd and cmd[0] == "--":
+            cmd = cmd[1:]
+        return run_mcp_guard(
+            cmd,
+            policy_path=args.policy,
+            mode=args.mode,
+            server_name=args.server_name,
+            log_file=args.log_file,
+        )
+
+    if args.subcommand == "hook":
+        if args.hook_action == "pre-tool-use":
+            from remmap.hook_cmd import run_pre_tool_use_hook
+
+            return run_pre_tool_use_hook(
+                policy_path=args.policy,
+                mode=args.mode,
+                log_file=args.log_file,
+            )
+
     if args.subcommand == "mcp":
         wants_server = (
             args.serve
@@ -933,7 +987,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             rendered = json.dumps(rep.to_dict(), indent=2) + "\n" if args.format == "json" else format_init_text(rep)
             sys.stdout.write(rendered)
             return 0
-        if args.integrations and not any((args.pre_commit, args.github_action, args.claude_hook, args.mcp, args.cursor, args.vscode, args.codex)):
+        if args.integrations and not any((args.pre_commit, args.github_action, args.claude_hook, args.pre_tool_hook, args.mcp, args.cursor, args.vscode, args.codex)):
             args.pre_commit = args.github_action = args.claude_hook = args.mcp = True
             root = Path(args.target).resolve()
             args.cursor = (root / ".cursor").is_dir()
@@ -944,6 +998,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             pre_commit=args.pre_commit,
             github_action=args.github_action,
             claude_hook=args.claude_hook,
+            pre_tool_hook=args.pre_tool_hook,
             mcp=args.mcp,
             cursor=args.cursor,
             vscode=args.vscode,

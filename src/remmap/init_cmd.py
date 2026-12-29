@@ -211,6 +211,47 @@ def _init_claude_hook(root: Path, *, dry_run: bool) -> InitAction:
     return InitAction("claude-hook", str(p), status, "Added RemMap Stop hook to .claude/settings.json")
 
 
+def _init_pre_tool_hook(root: Path, *, dry_run: bool) -> InitAction:
+    p = root / ".claude" / "settings.json"
+    data: dict[str, Any] = {}
+    existed = p.exists()
+    original: str | None = None
+    if existed:
+        try:
+            original = p.read_text(encoding="utf-8")
+            loaded = json.loads(original)
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, json.JSONDecodeError):
+            return InitAction("pre-tool-hook", str(p), "unchanged", "Existing .claude/settings.json is not valid JSON; skipped")
+
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        return InitAction("pre-tool-hook", str(p), "unchanged", "Existing hooks field is not an object; skipped")
+    pre_hooks = hooks.setdefault("PreToolUse", [])
+    if not isinstance(pre_hooks, list):
+        return InitAction("pre-tool-hook", str(p), "unchanged", "Existing hooks.PreToolUse is not a list; skipped")
+
+    if "remmap hook pre-tool-use" in json.dumps(pre_hooks):
+        return InitAction("pre-tool-hook", str(p), "unchanged", "RemMap PreToolUse hook already present in .claude/settings.json")
+
+    pre_hooks.append(
+        {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "remmap hook pre-tool-use",
+                }
+            ]
+        }
+    )
+    status = ("would_update" if existed else "would_create") if dry_run else ("updated" if existed else "created")
+    if not dry_run:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(_dump_json_like(data, original), encoding="utf-8")
+    return InitAction("pre-tool-hook", str(p), status, "Added RemMap PreToolUse hook (observe mode) to .claude/settings.json")
+
+
 def _merge_mcp_servers_json(
     path: Path,
     *,
@@ -334,6 +375,17 @@ exclude = [
   "build/",
   "vendor/",
 ]
+
+# Runtime policy for remmap.embed, remmap mcp-guard, and remmap hook pre-tool-use
+[runtime]
+mode = "observe"            # observe | enforce
+# allow_tools = ["read_file", "git:*"]
+# deny_tools = ["shell:*rm -rf*"]
+# allow_mcp_servers = ["filesystem", "github"]
+# deny_mcp_servers = []
+pin_mcp_packages = false
+fail_on = "high"
+on_error = "warn"           # warn (fail-open) | deny (fail-closed)
 """
 
 _STARTER_REMMAPIGNORE = """# RemMap ignore patterns (.remmapignore)
@@ -395,6 +447,7 @@ def run_init(
     pre_commit: bool = False,
     github_action: bool = False,
     claude_hook: bool = False,
+    pre_tool_hook: bool = False,
     mcp: bool = False,
     cursor: bool = False,
     vscode: bool = False,
@@ -409,7 +462,7 @@ def run_init(
 ) -> InitReport:
     """Install selected (or all default, if none specified) RemMap integrations into target repo."""
     root = Path(target).resolve()
-    explicit = pre_commit or github_action or claude_hook or mcp or cursor or vscode or codex or policy or custom_rules
+    explicit = pre_commit or github_action or claude_hook or pre_tool_hook or mcp or cursor or vscode or codex or policy or custom_rules
     if not explicit:
         # v0.17.0 default: detect the repository type and write minimal, pinned CI
         # and pre-commit configuration. The agent-harness integrations stay
@@ -430,6 +483,8 @@ def run_init(
         report.actions.append(_init_github_action(root, dry_run=dry_run, force=force))
     if claude_hook:
         report.actions.append(_init_claude_hook(root, dry_run=dry_run))
+    if pre_tool_hook:
+        report.actions.append(_init_pre_tool_hook(root, dry_run=dry_run))
     if mcp:
         report.actions.append(_init_mcp_json(root, dry_run=dry_run))
     if cursor:
