@@ -248,6 +248,20 @@ def _classify_leaf(node: LicenseNode, policy: Policy) -> tuple[str, str]:
     return "deny", "LIC001"
 
 
+
+_LICENSE_TEXT_NAMES = {
+    "license", "license.txt", "license.md", "license.rst", "licence", "licence.txt", "licence.md",
+    "copying", "copying.txt", "copying.md", "notice", "notice.txt",
+}
+def _license_text_file_has_terms(source_file: str, src_name: str) -> bool:
+    """A LICENSE/NOTICE file with content is itself the license text, even if the license is unrecognized."""
+    if src_name not in _LICENSE_TEXT_NAMES or not source_file:
+        return False
+    try:
+        return Path(source_file).stat().st_size > 0
+    except OSError:
+        return False
+
 def evaluate_component(
     comp: Component,
     policy: Policy,
@@ -271,8 +285,12 @@ def evaluate_component(
             }
             or (src_name.startswith("requirements") and src_name.endswith(".txt"))
             or (src_name == "pyproject.toml" and not comp.is_root)
+            # npm lockfiles do not have to record dependency licenses.
+            or (src_name in {"package-lock.json", "npm-shrinkwrap.json"} and not comp.is_root)
         )
         if not raw_expr and is_licenseless_manifest:
+            return findings
+        if not raw_expr and _license_text_file_has_terms(comp.source_file, src_name):
             return findings
         findings.append(
             _make_finding(

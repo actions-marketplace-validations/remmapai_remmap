@@ -131,6 +131,38 @@ def identify_license_text(text: str) -> str:
         return "CC0-1.0"
     if "this software is provided 'as-is', without any express or implied warranty" in norm and "altered source versions must be plainly marked" in norm:
         return "Zlib"
+    if "sil open font license" in norm:
+        return "OFL-1.1"
+    if "polyform shield license" in norm:
+        return "PolyForm-Shield-1.0.0"
+    if "polyform noncommercial license" in norm:
+        return "PolyForm-Noncommercial-1.0.0"
+    if "polyform small business license" in norm:
+        return "PolyForm-Small-Business-1.0.0"
+    if "sqlite is in the public domain" in norm or "sqlite is public domain" in norm:
+        return "blessing"
+    cc = _creative_commons_id(norm)
+    if cc:
+        return cc
+    return ""
+
+
+def _creative_commons_id(norm: str) -> str:
+    """Map Creative Commons 4.0 license titles to SPDX identifiers."""
+    if "creativecommons.org/licenses/" not in norm and "creative commons" not in norm and "attribution" not in norm:
+        return ""
+    variants = (
+        ("attribution-noncommercial-noderivatives 4.0", "CC-BY-NC-ND-4.0"),
+        ("attribution-noncommercial-noderivatives 4.0 international", "CC-BY-NC-ND-4.0"),
+        ("attribution-noncommercial-sharealike 4.0", "CC-BY-NC-SA-4.0"),
+        ("attribution-noncommercial 4.0", "CC-BY-NC-4.0"),
+        ("attribution-noderivatives 4.0", "CC-BY-ND-4.0"),
+        ("attribution-sharealike 4.0", "CC-BY-SA-4.0"),
+        ("attribution 4.0", "CC-BY-4.0"),
+    )
+    for phrase, spdx in variants:
+        if phrase in norm:
+            return spdx
     return ""
 
 
