@@ -3,12 +3,12 @@
 ## [Unreleased]
 
 ### Changed
-- SKL037 now audits unreferenced scripts only inside dedicated skill bundles: SKILL.md files at a repository or package root, and scripts that belong to a nested skill, are no longer treated as bundled skill scripts. Scripts imported or sourced by another bundled script count as referenced, and test scripts are skipped. Hidden scripts are still reported.
+- SKL037 now audits unreferenced scripts only inside dedicated skill bundles (including dedicated skills with their own package manifest); SKILL.md files at a repository or package root no longer cause ordinary project sources to be reported. Nested skills are audited on their own. Scripts reachable from SKILL.md through other bundled scripts count as referenced, and test scripts within a skill are skipped. Hidden scripts are still reported.
 - SKL035 reports an undeclared high-risk capability only when SKILL.md frontmatter declares allowed tools, permissions, or capabilities.
 - SKL036 resolves skill-directory variable prefixes (such as the Claude skill directory variable) relative to the skill and ignores template placeholders.
-- AUTH017 ignores translation files, UI labels, placeholders, environment variable names, URLs, and schema pointers.
+- AUTH017 ignores translation labels, UI labels, placeholders, environment variable names, URLs, and schema pointers, while still reporting hardcoded credentials, bearer tokens, private keys, and URLs containing credentials.
 - LLMS006 no longer requires a single H1 title in llms-full.txt, which concatenates multiple pages.
-- MCP022 no longer treats persona catalogs (entries with a prompt and no input schema) as MCP tool lists.
+- MCP022 no longer reports duplicate display names in persona catalogs (entries with a prompt and no input schema); the content of those entries is still inspected.
 - LIC009 recognizes SIL Open Font License, Creative Commons 4.0, PolyForm, and SQLite public-domain license texts, does not report LICENSE/NOTICE files that contain license text, and does not require dependency license fields in npm lockfiles.
 
 ## [0.19.1] - 2026-12-29
