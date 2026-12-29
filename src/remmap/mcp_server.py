@@ -1047,6 +1047,51 @@ MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "assist_findings",
+        "description": (
+            "Opt-in Bring-Your-Own-Model (BYOM) assistant: scan a local repository with RemMap and run "
+            "advisory triage, explain/fix, or read-only expand analysis using a user-configured "
+            "OpenAI-compatible endpoint (Ollama, LM Studio, llama.cpp, vLLM, or custom). Off unless invoked."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Local repository path to scan.",
+                },
+                "mode": {
+                    "type": "string",
+                    "description": "Mode(s): triage, explain, expand, comma-separated, or all (default: triage).",
+                    "default": "triage",
+                },
+                "provider": {
+                    "type": "string",
+                    "description": "Preset: ollama, lmstudio, llamacpp, vllm, openai, or custom.",
+                    "default": "ollama",
+                },
+                "base_url": {
+                    "type": "string",
+                    "description": "Optional OpenAI-compatible base URL override.",
+                },
+                "model": {
+                    "type": "string",
+                    "description": "Model name to invoke on the endpoint.",
+                },
+                "api_key_env": {
+                    "type": "string",
+                    "description": "Optional environment variable name holding the API key (never pass a raw key).",
+                },
+                "max_findings": {
+                    "type": "integer",
+                    "description": "Maximum findings to analyze (default: 20).",
+                    "default": 20,
+                },
+            },
+            "required": ["path", "model"],
+        },
+    },
 ]
 
 
@@ -1057,6 +1102,35 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any]
             return {"error": "Missing required argument: query"}, True
         refresh = bool(arguments.get("refresh", False))
         return triage_advisory(query, refresh=refresh), False
+
+    if name == "assist_findings":
+        from remmap.llm import LLMConfig, LLMProviderError, parse_llm_modes, run_llm_assist
+        path = str(arguments.get("path", "")).strip()
+        model_name = str(arguments.get("model", "")).strip()
+        if not path or not model_name:
+            return {"error": "Missing required arguments: path and model"}, True
+        if not Path(path).exists():
+            return {"error": f"Path not found: {path}"}, True
+        try:
+            modes = parse_llm_modes(str(arguments.get("mode", "triage")))
+            cfg = LLMConfig(
+                provider=str(arguments.get("provider", "ollama") or ""),
+                base_url=str(arguments.get("base_url", "") or ""),
+                model=model_name,
+                api_key_env=str(arguments.get("api_key_env", "") or ""),
+                max_findings=int(arguments.get("max_findings", 20) or 20),
+            )
+            scan_res = scan_auto(path)
+            run_llm_assist(scan_res, path, modes=modes, config=cfg)
+            return scrub_obj({
+                "target": scan_res.target,
+                "summary": scan_res.summary(),
+                "llm_summary": scan_res.llm_summary,
+                "findings": [f.to_dict() for f in scan_res.findings],
+                "model_suggestions": scan_res.llm_suggestions,
+            }), False
+        except (ValueError, LLMProviderError) as exc:
+            return {"error": str(exc)}, True
 
     if name == "scan_repo":
         path = str(arguments.get("path", "")).strip()

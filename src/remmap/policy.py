@@ -152,6 +152,7 @@ class RemMapPolicy:
     disable_modules: list[str] | None = None
     profile: str | None = None
     runtime: RuntimePolicy = field(default_factory=RuntimePolicy)
+    llm: Any = None
 
 
 def finding_fingerprint(finding: Finding) -> str:
@@ -256,6 +257,10 @@ def load_policy(
             raw_rt = data.get("runtime")
             if isinstance(raw_rt, dict):
                 policy.runtime = parse_runtime_section(raw_rt, base_dir=cfg_file.parent)
+            raw_llm = data.get("llm")
+            if isinstance(raw_llm, dict):
+                from remmap.llm.provider import parse_llm_section
+                policy.llm = parse_llm_section(raw_llm)
 
         ignore_file = root / DEFAULT_IGNORE_NAME
         if ignore_file.is_file():

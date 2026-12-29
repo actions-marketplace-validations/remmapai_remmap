@@ -141,6 +141,9 @@ class ScanResult:
     suppressed: int = 0
     inventory: list[dict[str, Any]] = field(default_factory=list)
     exposure: list[dict[str, Any]] = field(default_factory=list)
+    llm_summary: dict[str, Any] = field(default_factory=dict)
+    llm_suggestions: list[dict[str, Any]] = field(default_factory=list)
+    llm_suppressed: list[Finding] = field(default_factory=list)
 
     def summary(self) -> dict[str, int]:
         counts = {s.value: 0 for s in Severity}

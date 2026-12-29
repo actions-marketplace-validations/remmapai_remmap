@@ -840,3 +840,40 @@ def scan_path(
         )
     except Exception as exc:  # pragma: no cover
         return _error_decision(exc, pol, t0=t0, target=str(p))
+
+
+def assist_findings(
+    result: ScanResult,
+    repo_root: str | Path,
+    *,
+    modes: str | list[str] | tuple[str, ...] = ("triage",),
+    config: Any = None,
+    provider: str = "",
+    base_url: str = "",
+    model: str = "",
+    api_key_env: str = "",
+    suppress_noise: bool = False,
+    apply_fixes: bool = False,
+    client: Any = None,
+) -> ScanResult:
+    """Run RemMap's opt-in Bring-Your-Own-Model module on an existing ScanResult.
+
+    Deterministic findings remain intact by default (advisory annotations only).
+    """
+    from remmap.llm import LLMConfig, parse_llm_modes, run_llm_assist
+
+    cfg = config if isinstance(config, LLMConfig) else LLMConfig(
+        provider=provider,
+        base_url=base_url,
+        model=model,
+        api_key_env=api_key_env,
+    )
+    return run_llm_assist(
+        result,
+        repo_root,
+        modes=parse_llm_modes(modes),
+        config=cfg,
+        client=client,
+        suppress_noise=suppress_noise,
+        apply_fixes=apply_fixes,
+    )

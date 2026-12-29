@@ -89,6 +89,37 @@ def format_text(result: ScanResult) -> str:
             lines.append(f"  Evidence: {f.evidence}")
         if f.remediation:
             lines.append(f"  Fix:      {f.remediation}")
+        llm_t = f.metadata.get("llm_triage") if isinstance(f.metadata, dict) else None
+        if isinstance(llm_t, dict):
+            verdict = llm_t.get("verdict", "unsure")
+            conf = llm_t.get("confidence", 0.0)
+            reason = llm_t.get("reason", "")
+            lines.append(f"  LLM Triage (advisory): {verdict} (confidence={conf:.2f}) — {reason}")
+            if llm_t.get("injection_signals"):
+                lines.append(f"  LLM Safety: prompt-injection signals detected ({', '.join(llm_t['injection_signals'][:3])})")
+        llm_e = f.metadata.get("llm_explain") if isinstance(f.metadata, dict) else None
+        if isinstance(llm_e, dict):
+            lines.append(f"  LLM Explain: {llm_e.get('explanation', '')}")
+            if llm_e.get("patch_summary"):
+                lines.append(f"  LLM Patch:   {llm_e['patch_summary']}" + (" [applied]" if llm_e.get("applied") else ""))
+            if llm_e.get("patch"):
+                for pl in str(llm_e["patch"]).splitlines()[:30]:
+                    lines.append(f"    {pl}")
+    if result.llm_suppressed:
+        lines.append("")
+        lines.append(f"Suppressed by Model ({len(result.llm_suppressed)}, opt-in --llm-suppress-noise):")
+        for sf in result.llm_suppressed:
+            tr = sf.metadata.get("llm_triage", {}) if isinstance(sf.metadata, dict) else {}
+            lines.append(f"  - [{sf.severity.value.upper()}] {sf.rule_id} {sf.target}:{sf.line} — {tr.get('reason', 'marked likely_noise')}")
+    if result.llm_suggestions:
+        lines.append("")
+        lines.append(f"Model Suggestions ({len(result.llm_suggestions)}, advisory — not deterministic findings):")
+        for sug in result.llm_suggestions:
+            lines.append(f"  - [{str(sug.get('severity', 'info')).upper()}] {sug.get('title', 'Suggestion')} ({sug.get('file', '')}:{sug.get('line', 1)})")
+            if sug.get("detail"):
+                lines.append(f"      Detail:   {sug['detail']}")
+            if sug.get("evidence"):
+                lines.append(f"      Evidence: {sug['evidence']}")
     lines.append("")
     lines.append("Tip: run 'remmap explain <RULE-ID>' for remediation details and framework mappings.")
     return "\n".join(lines) + "\n"
@@ -112,6 +143,12 @@ def format_json(result: ScanResult) -> str:
         from remmap.scanners.site_exposure import exposure_score
 
         payload["exposure"] = {"score": exposure_score(result.exposure), "checks": result.exposure}
+    if result.llm_summary:
+        payload["llm_summary"] = result.llm_summary
+    if result.llm_suggestions:
+        payload["model_suggestions"] = result.llm_suggestions
+    if result.llm_suppressed:
+        payload["suppressed_by_model"] = [f.to_dict() for f in result.llm_suppressed]
     return json.dumps(payload, indent=2) + "\n"
 
 
@@ -173,6 +210,45 @@ def format_sarif(result: ScanResult) -> str:
                     "cwe": list(f.cwe),
                     "owasp_agentic": list(f.owasp_agentic),
                     "owasp_mcp": list(f.owasp_mcp),
+                    **({"llm_triage": f.metadata["llm_triage"]} if isinstance(f.metadata, dict) and "llm_triage" in f.metadata else {}),
+                    **({"llm_explain": f.metadata["llm_explain"]} if isinstance(f.metadata, dict) and "llm_explain" in f.metadata else {}),
+                },
+            }
+        )
+    for sf in result.llm_suppressed:
+        tr = sf.metadata.get("llm_triage", {}) if isinstance(sf.metadata, dict) else {}
+        sarif_results.append(
+            {
+                "ruleId": sf.rule_id,
+                "level": sf.severity.sarif_level,
+                "message": {"text": f"{sf.title}: {sf.message}"},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": sf.target},
+                            "region": {"startLine": max(1, sf.line)},
+                        }
+                    }
+                ],
+                "partialFingerprints": {
+                    "primaryLocationLineHash": _finding_uid(sf),
+                },
+                "suppressions": [
+                    {
+                        "kind": "external",
+                        "status": "accepted",
+                        "justification": f"Suppressed by opt-in LLM triage ({tr.get('reason', 'likely_noise')})",
+                    }
+                ],
+                "properties": {
+                    "scanner": sf.scanner,
+                    "severity": sf.severity.value,
+                    "evidence": sf.evidence,
+                    "remediation": sf.remediation,
+                    "cwe": list(sf.cwe),
+                    "owasp_agentic": list(sf.owasp_agentic),
+                    "owasp_mcp": list(sf.owasp_mcp),
+                    "llm_triage": tr,
                 },
             }
         )
@@ -188,13 +264,20 @@ def format_sarif(result: ScanResult) -> str:
         },
         "results": sarif_results,
     }
+    run_props: dict[str, Any] = {}
     if result.inventory:
         run_obj["artifacts"] = [
             {"location": {"uri": str(item.get("path", ""))}}
             for item in result.inventory
             if item.get("path")
         ]
-        run_obj["properties"] = {"inventory": result.inventory}
+        run_props["inventory"] = result.inventory
+    if result.llm_summary:
+        run_props["llm_summary"] = result.llm_summary
+    if result.llm_suggestions:
+        run_props["model_suggestions"] = result.llm_suggestions
+    if run_props:
+        run_obj["properties"] = run_props
     sarif_doc = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",

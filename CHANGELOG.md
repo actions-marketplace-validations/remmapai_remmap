@@ -2,7 +2,15 @@
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-29
+
 ### Added
+- **Bring Your Own Model (BYOM) module (`remmap.llm`)**: opt-in advisory LLM integration supporting any OpenAI-compatible `/v1/chat/completions` endpoint with built-in presets for Ollama, LM Studio, llama.cpp, vLLM, and OpenAI, configured via `.remmap.toml` `[llm]` and CLI flags (`--llm triage|explain|expand`). Pure Python stdlib HTTP keeps core installs lean (`remmap[llm]` optional extra also supported).
+- **Triage mode (`--llm triage`)**: sends bounded code snippets and rule metadata for structured JSON verdicts (`likely_true`, `likely_noise`, `unsure`) with strict validation, retries, and `unsure` fallback. Advisory by default; deterministic findings are never dropped unless `--llm-suppress-noise` is explicitly set (and suppressed findings remain in JSON/SARIF reports).
+- **Explain & fix mode (`--llm explain`)**: generates plain-language risk explanations and minimal unified diffs (output-only by default; opt-in `--llm-apply-fixes` applies clean repo-confined diffs).
+- **Expand mode (`--llm expand`)**: opt-in deeper investigation using four read-only, repo-confined allow-listed tools (`read_file_range`, `search_repo`, `find_references`, `run_rule`), emitting evidence-verified `model_suggestions` cleanly separated from deterministic findings.
+- **Prompt-injection defenses**: random per-request delimiter fencing, invisible/bidi Unicode stripping, reuse of RemMap's runtime hardening detectors, and protection preventing suppression or auto-patching of findings whose snippets contain injection signals.
+- **Surfaces & docs**: wired into CLI (`remmap scan --llm ...`), JSON/SARIF 2.1.0 formatters, `remmap.embed.assist_findings`, MCP server `assist_findings` tool, and `docs/BRING-YOUR-OWN-MODEL.md` with model evaluation benchmarks.
 - remmap site: passive exposure checks shared with the remmap.com checker, reported as an Exposure checklist in text output and an exposure object in JSON output: HTTP-to-HTTPS redirect, TLS transport, HSTS, Content-Security-Policy, X-Content-Type-Options, clickjacking protection, Referrer-Policy, cookie flags, security.txt validity (RFC 9116), cleartext http:// links in llms.txt, agent cards and MCP manifests, MCP endpoint authentication (GET only, no tool calls), A2A agent card authentication, and SPF, DMARC and DNSSEC over DNS-over-HTTPS. Same SSRF and private-IP blocking on every request, including discovered MCP endpoints.
 - SIT015 (missing or weak Referrer-Policy), SIT016 (cookie set without Secure, HttpOnly, or SameSite) and SIT017 (cleartext HTTP URL advertised in llms.txt or MCP discovery).
 

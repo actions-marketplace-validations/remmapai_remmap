@@ -205,7 +205,7 @@ def test_security_packs_cli_and_mcp(tmp_path: Path, capsys):
     assert "LLMS026" in capsys.readouterr().out
 
     # MCP checks (24 tools)
-    assert len(MCP_TOOLS) == 26
+    assert len(MCP_TOOLS) == 27
     resp = handle_jsonrpc_message(
         {
             "jsonrpc": "2.0",
