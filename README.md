@@ -70,7 +70,7 @@ Step-by-step guide: [Set up remmap in a repository](https://remmap.com/guides/se
 
 | Command | Scope | Rules |
 | :--- | :--- | :--- |
-| `remmap scan <path>` | Auto-detect and run all applicable security scanners in one pass | 127 security rules, including `HOK001` for hook scripts |
+| `remmap scan <path>` | Auto-detect and run all applicable security scanners in one pass | 880 built-in rules across 10 modules (including 127 core AI/MCP/infra rules and `HOK001`) |
 | `remmap snowflake <path>` | Snowflake SQL/DDL, Terraform, Cortex, Managed MCP, RSS & `ACCOUNT_USAGE` posture | `SNW001`–`SNW028` (28) |
 | `remmap mcp <path>` | MCP configs, OAuth/PKCE, Origin/CORS, SSRF, tool poisoning & rug-pull checks | `MCP001`–`MCP016` (16, incl. Code-Mode) |
 | `remmap skill <path>` | `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules` prompt-injection & exfil | `SKL001`–`SKL010` (10) |
@@ -104,7 +104,7 @@ RemMap also auto-loads `.remmap.toml` (`[scan]` with `ignore_rules`, `exclude`, 
 
 ## Built-in MCP Server (`remmap mcp`)
 
-Run RemMap directly inside **Claude Desktop**, **Claude Code**, **Cursor**, **VS Code**, or **Codex** as a zero-API-key stdio MCP server with 8 compact tools:
+Run RemMap directly inside **Claude Desktop**, **Claude Code**, **Cursor**, **VS Code**, or **Codex** as a zero-API-key stdio MCP server with 25 built-in tools (including 8 core workflow tools):
 
 - `triage_advisory(query, refresh=False)` — Correlates a CVE ID or AI/MCP keyword across NVD 2.0, FIRST EPSS, CISA KEV, the live [RemMap AI/MCP Threat Feed](https://remmap.com/threats.json), and MITRE ATLAS / OWASP crosswalk with local SQLite caching.
 - `scan_repo(path, min_severity="medium")` — Runs RemMap static security rules locally, including hook-script rule `HOK001` and Code-Mode rules `MCP013`–`MCP016`. Optimization findings stay on `optimize_repo`.
