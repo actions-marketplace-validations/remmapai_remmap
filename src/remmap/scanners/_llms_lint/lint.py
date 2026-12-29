@@ -147,8 +147,10 @@ def analyze(text: str, *, source_url: str | None = None, kind: str = "llms.txt")
             res.add("h1-empty", "error", "The H1 title is empty.", h1_start + 1)
         if content_idx and content_idx[0] != h1_start:
             res.add("h1-not-first", "error", "The H1 title must be the first content in the file.", content_idx[0] + 1)
-        for extra in h1_lines[1:]:
-            res.add("h1-multiple", "error", "Only one H1 title is allowed; use H2 for sections.", extra + 1)
+        # llms-full.txt concatenates many pages, each of which keeps its own H1 title.
+        if kind != "llms-full.txt":
+            for extra in h1_lines[1:]:
+                res.add("h1-multiple", "error", "Only one H1 title is allowed; use H2 for sections.", extra + 1)
         if PLACEHOLDER_RE.search(res.title or ""):
             res.add("placeholder-text", "warning", f"The H1 title looks like placeholder text: '{res.title}'.", h1_start + 1)
 
