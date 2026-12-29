@@ -20,10 +20,10 @@ Use this workflow when the user wants to change an MCP client configuration to m
 
 ## Steps
 
-1. Check the CLI (if missing, use `uvx remmap==0.19.1` in place of `remmap`):
+1. Check the CLI (if missing, use `uvx remmap==0.19.2` in place of `remmap`):
 
    ```bash
-   remmap --version || uvx remmap==0.19.1 --version
+   remmap --version || uvx remmap==0.19.2 --version
    ```
 
 2. Choose one scope and keep it for every step. Use the repository (`.`) only when the user asked to harden the whole repository. Otherwise, select the specific MCP config file. Typical locations: `.mcp.json` (Claude Code, project), `.cursor/mcp.json`, `.vscode/mcp.json`, `.codex/config.toml`, and plugin `mcp.json` files. If the intended scope is unclear, ask the user.
@@ -62,7 +62,7 @@ Use this workflow when the user wants to change an MCP client configuration to m
        uvx = shutil.which("uvx")
        if not uvx:
            sys.exit("RemMap is unavailable")
-       command = [uvx, "remmap==0.19.1"]
+       command = [uvx, "remmap==0.19.2"]
    command += ["fix", target, "--apply" if mode == "apply" else "--dry-run", "-f", "json"]
    proc = subprocess.run(command, capture_output=True, text=True)
    try:
@@ -135,7 +135,7 @@ Use this workflow when the user wants to change an MCP client configuration to m
        uvx = shutil.which("uvx")
        if not uvx:
            sys.exit("RemMap is unavailable")
-       command = [uvx, "remmap==0.19.1"]
+       command = [uvx, "remmap==0.19.2"]
    command += ["fix", target, "--apply" if mode == "apply" else "--dry-run", "-f", "json"]
    proc = subprocess.run(command, capture_output=True, text=True)
    try:

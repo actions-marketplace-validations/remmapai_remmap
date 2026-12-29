@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-29
+
 ### Changed
 - SKL037 now audits unreferenced scripts only inside dedicated skill bundles (including dedicated skills with their own package manifest); SKILL.md files at a repository or package root no longer cause ordinary project sources to be reported. Nested skills are audited on their own. Scripts reachable from SKILL.md through other bundled scripts count as referenced, and test scripts within a skill are skipped. Hidden scripts are still reported.
 - SKL035 reports an undeclared high-risk capability only when SKILL.md frontmatter declares allowed tools, permissions, or capabilities.
