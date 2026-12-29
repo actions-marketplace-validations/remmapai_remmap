@@ -30,11 +30,11 @@ from remmap.scanners.triage import list_triage_checklists, render_triage_checkli
 
 
 def test_wave4_rule_catalog_and_modules():
-    assert len(RULES) == 881
+    assert len(RULES) == 884
     for expected in ("LLMS001", "LLMS026", "SCH001", "SCH029", "ACL001", "ACL021", "TRI001", "TRI018", "TL000", "TL001", "TL108", "CW001", "CW006", "CRA001", "CRA006"):
         assert expected in RULES, f"Missing rule {expected}"
     mods = {m["name"]: m for m in list_modules_summary()}
-    assert mods["network"]["rule_count"] == 283
+    assert mods["network"]["rule_count"] == 286
     assert mods["ai-security"]["rule_count"] == 254
     assert mods["runtime"]["rule_count"] == 22
     assert mods["compliance"]["rule_count"] == 12

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+- remmap site: passive exposure checks shared with the remmap.com checker, reported as an Exposure checklist in text output and an exposure object in JSON output: HTTP-to-HTTPS redirect, TLS transport, HSTS, Content-Security-Policy, X-Content-Type-Options, clickjacking protection, Referrer-Policy, cookie flags, security.txt validity (RFC 9116), cleartext http:// links in llms.txt, agent cards and MCP manifests, MCP endpoint authentication (GET only, no tool calls), A2A agent card authentication, and SPF, DMARC and DNSSEC over DNS-over-HTTPS. Same SSRF and private-IP blocking on every request, including discovered MCP endpoints.
+- SIT015 (missing or weak Referrer-Policy), SIT016 (cookie set without Secure, HttpOnly, or SameSite) and SIT017 (cleartext HTTP URL advertised in llms.txt or MCP discovery).
+
 ## [0.20.0] - 2026-12-29
 
 ### Added

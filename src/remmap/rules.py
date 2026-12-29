@@ -1968,6 +1968,38 @@ _register(
 )
 
 # ---------------------------------------------------------------------------
+# Public Site Exposure Checks shared with the remmap.com checker (SIT015 - SIT017)
+# ---------------------------------------------------------------------------
+_register(
+    RuleMetadata(
+        rule_id="SIT015",
+        scanner="site",
+        title="Missing or Weak Referrer-Policy Header",
+        description="The site response omits Referrer-Policy, or uses unsafe-url or no-referrer-when-downgrade, which can leak full URLs to other sites.",
+        severity=Severity.LOW,
+        remediation="Send Referrer-Policy: strict-origin-when-cross-origin or no-referrer.",
+        cwe=("CWE-200",),
+    ),
+    RuleMetadata(
+        rule_id="SIT016",
+        scanner="site",
+        title="Cookie Set Without Secure, HttpOnly, or SameSite",
+        description="A cookie on the landing response lacks the Secure, HttpOnly, or SameSite attribute.",
+        severity=Severity.MEDIUM,
+        remediation="Set Secure, HttpOnly, and SameSite=Lax or Strict on every cookie unless a documented exception applies.",
+        cwe=("CWE-614", "CWE-1004"),
+    ),
+    RuleMetadata(
+        rule_id="SIT017",
+        scanner="site",
+        title="Cleartext HTTP URL Advertised in llms.txt or MCP Discovery",
+        description="llms.txt or an MCP discovery manifest advertises a non-localhost http:// URL, so agents may connect without transport encryption.",
+        severity=Severity.MEDIUM,
+        remediation="Replace advertised http:// URLs with https:// in llms.txt and MCP discovery manifests.",
+        cwe=("CWE-319",),
+    ),
+)
+
 # Git-History Secret Scanning Rules (SEC001 - SEC002)
 # ---------------------------------------------------------------------------
 _register(

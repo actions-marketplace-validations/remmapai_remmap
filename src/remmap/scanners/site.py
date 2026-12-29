@@ -1,4 +1,4 @@
-"""Public Domain/URL Agent-Readiness & Security Header Checker (SIT001 - SIT008).
+"""Public Domain/URL Agent-Readiness & Security Header Checker (SIT001 - SIT008, plus passive exposure checks SIT010-SIT017, MCP002, MCP024, A2A001, A2A003).
 
 Enforces strict SSRF protection blocking private, loopback, link-local, metadata,
 and Tailscale CGNAT/ULA IP ranges on initial URLs and all HTTP redirects.
@@ -50,8 +50,17 @@ def scan_site(
     *,
     fetcher: Fetcher | None = None,
     resolve_dns: bool = True,
+    exposure: bool = True,
+    exposure_fetcher=None,
+    doh_query=None,
 ) -> ScanResult:
-    """Check a public URL for HTTPS, security headers, CORS, /llms.txt, and security.txt."""
+    """Check a public URL for HTTPS, security headers, CORS, /llms.txt, and security.txt.
+
+    Also runs the passive exposure checks shared with the remmap.com checker (see
+    site_exposure): HTTP-to-HTTPS redirect, Referrer-Policy, cookie flags, security.txt
+    validity, cleartext links in agent discovery files, MCP endpoint authentication, A2A
+    agent card authentication, and SPF, DMARC and DNSSEC over DNS-over-HTTPS.
+    """
     if not url.startswith(("http://", "https://")):
         url = f"https://{url}"
 
@@ -115,5 +124,15 @@ def scan_site(
     except Exception:
         result.findings.append(make_finding("SIT007", f"{origin}/.well-known/security.txt", "Unable to retrieve /.well-known/security.txt."))
 
+    if exposure and (fetcher is None or exposure_fetcher is not None):
+        from remmap.scanners.site_exposure import run_exposure_checks
+
+        result.exposure = run_exposure_checks(
+            url,
+            result,
+            fetcher=exposure_fetcher,
+            doh_query=doh_query,
+            resolve_dns=resolve_dns,
+        )
     result.findings = deduplicate_findings(result.findings)
     return result

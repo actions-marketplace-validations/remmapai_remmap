@@ -108,6 +108,10 @@ def format_json(result: ScanResult) -> str:
     }
     if result.inventory:
         payload["inventory"] = result.inventory
+    if getattr(result, "exposure", None):
+        from remmap.scanners.site_exposure import exposure_score
+
+        payload["exposure"] = {"score": exposure_score(result.exposure), "checks": result.exposure}
     return json.dumps(payload, indent=2) + "\n"
 
 
@@ -767,9 +771,26 @@ def format_leef(result: ScanResult) -> str:
     )
 
 
+def format_exposure_text(rows: list[dict[str, Any]]) -> str:
+    """Render the passive exposure checklist shared with the remmap.com checker."""
+    from remmap.scanners.site_exposure import exposure_score
+
+    score = exposure_score(rows)
+    out = ["", "Exposure checks (passive, read-only; same checks as the remmap.com checker):"]
+    if score is not None:
+        out.append(f"Exposure score: {score}/100")
+    for r in rows:
+        label = {"pass": "PASS", "partial": "PARTIAL", "fail": "FAIL", "na": "N/A"}.get(r["status"], r["status"].upper())
+        out.append(f"  [{label}] {r['name']} ({r['rule_id']}): {r['evidence']}")
+    return chr(10).join(out) + chr(10)
+
+
 def format_result(result: ScanResult, fmt: str) -> str:
     if fmt == "text":
-        return format_text(result)
+        text = format_text(result)
+        if getattr(result, "exposure", None):
+            text += format_exposure_text(result.exposure)
+        return text
     if fmt == "json":
         return format_json(result)
     if fmt == "jsonl":
