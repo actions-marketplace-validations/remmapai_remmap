@@ -1,0 +1,54 @@
+spec:
+  inputs:
+    version:
+      default: "0.15.1"
+      description: "remmap release to install from PyPI (for example 0.15.1)."
+      regex: '^\d+\.\d+\.\d+$'
+    target:
+      default: "."
+      description: "File or directory to scan, relative to the project root."
+    fail-on:
+      default: "high"
+      options:
+        - "critical"
+        - "high"
+        - "medium"
+        - "low"
+        - "none"
+      description: "Fail the job when findings at or above this severity are reported. Use none to report only."
+    stage:
+      default: "test"
+      description: "Pipeline stage for the RemMap job."
+    image:
+      default: "python:3.12-slim"
+      description: "Container image with Python 3.10 or newer."
+    modules:
+      default: ""
+      description: "Optional comma-separated modules to enable (see remmap modules). Leave empty for all modules."
+    job-name:
+      default: "remmap"
+      description: "Name of the job added to the pipeline."
+---
+"$[[ inputs.job-name ]]":
+  stage: "$[[ inputs.stage ]]"
+  image: "$[[ inputs.image ]]"
+  variables:
+    REMMAP_VERSION: "$[[ inputs.version ]]"
+    REMMAP_TARGET: "$[[ inputs.target ]]"
+    REMMAP_FAIL_ON: "$[[ inputs.fail-on ]]"
+    REMMAP_MODULES: "$[[ inputs.modules ]]"
+  script:
+    - python -m pip install --quiet --disable-pip-version-check "remmap==${REMMAP_VERSION}"
+    - remmap --version
+    - |
+      if [ -n "${REMMAP_MODULES}" ]; then
+        remmap scan "${REMMAP_TARGET}" --modules "${REMMAP_MODULES}" --format gitlab --output gl-code-quality-report.json --fail-on "${REMMAP_FAIL_ON}"
+      else
+        remmap scan "${REMMAP_TARGET}" --format gitlab --output gl-code-quality-report.json --fail-on "${REMMAP_FAIL_ON}"
+      fi
+  artifacts:
+    when: always
+    paths:
+      - gl-code-quality-report.json
+    reports:
+      codequality: gl-code-quality-report.json

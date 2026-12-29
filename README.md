@@ -162,13 +162,33 @@ Covers lifecycle install-script malware (`DEP001`), dependency confusion (`DEP00
 
 ## Pre-commit
 
+Add RemMap to [pre-commit](https://pre-commit.com) with the hooks defined in [`.pre-commit-hooks.yaml`](.pre-commit-hooks.yaml):
+
 ```yaml
 repos:
   - repo: https://github.com/remmapai/remmap
-    rev: v0.4.3
+    rev: v0.15.1
     hooks:
       - id: remmap-scan
 ```
+
+| Hook | Runs | When |
+| :--- | :--- | :--- |
+| `remmap-scan` | `remmap scan --fail-on high .` | Every commit |
+| `remmap-staged` | `remmap scan --staged --fail-on high .` (git-staged files only) | Every commit |
+| `remmap-mcp` | `remmap mcp --fail-on high` | MCP config files change |
+| `remmap-skill` | `remmap skill --fail-on high` | `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, or editor rule files change |
+| `remmap-snowflake` | `remmap snowflake --fail-on high` | Snowflake, Cortex, or Trust Center files change |
+| `remmap-deps` | `remmap deps . --fail-on high` (offline) | Package manifests, lockfiles, or registry configs change |
+| `remmap-optimize` | `remmap optimize --fail-on high .` | Every commit |
+
+Each hook fails the commit when it reports findings at high severity or above. pre-commit installs the pinned release into its own isolated environment, so no separate `pip install` is needed. `remmap init` writes the `remmap-scan` entry for you.
+
+## GitLab CI/CD
+
+[`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.15.1 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
+
+A GitLab CI/CD component is included from the GitLab project that hosts it, using `include: component: <gitlab-host>/<project-path>/remmap@<version>`. Until this component is published to a GitLab project, copy [`integrations/ci/gitlab-ci.yml`](integrations/ci/gitlab-ci.yml) into `.gitlab-ci.yml`; it runs the same scan and Code Quality report.
 
 ## License
 

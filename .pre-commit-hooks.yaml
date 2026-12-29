@@ -11,6 +11,7 @@
   description: Audit Snowflake SQL/DDL, Terraform, Cortex, Managed MCP & ACCOUNT_USAGE exports.
   entry: remmap snowflake --fail-on high
   language: python
+  pass_filenames: false
   files: (?i)(snowflake|cortex|trust_center|account_usage).*\.(sql|tf|tfvars|json|ya?ml)$
 
 - id: remmap-mcp
@@ -18,6 +19,7 @@
   description: Audit MCP server/client configs for hardcoded secrets, OAuth/PKCE, Origin, SSRF, and tool poisoning.
   entry: remmap mcp --fail-on high
   language: python
+  pass_filenames: false
   files: (?i)(mcp|claude_desktop_config|cline_mcp_settings).*\.(json|ya?ml|toml)$
 
 - id: remmap-skill
@@ -25,6 +27,7 @@
   description: Audit SKILL.md, AGENTS.md, CLAUDE.md, and .cursorrules for prompt injection and exfiltration.
   entry: remmap skill --fail-on high
   language: python
+  pass_filenames: false
   files: (?i)(SKILL\.md|AGENTS\.md|CLAUDE\.md|\.cursorrules|\.windsurfrules|\.clinerules|\.mdc)$
 
 - id: remmap-optimize
@@ -42,3 +45,11 @@
   language: python
   pass_filenames: false
   always_run: true
+
+- id: remmap-deps
+  name: RemMap Dependency & Supply-Chain Audit
+  description: Audit npm, Python, Rust, and Go manifests, lockfiles, and registry configs for install-script, dependency-confusion, integrity, and typosquatting risks (offline).
+  entry: remmap deps . --fail-on high
+  language: python
+  pass_filenames: false
+  files: (?i)(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|\.npmrc|\.yarnrc(\.yml)?|pyproject\.toml|setup\.py|setup\.cfg|requirements[^/]*\.txt|poetry\.lock|uv\.lock|pdm\.lock|Pipfile(\.lock)?|pip\.conf|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum)$
