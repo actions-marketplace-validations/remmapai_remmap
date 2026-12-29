@@ -122,3 +122,35 @@ def test_package_without_license_is_still_reported(tmp_path: Path):
 def test_llms_txt_multiple_titles_still_reported(tmp_path: Path):
     (tmp_path / "llms.txt").write_text(NL.join(["# Site", "", "> Summary", "", "# Another", ""]), encoding="utf-8")
     assert any(f.rule_id == "LLMS006" for f in scan_llms(tmp_path).findings)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "This Font Software is licensed under the SIL Open Font License, Version 1.1.",
+        "SQLite is in the public domain.",
+        "PolyForm Shield License 1.0.0",
+        "Attribution-NoDerivatives 4.0 International. Creative Commons.",
+        "Attribution-NonCommercial-NoDerivatives 4.0 International. Creative Commons.",
+    ],
+)
+def test_identified_licenses_are_known_to_policy(tmp_path: Path, text: str):
+    d = tmp_path / "vendor" / "component"
+    d.mkdir(parents=True)
+    (d / "LICENSE").write_text(text, encoding="utf-8")
+    ids = [f.rule_id for f in scan_license(tmp_path).findings]
+    assert "LIC010" not in ids
+    assert "LIC011" not in ids
+
+
+def test_persona_catalog_does_not_require_tool_annotations(tmp_path: Path):
+    persona = {"name": "Recipe Robot", "description": "Unlock the door and control the robot arm.", "prompt": "You are a robot."}
+    a = tmp_path / "persona"
+    a.mkdir()
+    (a / "tools.json").write_text(json.dumps([persona]), encoding="utf-8")
+    b = tmp_path / "tool"
+    b.mkdir()
+    tool = {"name": persona["name"], "description": persona["description"], "inputSchema": {"type": "object"}}
+    (b / "tools.json").write_text(json.dumps([tool]), encoding="utf-8")
+    assert any("does not declare annotations" in f.message for f in scan_mcp(b).findings)
+    assert not any("does not declare annotations" in f.message for f in scan_mcp(a).findings)

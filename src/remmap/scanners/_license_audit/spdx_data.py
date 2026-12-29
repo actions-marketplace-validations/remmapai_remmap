@@ -85,7 +85,12 @@ _LICENSE_LIST: tuple[LicenseInfo, ...] = (
     _lic("0BSD", "BSD Zero Clause License", "public-domain", osi=True),
     _lic("Unlicense", "The Unlicense", "public-domain", osi=True, fsf=True),
     _lic("CC0-1.0", "Creative Commons Zero v1.0 Universal", "public-domain", fsf=True),
-    _lic("WTFPL", "Do What The F*ck You Want To Public License", "public-domain", fsf=True),
+_lic("OFL-1.1", "SIL Open Font License 1.1", "weak-copyleft", fsf=True),
+    _lic("blessing", "SQLite Blessing License", "public-domain"),
+    _lic("PolyForm-Shield-1.0.0", "PolyForm Shield License 1.0.0", "source-available"),
+    _lic("CC-BY-ND-4.0", "Creative Commons Attribution No Derivatives 4.0 International", "weak-copyleft"),
+    _lic("CC-BY-NC-ND-4.0", "Creative Commons Attribution Non Commercial No Derivatives 4.0 International", "source-available"),
+        _lic("WTFPL", "Do What The F*ck You Want To Public License", "public-domain", fsf=True),
     # Weak Copyleft
     _lic("LGPL-2.0-only", "GNU Library General Public License v2 only", "weak-copyleft", osi=True, fsf=True),
     _lic("LGPL-2.0-or-later", "GNU Library General Public License v2 or later", "weak-copyleft", osi=True, fsf=True),

@@ -377,7 +377,8 @@ def scan_iot_tool(tool: ExtractedTool, file_path: str, make: MakeFinding) -> lis
                     severity=Severity.HIGH,
                 )
             )
-        elif not has_destructive and not has_readonly:
+        elif not has_destructive and not has_readonly and tool.source_kind != "persona-catalog":
+            # Persona catalog entries are not callable MCP tools and need no tool annotations.
             findings.append(
                 make(
                     "MCP040",
