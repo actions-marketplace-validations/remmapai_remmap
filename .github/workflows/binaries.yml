@@ -4,6 +4,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional existing GitHub release tag to attach assets to (e.g. v0.18.0)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -16,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             asset: remmap-darwin-arm64
             ext: ""
           - os: macos-15-intel
@@ -126,9 +131,9 @@ jobs:
             release-assets/SHA256SUMS.txt
 
       - name: Attach binaries, checksums, and signature bundle to GitHub release
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: |
           gh release upload "$TAG"             release-assets/remmap-*             release-assets/SHA256SUMS.txt             release-assets/SHA256SUMS.txt.sigstore.json             --clobber --repo "$GITHUB_REPOSITORY"
