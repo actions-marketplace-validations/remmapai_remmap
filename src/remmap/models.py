@@ -139,6 +139,7 @@ class ScanResult:
     files_scanned: int = 0
     errors: list[str] = field(default_factory=list)
     suppressed: int = 0
+    inventory: list[dict[str, Any]] = field(default_factory=list)
 
     def summary(self) -> dict[str, int]:
         counts = {s.value: 0 for s in Severity}

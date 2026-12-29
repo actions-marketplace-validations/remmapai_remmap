@@ -36,11 +36,33 @@ def format_text(result: ScanResult) -> str:
         + (f" | Suppressed: {result.suppressed}" if result.suppressed else "")
     )
 
+    if result.inventory:
+        lines.append("")
+        lines.append(f"Discovered Agent Configurations ({len(result.inventory)}):")
+        for item in result.inventory:
+            scope = item.get("scope", "repo")
+            agent = item.get("agent", "Agent")
+            path = item.get("path", "")
+            cat = item.get("category", "")
+            extra = []
+            if cat:
+                extra.append(cat)
+            srv = item.get("mcp_servers")
+            if isinstance(srv, int) and srv > 0:
+                extra.append(f"{srv} server" + ("s" if srv != 1 else ""))
+            if item.get("unreadable"):
+                extra.append("unreadable")
+            suffix = f" ({', '.join(extra)})" if extra else ""
+            lines.append(f"  - [{scope}] {agent}: {path}{suffix}")
+
     if result.errors:
         lines.append("")
         lines.append("Errors:")
         for err in result.errors:
             lines.append(f"  - {err}")
+
+    if result.subcommand == "scan-agents-list":
+        return chr(10).join(lines) + chr(10)
 
     if not result.findings:
         lines.append("")
@@ -73,7 +95,7 @@ def format_text(result: ScanResult) -> str:
 
 
 def format_json(result: ScanResult) -> str:
-    payload = {
+    payload: dict[str, Any] = {
         "tool": "remmap",
         "version": __version__,
         "subcommand": result.subcommand,
@@ -84,6 +106,8 @@ def format_json(result: ScanResult) -> str:
         "errors": result.errors,
         "findings": [f.to_dict() for f in result.findings],
     }
+    if result.inventory:
+        payload["inventory"] = result.inventory
     return json.dumps(payload, indent=2) + "\n"
 
 
@@ -149,22 +173,28 @@ def format_sarif(result: ScanResult) -> str:
             }
         )
 
+    run_obj: dict[str, Any] = {
+        "tool": {
+            "driver": {
+                "name": "RemMap",
+                "informationUri": "https://remmap.com",
+                "version": __version__,
+                "rules": sarif_rules,
+            }
+        },
+        "results": sarif_results,
+    }
+    if result.inventory:
+        run_obj["artifacts"] = [
+            {"location": {"uri": str(item.get("path", ""))}}
+            for item in result.inventory
+            if item.get("path")
+        ]
+        run_obj["properties"] = {"inventory": result.inventory}
     sarif_doc = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
-        "runs": [
-            {
-                "tool": {
-                    "driver": {
-                        "name": "RemMap",
-                        "informationUri": "https://remmap.com",
-                        "version": __version__,
-                        "rules": sarif_rules,
-                    }
-                },
-                "results": sarif_results,
-            }
-        ],
+        "runs": [run_obj],
     }
     return json.dumps(sarif_doc, indent=2) + "\n"
 

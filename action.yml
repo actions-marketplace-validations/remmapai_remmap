@@ -74,6 +74,10 @@ inputs:
     description: "Optional module preset profile for the scan subcommand (agent, enterprise, network, full)"
     required: false
     default: ""
+  agents:
+    description: "Set to true to auto-discover and audit repository AI agent, MCP, and skill configurations with remmap scan --agents --no-user-agents"
+    required: false
+    default: "false"
 
   badge:
     description: "Opt-in: write a Shields.io endpoint JSON badge (.remmap/badge.json) for this repository's own scan and upload it as the 'remmap-badge' workflow artifact. Commit the JSON to publish the badge; see 'remmap badge --snippet'."
@@ -131,6 +135,7 @@ runs:
         REMMAP_MODULES: ${{ inputs.modules }}
         REMMAP_DISABLE_MODULES: ${{ inputs.disable-modules }}
         REMMAP_PROFILE: ${{ inputs.profile }}
+        REMMAP_AGENTS: ${{ inputs.agents }}
       run: |
         set +e
         EXTRA_ARGS=()
@@ -145,6 +150,7 @@ runs:
           if [ -n "${REMMAP_MODULES:-}" ]; then EXTRA_ARGS+=(--modules "$REMMAP_MODULES"); fi
           if [ -n "${REMMAP_DISABLE_MODULES:-}" ]; then EXTRA_ARGS+=(--disable-modules "$REMMAP_DISABLE_MODULES"); fi
           if [ -n "${REMMAP_PROFILE:-}" ]; then EXTRA_ARGS+=(--profile "$REMMAP_PROFILE"); fi
+          if [ "${REMMAP_AGENTS:-false}" = "true" ]; then EXTRA_ARGS+=(--agents --no-user-agents); fi
         elif [ -n "${REMMAP_MODULES:-}${REMMAP_DISABLE_MODULES:-}${REMMAP_PROFILE:-}" ]; then
           echo "RemMap: modules, disable-modules, and profile apply only to the scan subcommand; ignoring them for '$REMMAP_SUBCOMMAND'."
         fi

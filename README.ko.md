@@ -16,6 +16,12 @@ pip install remmap
 # or
 uvx remmap scan .
 
+# Standalone binary (macOS/Linux, no Python required)
+curl -fsSL https://raw.githubusercontent.com/remmapai/remmap/main/scripts/install.sh | bash
+
+# Auto-discover AI agents, MCP configs & skills
+remmap scan --agents
+
 # Run with Docker (multi-arch: linux/amd64, linux/arm64)
 docker run --rm -v "$PWD:/workspace" ghcr.io/remmapai/remmap scan /workspace
 ```

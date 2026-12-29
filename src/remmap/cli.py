@@ -57,6 +57,7 @@ from remmap.scanners.k8s_iac import scan_k8s_iac
 from remmap.scanners.license import scan_license
 from remmap.scanners.bgp import scan_bgp
 from remmap.scanners.a2a import scan_a2a_live
+from remmap.scanners.agents import scan_agents
 from remmap.scanners.guardrails import scan_guard_text
 from remmap.scanners.mcp_auth import scan_mcp_auth, scan_mcp_auth_live
 from remmap.scanners.xmcp import scan_xmcp, scan_xmcp_live
@@ -286,6 +287,10 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--modules", default=None, help="Comma-separated modules to enable (see: remmap modules).")
             p.add_argument("--disable-modules", default=None, help="Comma-separated modules to disable.")
             p.add_argument("--profile", default=None, choices=("agent", "enterprise", "network", "full"), help="Named module preset profile.")
+            p.add_argument("--agents", action="store_true", help="Auto-discover AI agent, MCP, and skill configs across user home and target repo and audit them in one pass.")
+            p.add_argument("--list", dest="list_agents", action="store_true", help="With --agents, list discovered agent/MCP/skill paths without running scanners.")
+            p.add_argument("--home", dest="agents_home", default=None, help="With --agents, override the home directory used for user-level discovery.")
+            p.add_argument("--no-user-agents", action="store_true", help="With --agents, skip user-level home configs and only discover within the target repo.")
             p.add_argument("--git-history", action="store_true", help="Also scan recent git commit diffs for leaked secrets (always [REDACTED]).")
             p.add_argument("--git-history-depth", type=int, default=50, help="Number of recent commits to scan with --git-history (default: 50).")
 
@@ -1189,13 +1194,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             eff_mods = cli_mods if cli_mods is not None else pre_pol.modules
             eff_dis = cli_dis if cli_dis is not None else pre_pol.disable_modules
             eff_prof = cli_prof if cli_prof is not None else pre_pol.profile
+            allowed_scanners_eff: set[str] | None = None
             if eff_mods or eff_dis or eff_prof:
                 try:
-                    _, allowed = resolve_modules(modules=eff_mods, disable_modules=eff_dis, profile=eff_prof)
+                    _, allowed_scanners_eff = resolve_modules(modules=eff_mods, disable_modules=eff_dis, profile=eff_prof)
                 except ValueError as exc:
                     print(f"Error: {exc}", file=sys.stderr)
                     return 2
-                result = scan_auto(args.target, allowed_scanners=allowed)
+            if getattr(args, "agents", False):
+                result = scan_agents(
+                    args.target,
+                    home_dir=getattr(args, "agents_home", None),
+                    include_user=not bool(getattr(args, "no_user_agents", False)),
+                    include_repo=True,
+                    list_only=bool(getattr(args, "list_agents", False)),
+                    allowed_scanners=allowed_scanners_eff,
+                )
+            elif allowed_scanners_eff is not None:
+                result = scan_auto(args.target, allowed_scanners=allowed_scanners_eff)
             else:
                 result = scan_auto(args.target)
             if getattr(args, "git_history", False):
@@ -1227,7 +1243,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"Policy/baseline error: {exc}\n")
         return 2
 
-    if args.subcommand != "site" and not bool(getattr(args, "no_custom_rules", False)):
+    if args.subcommand != "site" and result.subcommand != "scan-agents-list" and not bool(getattr(args, "no_custom_rules", False)):
         try:
             cr_explicit = getattr(args, "rules_file", None) or policy.rules_file
             cr_path = discover_custom_rules_path(policy_target, cr_explicit)
@@ -1258,7 +1274,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     rendered = format_result(result, args.format)
     _write_output(rendered, args.output)
 
-    if result.errors and not result.findings and result.files_scanned == 0:
+    if result.errors and not result.findings and result.files_scanned == 0 and not result.inventory:
         return 2
     if result.should_fail(effective_fail_on):
         return 1

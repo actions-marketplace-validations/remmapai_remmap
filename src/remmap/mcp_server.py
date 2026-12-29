@@ -1013,6 +1013,40 @@ MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "scan_agents",
+        "description": (
+            "Auto-discover AI agent, MCP, and skill configurations across the local user environment "
+            "(Claude Desktop, Claude Code, Cursor, VS Code/Copilot, Windsurf, Cline, Continue, Zed, "
+            "Gemini CLI, Codex, OpenCode) and a target repository, then audit them offline with "
+            "home-relative ('~') paths and automatic secret redaction."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Local repository path to include in discovery (default: '.').",
+                },
+                "include_user": {
+                    "type": "boolean",
+                    "description": "Include user-level home agent/MCP/skill configs (default: true).",
+                    "default": True,
+                },
+                "list_only": {
+                    "type": "boolean",
+                    "description": "List discovered configuration paths only without running security scanners (default: false).",
+                    "default": False,
+                },
+                "min_severity": {
+                    "type": "string",
+                    "enum": ["critical", "high", "medium", "low", "info"],
+                    "description": "Minimum severity to include in findings (default: medium).",
+                    "default": "medium",
+                },
+            },
+        },
+    },
 ]
 
 
@@ -1407,6 +1441,28 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any]
             "errors": res.errors,
             "findings": [f.to_dict() for f in filtered[:100]],
         }), bool(res.errors and not res.files_scanned)
+
+    if name == "scan_agents":
+        from remmap.scanners.agents import scan_agents
+        target = str(arguments.get("path") or ".").strip() or "."
+        include_user = bool(arguments.get("include_user", True))
+        list_only = bool(arguments.get("list_only", False))
+        min_sev_s = str(arguments.get("min_severity") or "medium").strip().lower()
+        res = scan_agents(target, include_user=include_user, include_repo=True, list_only=list_only)
+        try:
+            min_sev = Severity.from_str(min_sev_s)
+            filtered = [f for f in res.findings if f.severity.rank >= min_sev.rank]
+        except Exception:
+            filtered = list(res.findings)
+        return scrub_obj({
+            "target": res.target,
+            "inventory": res.inventory,
+            "scanners_run": res.scanners_run,
+            "files_scanned": res.files_scanned,
+            "summary": res.summary(),
+            "errors": res.errors,
+            "findings": [f.to_dict() for f in filtered[:100]],
+        }), False
 
     return {"error": f"Unknown tool: {name}"}, True
 

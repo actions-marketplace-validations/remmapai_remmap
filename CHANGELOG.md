@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.18.0] - 2026-12-29
+
+### Added
+- **`remmap scan --agents` auto-discovery**: Discovers AI agent, MCP, and skill configurations across the local user environment (Claude Desktop, Claude Code, Cursor, VS Code/Insiders, GitHub Copilot, Windsurf, Cline, Roo Code, Continue, Zed, Gemini CLI, Codex, OpenCode, OpenClaw, Amazon Q, Goose, Kiro, Amp, and shared `~/.agents/skills`, covering macOS, Linux, and Windows path conventions) and within a target repository (`.mcp.json`, `.cursor/`, `.vscode/mcp.json`, `.claude/`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md` trees, A2A agent cards), then audits everything found in one read-only offline pass.
+  - Emits a structured **Discovered Agent Configurations** inventory in text, JSON (`inventory`), and SARIF 2.1.0 (`runs[0].artifacts` and `runs[0].properties.inventory`).
+  - Normalizes all reported paths to home-relative (`~/...`) or repository-relative paths to avoid leaking usernames, and applies full credential redaction to finding messages and evidence.
+  - Supports `--list` (list discovered paths without running scanners), `--home <dir>`, and `--no-user-agents` (repository-only discovery).
+  - Exposed via the `scan_agents` MCP server tool (26 built-in MCP tools) and the `agents: "true"` input on the GitHub Action.
+- **Standalone single-file binaries**: GitHub releases now include self-contained PyInstaller executables for macOS (`arm64`, `x86_64`), Linux (`x86_64`, `arm64`), and Windows (`x86_64`) — no Python installation required. Each release attaches `SHA256SUMS.txt`, a keyless Cosign signature bundle (`SHA256SUMS.txt.sigstore.json`), and GitHub SLSA build provenance attestations, alongside checksum-verifying `scripts/install.sh` and `scripts/install.ps1` installers.
+
+### Fixed
+- **Release SBOM**: Unpacks the built wheel before generating the CycloneDX SBOM so `remmap-<version>.cdx.json` accurately lists the published package.
+
 ## [0.17.1] - 2026-12-29
 
 ### Security

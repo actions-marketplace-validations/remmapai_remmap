@@ -1,0 +1,134 @@
+name: Build Standalone Binaries
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            asset: remmap-darwin-arm64
+            ext: ""
+          - os: macos-15-intel
+            asset: remmap-darwin-x86_64
+            ext: ""
+          - os: ubuntu-24.04
+            asset: remmap-linux-x86_64
+            ext: ""
+          - os: ubuntu-24.04-arm
+            asset: remmap-linux-arm64
+            ext: ""
+          - os: windows-latest
+            asset: remmap-windows-x86_64
+            ext: ".exe"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: python -m pip install --no-cache-dir pyinstaller==6.13.0
+
+      - name: Build single-file executable
+        run: python scripts/build_binary.py --name ${{ matrix.asset }}
+
+      - name: Smoke-test binary (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          BIN="$(pwd)/dist-bin/${{ matrix.asset }}"
+          chmod +x "$BIN"
+          EXPECTED_VER="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")"
+          OUT="$(unset PYTHONPATH; "$BIN" --version)"
+          echo "Binary version: $OUT"
+          test "$OUT" = "remmap $EXPECTED_VER"
+          (unset PYTHONPATH; "$BIN" modules >/dev/null)
+          (unset PYTHONPATH; "$BIN" packs list >/dev/null)
+          (unset PYTHONPATH; "$BIN" scan --agents --list --no-user-agents . | grep -q "SKILL.md")
+          (unset PYTHONPATH; "$BIN" scan tests/fixtures/action --format json | python -c "import json,sys; d=json.load(sys.stdin); assert d['tool']=='remmap' and d['files_scanned']>0")
+
+      - name: Smoke-test binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $Bin = Join-Path (Get-Location) "dist-bin\${{ matrix.asset }}.exe"
+          $ExpectedVer = python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
+          $env:PYTHONPATH = ""
+          $Out = & $Bin --version
+          Write-Host "Binary version: $Out"
+          if ($Out.Trim() -ne "remmap $ExpectedVer") { throw "Version mismatch: $Out" }
+          & $Bin modules | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "modules failed" }
+          & $Bin packs list | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "packs list failed" }
+          $ListOut = & $Bin scan --agents --list --no-user-agents . | Out-String
+          if ($ListOut -notmatch "SKILL\.md") { throw "scan --agents --list missing SKILL.md" }
+          $JsonOut = & $Bin scan tests/fixtures/action --format json | Out-String
+          $Parsed = $JsonOut | ConvertFrom-Json
+          if ($Parsed.tool -ne "remmap" -or $Parsed.files_scanned -le 0) { throw "scan json failed" }
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: binary-${{ matrix.asset }}
+          path: dist-bin/${{ matrix.asset }}${{ matrix.ext }}
+          if-no-files-found: error
+
+  release-binaries:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download all binary artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          chmod +x remmap-darwin-* remmap-linux-*
+          sha256sum remmap-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@d7543c93d8b20a2381f78447822ac1eab6504dd8 # v3.10.0
+
+      - name: Sign SHA256SUMS.txt with keyless Cosign
+        run: |
+          cd release-assets
+          cosign sign-blob --yes --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt
+
+      - name: Attest SLSA build provenance for binaries and checksums
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/remmap-*
+            release-assets/SHA256SUMS.txt
+
+      - name: Attach binaries, checksums, and signature bundle to GitHub release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release upload "$TAG"             release-assets/remmap-*             release-assets/SHA256SUMS.txt             release-assets/SHA256SUMS.txt.sigstore.json             --clobber --repo "$GITHUB_REPOSITORY"

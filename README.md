@@ -14,6 +14,13 @@ pip install remmap
 # or
 uvx remmap scan .
 
+# Or install a standalone single-file binary (no Python required; verifies SHA-256)
+curl -fsSL https://raw.githubusercontent.com/remmapai/remmap/main/scripts/install.sh | bash
+
+# Auto-discover and audit every AI agent, MCP config, and skill on your machine + repo
+remmap scan --agents
+remmap scan --agents --list   # inventory only, without running scanners
+
 # Run via Docker (multi-arch linux/amd64, linux/arm64)
 docker run --rm -v "$PWD:/workspace" ghcr.io/remmapai/remmap scan /workspace
 ```
@@ -104,7 +111,7 @@ RemMap also auto-loads `.remmap.toml` (`[scan]` with `ignore_rules`, `exclude`, 
 
 ## Built-in MCP Server (`remmap mcp`)
 
-Run RemMap directly inside **Claude Desktop**, **Claude Code**, **Cursor**, **VS Code**, or **Codex** as a zero-API-key stdio MCP server with 25 built-in tools (including 8 core workflow tools):
+Run RemMap directly inside **Claude Desktop**, **Claude Code**, **Cursor**, **VS Code**, or **Codex** as a zero-API-key stdio MCP server with 26 built-in tools (including 8 core workflow tools):
 
 - `triage_advisory(query, refresh=False)` — Correlates a CVE ID or AI/MCP keyword across NVD 2.0, FIRST EPSS, CISA KEV, the live [RemMap AI/MCP Threat Feed](https://remmap.com/threats.json), and MITRE ATLAS / OWASP crosswalk with local SQLite caching.
 - `scan_repo(path, min_severity="medium")` — Runs RemMap static security rules locally, including hook-script rule `HOK001` and Code-Mode rules `MCP013`–`MCP016`. Optimization findings stay on `optimize_repo`.
@@ -137,7 +144,7 @@ If `remmap` is not on `PATH`, use a pinned ephemeral launcher:
     "remmap": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["remmap==0.17.1", "mcp"]
+      "args": ["remmap==0.18.0", "mcp"]
     }
   }
 }
@@ -217,7 +224,7 @@ Add RemMap to [pre-commit](https://pre-commit.com) with the hooks defined in [`.
 ```yaml
 repos:
   - repo: https://github.com/remmapai/remmap
-    rev: v0.17.1
+    rev: v0.18.0
     hooks:
       - id: remmap-scan
 ```
@@ -238,13 +245,13 @@ Each hook fails the commit when it reports findings at high severity or above. p
 
 ## GitLab CI/CD
 
-[`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.17.1 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
+[`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.18.0 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
 
 The component is available in the [GitLab CI/CD Catalog](https://gitlab.com/explore/catalog/remmapai/remmap). Add it to `.gitlab-ci.yml`:
 
 ```yaml
 include:
-  - component: gitlab.com/remmapai/remmap/remmap@0.17.1
+  - component: gitlab.com/remmapai/remmap/remmap@0.18.0
 ```
 
 Alternatively, copy [`integrations/ci/gitlab-ci.yml`](integrations/ci/gitlab-ci.yml) into `.gitlab-ci.yml`; it runs the same scan and Code Quality report.

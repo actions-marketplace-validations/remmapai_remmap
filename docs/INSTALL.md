@@ -1,4 +1,4 @@
-# RemMap Installation & Operations Guide (v0.17.1)
+# RemMap Installation & Operations Guide (v0.18.0)
 
 RemMap is a zero-dependency Python 3.10+ CLI and MCP server for AI security, MCP/prompt optimization, local LLM runtime auditing, and optional host AI event capture.
 
@@ -19,6 +19,19 @@ pipx install remmap
 
 # With pip
 pip install remmap
+```
+
+### Standalone single-file binary (no Python required)
+Pre-built executables for macOS (`arm64`, `x86_64`), Linux (`x86_64`, `arm64`), and Windows (`x86_64`) are attached to every GitHub Release with `SHA256SUMS.txt`, keyless Cosign signatures, and SLSA provenance:
+
+```bash
+# macOS / Linux (verifies SHA-256 checksum, installs to ~/.local/bin/remmap)
+curl -fsSL https://raw.githubusercontent.com/remmapai/remmap/main/scripts/install.sh | bash
+```
+
+```powershell
+# Windows x86_64 (verifies SHA-256 checksum, installs to %LOCALAPPDATA%\remmap\remmap.exe)
+irm https://raw.githubusercontent.com/remmapai/remmap/main/scripts/install.ps1 | iex
 ```
 
 ### Docker

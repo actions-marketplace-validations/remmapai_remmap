@@ -6,8 +6,8 @@ Security fixes are released for the latest minor version of `remmap`:
 
 | Version | Supported |
 | :--- | :--- |
-| 0.17.x | Yes |
-| < 0.17.0 | No (please upgrade to the latest release) |
+| 0.18.x | Yes |
+| < 0.18.0 | No (please upgrade to the latest release) |
 
 ## Reporting a Vulnerability
 
@@ -49,6 +49,22 @@ cosign verify ghcr.io/remmapai/remmap:<version> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 gh attestation verify oci://ghcr.io/remmapai/remmap:<version> --repo remmapai/remmap
+```
+
+**Standalone binaries.** Each GitHub release attaches standalone executables (`remmap-darwin-arm64`, `remmap-darwin-x86_64`, `remmap-linux-x86_64`, `remmap-linux-arm64`, `remmap-windows-x86_64.exe`), a `SHA256SUMS.txt` checksum file, a keyless Cosign signature bundle (`SHA256SUMS.txt.sigstore.json`), and GitHub SLSA build provenance attestations:
+
+```bash
+# 1. Verify the keyless Cosign signature on SHA256SUMS.txt
+cosign verify-blob SHA256SUMS.txt \
+  --bundle SHA256SUMS.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/remmapai/remmap/.github/workflows/binaries.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# 2. Verify the binary SHA-256 checksum
+sha256sum -c SHA256SUMS.txt --ignore-missing   # Linux (or: shasum -a 256 -c SHA256SUMS.txt)
+
+# 3. Verify GitHub SLSA build provenance for the downloaded binary
+gh attestation verify remmap-linux-x86_64 --repo remmapai/remmap
 ```
 
 **SBOM.** Each GitHub release includes a CycloneDX SBOM named `remmap-<version>.cdx.json`, which lists the contents of the published distributions.

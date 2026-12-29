@@ -68,7 +68,7 @@ def test_v0120_version_rules_modules_and_mcp_tools() -> None:
     tools_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
     assert tools_resp is not None
     tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
-    assert len(tool_names) == 25
+    assert len(tool_names) == 26
     assert "audit_ai_security" in tool_names
     assert "guard_check" in tool_names
 
