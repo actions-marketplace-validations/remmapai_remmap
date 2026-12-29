@@ -167,10 +167,12 @@ Add RemMap to [pre-commit](https://pre-commit.com) with the hooks defined in [`.
 ```yaml
 repos:
   - repo: https://github.com/remmapai/remmap
-    rev: v0.15.1
+    rev: bdfab771f67eaf85a1be3e345734cf33d97fa090
     hooks:
       - id: remmap-scan
 ```
+
+The `rev` above is the commit that ships the hook fixes and the `remmap-deps` hook. Release tags up to `v0.15.1` contain the earlier hook definitions, where `remmap-mcp`, `remmap-skill`, and `remmap-snowflake` fail when pre-commit passes them more than one matching file. The next release tag will include the fixed hooks.
 
 | Hook | Runs | When |
 | :--- | :--- | :--- |
