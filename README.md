@@ -199,6 +199,24 @@ include:
 
 Alternatively, copy [`integrations/ci/gitlab-ci.yml`](integrations/ci/gitlab-ci.yml) into `.gitlab-ci.yml`; it runs the same scan and Code Quality report.
 
+## Use with AI Agents
+
+RemMap ships [Agent Skills](https://agentskills.io) in [`skills/`](skills/README.md). Each skill tells a coding agent how to run the RemMap CLI, interpret the findings, and propose fixes:
+
+| Skill | Use it to |
+| :--- | :--- |
+| [`remmap-agent-config-audit`](skills/remmap-agent-config-audit/SKILL.md) | Audit MCP server configs, agent skills, and instruction files (`AGENTS.md`, `CLAUDE.md`, editor rules) |
+| [`remmap-harden-mcp-config`](skills/remmap-harden-mcp-config/SKILL.md) | Harden MCP client configuration, previewing deterministic fixes with `remmap fix --dry-run` |
+| [`remmap-premerge-supply-chain`](skills/remmap-premerge-supply-chain/SKILL.md) | Check branch or staged changes for dependency, MCP, skill, CI, and secret risks before merge |
+
+Install them into a project with the skills CLI, which places them where Claude Code, Cursor, Codex, GitHub Copilot, Gemini CLI, and other agents discover skills:
+
+```bash
+npx skills add remmapai/remmap
+```
+
+Agents can also call RemMap directly through its built-in MCP server (`remmap mcp`), shown above.
+
 ## License
 
 MIT — [remmap.com](https://remmap.com)
