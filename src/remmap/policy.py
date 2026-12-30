@@ -8,8 +8,11 @@ import json
 import re
 try:
     import tomllib  # type: ignore[import-not-found]
-except ModuleNotFoundError:  # Python 3.10 fallback (zero-dependency)
-    tomllib = None  # type: ignore[assignment]
+except ModuleNotFoundError:  # Python 3.10 fallback (bundled tomli)
+    try:
+        from remmap import _vendor_tomli as tomllib  # type: ignore[no-redef]
+    except Exception:  # pragma: no cover
+        tomllib = None  # type: ignore[assignment]
 
 
 def _parse_simple_toml(text: str) -> dict[str, Any]:
@@ -23,7 +26,14 @@ def _parse_simple_toml(text: str) -> dict[str, Any]:
             continue
         if line.startswith("[") and line.endswith("]"):
             sec = line[1:-1].strip()
-            current = root.setdefault(sec, {})
+            target_tbl = root
+            for part in [s.strip().strip('"').strip("'") for s in sec.split(".") if s.strip()]:
+                nxt = target_tbl.setdefault(part, {})
+                if not isinstance(nxt, dict):
+                    nxt = {}
+                    target_tbl[part] = nxt
+                target_tbl = nxt
+            current = target_tbl
             continue
         if "=" in line:
             k, v = line.split("=", 1)
