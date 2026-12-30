@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.23.0] - 2026-12-30
+
+### Added
+- **Modular custom rulepacks (`remmap-pack.yaml`)**: load local directory rulepacks with schema validation, ReDoS-safe rule checks, path-traversal/symlink protection, duplicate-ID checks, and minimum version enforcement. Added `remmap rules init <dir>` to scaffold a complete pack, `remmap rules test <pack_or_dir>` supporting both inline `# ruleid:` / `# ok:` fixture markers and declarative `test_cases:` YAML files, and starter example in `examples/rulepack/`.
+- **`.remmap.toml` `[rules]` composition**: compose local and synced rulepacks (`packs`), `enable` / `disable` rule lists, `severity_overrides` (preserving `metadata.original_severity`), per-rule `suppress_paths`, and explicit opt-in `plugins` cleanly in `remmap scan` (`--rulepack`, `--offline`/`--no-network`, `--enable-plugins`).
+- **Crypto-agile dynamic rule sync (`remmap rules sync` / `pull` / `list-packs`)**: fetch verified declarative YAML rulepacks from HTTPS manifests (default `https://remmap.com/rules/manifest.json`) with SSRF/private-IP/CGNAT/metadata blocking, mandatory SHA-256 verification plus optional extensible `digests` (`sha512`, `sha3_512`) and PQC-ready `signatures` (`ml-dsa-*`, `slh-dsa-*`) metadata, executable/traversal/symlink rejection, atomic cache activation (`~/.cache/remmap/rules`, overridable via `REMMAP_RULES_CACHE`), and graceful `--offline` / network-failure fallback.
+- **Python scanner plugin SDK (`remmap.plugins`)**: added `ScannerPlugin` protocol, `BaseScannerPlugin`, discovery via `importlib.metadata.entry_points(group="remmap.scanners")`, `remmap plugins list`, strict explicit opt-in enforcement, and full error isolation.
+- **Specification**: published `docs/MODULAR-RULEPACKS-SPEC.md` covering `remmap-pack.yaml`, crypto-agile `manifest.json`, trust model, `.remmap.toml` composition, plugin SDK, and fixture test formats.
+
 ## [0.22.0] - 2026-12-30
 
 ### Added

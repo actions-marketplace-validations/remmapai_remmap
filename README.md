@@ -144,7 +144,7 @@ If `remmap` is not on `PATH`, use a pinned ephemeral launcher:
     "remmap": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["remmap==0.22.0", "mcp"]
+      "args": ["remmap==0.23.0", "mcp"]
     }
   }
 }
@@ -236,7 +236,7 @@ Add RemMap to [pre-commit](https://pre-commit.com) with the hooks defined in [`.
 ```yaml
 repos:
   - repo: https://github.com/remmapai/remmap
-    rev: v0.22.0
+    rev: v0.23.0
     hooks:
       - id: remmap-scan
 ```
@@ -257,13 +257,13 @@ Each hook fails the commit when it reports findings at high severity or above. p
 
 ## GitLab CI/CD
 
-[`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.22.0 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
+[`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.23.0 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
 
 The component is available in the [GitLab CI/CD Catalog](https://gitlab.com/explore/catalog/remmapai/remmap). Add it to `.gitlab-ci.yml`:
 
 ```yaml
 include:
-  - component: gitlab.com/remmapai/remmap/remmap@0.22.0
+  - component: gitlab.com/remmapai/remmap/remmap@0.23.0
 ```
 
 Alternatively, copy [`integrations/ci/gitlab-ci.yml`](integrations/ci/gitlab-ci.yml) into `.gitlab-ci.yml`; it runs the same scan and Code Quality report.
@@ -285,6 +285,27 @@ npx skills add remmapai/remmap
 ```
 
 Agents can also call RemMap directly through its built-in MCP server (`remmap mcp`), shown above.
+
+
+### Modular Rulepacks, Dynamic Rule Sync & Scanner Plugins
+
+Extend `remmap` with shareable declarative YAML rulepacks (`remmap-pack.yaml`), crypto-agile dynamic rule feeds, and opt-in Python scanner plugins (`remmap.scanners` entry points) — zero extra dependencies:
+
+```bash
+# Scaffold and test a custom rulepack in 30 seconds
+remmap rules init ./my-policy-pack
+remmap rules test ./my-policy-pack
+
+# Sync or pull SHA-256 verified declarative rulepacks (with --offline fallback)
+remmap rules sync
+remmap rules pull mcp-zero-day
+remmap rules list-packs --plugins
+
+# Scan with local or cached rulepacks (or compose packs, severity overrides, and path suppressions in .remmap.toml)
+remmap scan . --rulepack ./my-policy-pack --offline
+```
+
+See [docs/MODULAR-RULEPACKS-SPEC.md](docs/MODULAR-RULEPACKS-SPEC.md) and [examples/rulepack/](examples/rulepack/) for the full manifest schema, `.remmap.toml` `[rules]` composition syntax, crypto-agile PQC signature fields, and Python plugin SDK.
 
 ## License
 
