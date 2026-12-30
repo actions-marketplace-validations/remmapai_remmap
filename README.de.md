@@ -1,97 +1,60 @@
 # RemMap
 
-Sprachen: [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · **Deutsch**
+Languages: [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Deutsch](README.de.md) · [Français](README.fr.md)
 
-> Dies ist eine Übersetzung der englischen README. Bei Abweichungen ist die [englische README](README.md) maßgeblich.
+> Die englische [README.md](README.md) und die englische Dokumentation sind die maßgebliche Referenz.
 
-**Ein einheitliches Security-CLI für KI, MCP, Agenten, ML-Modelle und Snowflake.**
+**Einheitliches Open-Source-CLI für KI-Sicherheit und -Optimierung für Agenten, MCP, ML-Modelle, Snowflake und Software-Supply-Chain (v0.24.0).**
 
-RemMap ist ein quelloffener Befehlszeilen-Scanner für die Sicherheit von KI-Agenten, MCP und der Software-Supply-Chain. Er hat keine Laufzeitabhängigkeiten und erfordert Python 3.10 oder höher. Ergebnisse können als SARIF 2.1.0 oder als OCSF 1.3.0 Security Findings exportiert werden. Jede Regel ist mit dem OWASP Agentic Top 10 (`ASI01`–`ASI10`) und dem OWASP MCP Top 10 (`MCP01`–`MCP10`) gekennzeichnet.
+Keine Laufzeitabhängigkeiten (Python 3.10+; gebündelter TOML-Parser für Python 3.10). Native Ausgabe in **SARIF 2.1.0**, **OCSF 1.3.0 Security Finding** (`class_uid: 2001`) sowie **OWASP Agentic Top 10 (`ASI01`–`ASI10`) / OWASP MCP Top 10 (`MCP01`–`MCP10`)** in allen Unterbefehlen.
 
 ## Schnellstart
 
 ```bash
-# Install from PyPI (or run without installing, using uvx)
+# Über PyPI installieren (oder direkt mit uvx ausführen)
 pip install remmap
-# or
+# oder
 uvx remmap scan .
 
-# Standalone binary (macOS/Linux, no Python required)
+# Eigenständige Einzeldatei-Binary (macOS/Linux, ohne Python, SHA-256-geprüft)
 curl -fsSL https://raw.githubusercontent.com/remmapai/remmap/main/scripts/install.sh | bash
 
-# Auto-discover AI agents, MCP configs & skills
+# KI-Agenten-, MCP- und Skill-Konfigurationen automatisch erkennen und offline prüfen
 remmap scan --agents
 
-# Run with Docker (multi-arch: linux/amd64, linux/arm64)
-docker run --rm -v "$PWD:/workspace" ghcr.io/remmapai/remmap scan /workspace
+# KI-Optimierung & deterministisches Workload-Offloading prüfen (OPT001-OPT019 + Score 0-100)
+remmap optimize .
+
+# Kryptografisch geprüfte Live-Regelpakete synchronisieren (pulse-threats & ai-optimization)
+remmap rules sync
 ```
 
-## In 30 Sekunden einrichten
+## Einrichtung in 30 Sekunden
 
 ```bash
 pip install remmap
 remmap init
 ```
 
-`remmap init` prüft das Repository und schreibt ein minimales Setup, in dem Versionen festgelegt sind:
+`remmap init` erkennt das Repository und erzeugt eine gepinnte Minimalkonfiguration:
 
-- **GitHub-Repositories**: Es wird `.github/workflows/remmap.yml` geschrieben, das die RemMap GitHub Action ausführt (gepinnt auf den vollständigen Commit-SHA des Releases), SARIF an GitHub Code Scanning hochlädt und schreibgeschützte Checkout-Credentials verwendet.
-- **GitLab-Repositories**: Es wird ein `include` der RemMap GitLab CI/CD-Komponente hinzugefügt, die auf die Release-Version gepinnt ist. Eine vorhandene `.gitlab-ci.yml` wird erweitert, nie ersetzt.
-- **pre-commit**: Es wird ein `remmap-scan`-Eintrag zu `.pre-commit-config.yaml` hinzugefügt.
+- **GitHub-Repositories**: erstellt `.github/workflows/remmap.yml`, gepinnt auf den vollständigen Release-Commit-SHA, inkl. SARIF-Upload zu GitHub Code Scanning.
+- **GitLab-Repositories**: ergänzt ein gepinntes `include` der RemMap-GitLab-CI/CD-Komponente, ohne eine bestehende `.gitlab-ci.yml` zu überschreiben.
+- **pre-commit**: fügt `remmap-scan` zu `.pre-commit-config.yaml` hinzu.
 
-Verwenden Sie `remmap init --dry-run`, um alle Änderungen vorab anzuzeigen, ohne Dateien zu schreiben. Ein erneutes Ausführen von `remmap init` ändert nichts, und vorhandene Dateien werden nie überschrieben, es sei denn, Sie übergeben `--force`. Fügen Sie `--integrations` hinzu, um auch den Claude Code Stop Hook und den remmap MCP-Server zu registrieren.
+Mit `remmap init --dry-run` prüfen Sie jede Änderung vorab; `--integrations` registriert zusätzlich den Claude-Code-Hook und den RemMap-MCP-Server.
 
-### README-Badge
+## Kernfunktionen (v0.24.0 · 11 Module · 907 Regeln)
 
-`remmap badge` scannt das Repository und gibt Badge-Daten sowie README-Snippets für dieses Repository aus. Das Badge ist optional und zeigt nur das Scan-Ergebnis des Repositorys an, das es erzeugt.
-
-## Scan-Befehle
-
-| Befehl | Was wird geprüft |
-| :--- | :--- |
-| `remmap scan <path>` | Führt jeden anwendbaren Security-Scanner in einem Durchlauf aus |
-| `remmap mcp <path>` | MCP-Konfigurationen: OAuth/PKCE, Origin/CORS, SSRF, Tool-Poisoning und Rug Pulls |
-| `remmap skill <path>` | `SKILL.md`, `AGENTS.md`, `CLAUDE.md` und `.cursorrules`: Prompt-Injection und Datenexfiltration |
-| `remmap deps <path>` | npm-, Python-, Rust- und Go-Manifeste, Lockfiles und Registry-Konfigurationen |
-| `remmap model <path>` | Modelldateien: Pickle-Opcodes, SafeTensors, GGUF, ONNX, Keras und Hugging Face-Konfigurationen |
-| `remmap infra <path>` | GitHub Actions, Kubernetes, Terraform, Dockerfiles, TLS und Netzwerk-Konfigurationen |
-| `remmap rules` | Listet alle eingebauten Regeln mit ihren OWASP- und CWE-Zuordnungen auf |
-
-Jeder Scanner unterstützt `--format text|json|jsonl|sarif|ocsf` und `--fail-on critical|high|medium|low|none`. Um RemMap in einem bestehenden Repository einzuführen, ohne alle alten Befunde auf einmal zu beheben, schreiben Sie eine Baseline mit `remmap scan . --write-baseline .remmap-baseline.json` und führen Sie CI dann mit `--baseline .remmap-baseline.json` aus, sodass nur neue Befunde gemeldet werden.
-
-## Verwendung mit KI-Agenten und MCP-Clients
-
-RemMap enthält einen stdio-MCP-Server, der keinen API-Key benötigt. Führen Sie ihn in Claude Desktop, Claude Code, Cursor, VS Code oder Codex aus:
-
-```json
-{
-  "mcpServers": {
-    "remmap": {
-      "type": "stdio",
-      "command": "remmap",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-Der Server stellt kompakte Tools wie `scan_repo`, `audit_site`, `map_framework` und `triage_advisory` bereit. `audit_site` prüft nur öffentliche URLs und blockiert SSRF, private IPs und localhost.
-
-RemMap liefert außerdem Agent Skills in `skills/` aus. Sie zeigen einem Coding-Agenten, wie er das CLI ausführt, Befunde interpretiert und Korrekturen vorschlägt. Installieren Sie sie mit:
-
-```bash
-npx skills add remmapai/remmap
-```
+- **KI-Sicherheit**: Prüfung von MCP-Servern, Agenten-Skills und Instruktionen (Prompt-Injection, Tool-Poisoning, Datenexfiltration), A2A Agent Cards, ML-Modellen und Serving-Runtimes, LLM-Gateways, Guardrails, Abhängigkeiten (npm, Python, Rust, Go), CI, Containern, IaC und Snowflake.
+- **KI-Optimierung (`remmap optimize`, `OPT001`–`OPT019`)**: erkennt aufgeblähte MCP-Tool-Schemas, Kontext-Ballast in `CLAUDE.md`/`AGENTS.md`/`SKILL.md`, fehlendes Prompt-Caching, fehlende `max_tokens`-Limits, unbegrenzte Agenten-Schleifen, unnötige Frontier-Modelle, sequenzielle LLM-Schleifen und RAG-Überladung samt deterministischer Token-/Kostenschätzung.
+- **Deterministisches Workload-Offloading (`OPT017`–`OPT019`)**: berechnet einen **Offload-Score (0–100)** mit 3-Stufen-Routing-Empfehlung (deterministischer Code → kleines/lokales Modell → Frontier-LLM) für LLM-Aufrufe, die rein deterministisches Parsen, Validieren, Rechnen, Sortieren oder statisches Routing ausführen.
+- **AST-geprüfte Auto-Fixer (`remmap fix`)**: sichere automatische Korrekturen für Sicherheit und Optimierung (u. a. `OPT005`, `OPT009`, `OPT010`).
+- **Modulare Regelpakete & Live-Sync (`remmap rules`)**: `remmap-pack.yaml` (`init` / `validate` / `test`), `[rules]`-Komposition in `.remmap.toml` und kryptografisch geprüfte Synchronisation von [remmap.com/rules](https://remmap.com/rules) (`pulse-threats` und `ai-optimization`) mit Offline-Fallback.
+- **Laufzeitschutz**: Python-API `remmap.embed` (`allow` / `warn` / `deny`), Offline-stdio-Proxy `remmap mcp-guard` und `remmap hook pre-tool-use` (standardmäßig nur Beobachtung; Blockieren über `mode = "enforce"` in `[runtime]`).
 
 ## Links
 
-- Website: https://remmap.com
-- Einrichtungsguide: https://remmap.com/guides/set-up-remmap-in-your-repository
-- Forschung: https://remmap.com/research
-- Quellcode: https://github.com/remmapai/remmap
-- VS Code-Erweiterung: https://github.com/remmapai/remmap-vscode
-- Installationsdetails: docs/INSTALL.md
-
-## Lizenz
-
-MIT
+- Deutsche Übersicht: [remmap.com/languages/de](https://remmap.com/languages/de) · Website-Checker: [remmap.com/de](https://remmap.com/de)
+- Live-Regeln: [remmap.com/rules](https://remmap.com/rules) · Demos: [remmap.com/demos](https://remmap.com/demos) · Pulse: [remmap.com/pulse](https://remmap.com/pulse) · Globaler Index: [remmap.com/index](https://remmap.com/index)
+- Vollständige englische Dokumentation: [README.md](README.md) · [Installation](docs/INSTALL.md) · [Rulepack-Spezifikation](docs/MODULAR-RULEPACKS-SPEC.md) · [Integrationsleitfaden](docs/EMBEDDING.md)

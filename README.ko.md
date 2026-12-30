@@ -1,97 +1,60 @@
 # RemMap
 
-언어: [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Deutsch](README.de.md)
+Languages: [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português (Brasil)](README.pt-BR.md) · [Deutsch](README.de.md) · [Français](README.fr.md)
 
-> 이 문서는 영문 README의 번역본입니다. 내용이 다를 경우 [영문 README](README.md)를 기준으로 합니다.
+> 영어 [README.md](README.md) 및 영어 문서가 공식 기준 문서입니다.
 
-**AI, MCP, 에이전트, ML 모델, Snowflake를 위한 통합 보안 CLI.**
+**AI 에이전트, MCP, ML 모델, Snowflake 및 소프트웨어 공급망을 위한 통합 오픈소스 보안·최적화 CLI (v0.24.0).**
 
-RemMap은 AI 에이전트, MCP, 소프트웨어 공급망 보안을 위한 오픈소스 명령줄 스캐너입니다. 런타임 의존성이 없으며 Python 3.10 이상을 요구합니다. 결과는 SARIF 2.1.0 또는 OCSF 1.3.0 Security Findings 형식으로 내보낼 수 있으며, 모든 규칙에는 OWASP Agentic Top 10 (`ASI01`–`ASI10`) 및 OWASP MCP Top 10 (`MCP01`–`MCP10`)이 태그로 지정됩니다.
+런타임 의존성 0개(Python 3.10+, Python 3.10용 TOML 파서 내장). 모든 하위 명령에서 **SARIF 2.1.0**, **OCSF 1.3.0 Security Finding**(`class_uid: 2001`), **OWASP Agentic Top 10(`ASI01`–`ASI10`) / OWASP MCP Top 10(`MCP01`–`MCP10`)** 태깅을 기본 지원합니다.
 
 ## 빠른 시작
 
 ```bash
-# Install from PyPI (or run without installing, using uvx)
+# PyPI에서 설치 (또는 uvx로 바로 실행)
 pip install remmap
-# or
+# 또는
 uvx remmap scan .
 
-# Standalone binary (macOS/Linux, no Python required)
+# 독립 실행 단일 바이너리 (macOS/Linux, Python 불필요, SHA-256 검증)
 curl -fsSL https://raw.githubusercontent.com/remmapai/remmap/main/scripts/install.sh | bash
 
-# Auto-discover AI agents, MCP configs & skills
+# 머신과 저장소의 AI 에이전트, MCP 설정 및 스킬 자동 탐지 후 오프라인 감사
 remmap scan --agents
 
-# Run with Docker (multi-arch: linux/amd64, linux/arm64)
-docker run --rm -v "$PWD:/workspace" ghcr.io/remmapai/remmap scan /workspace
+# AI 최적화 및 결정론적 워크로드 오프로드 스캔 (OPT001-OPT019 + 0-100 오프로드 점수)
+remmap optimize .
+
+# 암호화 검증된 라이브 룰팩(pulse-threats, ai-optimization) 동기화
+remmap rules sync
 ```
 
-## 30초 안에 설정하기
+## 30초 저장소 설정
 
 ```bash
 pip install remmap
 remmap init
 ```
 
-`remmap init`은 저장소를 검사하고 버전이 고정된 최소한의 설정을 작성합니다:
+`remmap init`은 저장소를 감지해 버전이 고정된 최소 구성을 생성합니다:
 
-- **GitHub 저장소**: 릴리스의 전체 커밋 SHA로 고정된 RemMap GitHub Action을 실행하고, SARIF를 GitHub 코드 스캐닝에 업로드하며, 읽기 전용 체크아웃 자격 증명을 사용하는 `.github/workflows/remmap.yml`을 작성합니다.
-- **GitLab 저장소**: 릴리스 버전으로 고정된 RemMap GitLab CI/CD 컴포넌트의 `include`를 추가합니다. 기존 `.gitlab-ci.yml`은 확장되며 대체되지 않습니다.
-- **pre-commit**: `.pre-commit-config.yaml`에 `remmap-scan` 항목을 추가합니다.
+- **GitHub 저장소**: 전체 릴리스 commit SHA에 고정된 `.github/workflows/remmap.yml` 작성 및 GitHub Code Scanning SARIF 업로드.
+- **GitLab 저장소**: 기존 `.gitlab-ci.yml`을 덮어쓰지 않고 고정 버전의 RemMap CI/CD 컴포넌트 include 추가.
+- **pre-commit**: `.pre-commit-config.yaml`에 `remmap-scan` 항목 추가.
 
-`remmap init --dry-run`을 사용하면 파일을 작성하지 않고 모든 변경 사항을 미리 볼 수 있습니다. `remmap init`를 다시 실행해도 변경 사항이 없으며, `--force`를 전달하지 않는 한 기존 파일은 절대 덮어쓰지 않습니다. Claude Code Stop 훅과 remmap MCP 서버를 등록하려면 `--integrations`를 추가하세요.
+`remmap init --dry-run`으로 변경 사항을 미리 확인할 수 있으며, `--integrations`로 Claude Code 훅과 MCP 서버도 등록할 수 있습니다.
 
-### README 배지
+## 주요 기능 (v0.24.0 · 11개 모듈 · 907개 규칙)
 
-`remmap badge`는 저장소를 스캔하고 해당 저장소에 대한 배지 데이터와 README 스니펫을 출력합니다. 배지는 선택 사항이며, 배지를 생성한 저장소 자체의 스캔 결과만 나타냅니다.
-
-## 스캔 명령어
-
-| 명령어 | 검사 내용 |
-| :--- | :--- |
-| `remmap scan <path>` | 모든 적용 가능한 보안 스캐너를 한 번에 실행 |
-| `remmap mcp <path>` | MCP 설정: OAuth/PKCE, Origin/CORS, SSRF, 도구 오염, 러그 풀(rug pull) |
-| `remmap skill <path>` | `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules`: 프롬프트 주입 및 데이터 탈취 |
-| `remmap deps <path>` | npm, Python, Rust, Go 매니페스트, 락파일, 레지스트리 설정 |
-| `remmap model <path>` | 모델 파일: pickle 오퍼코드, SafeTensors, GGUF, ONNX, Keras, Hugging Face 설정 |
-| `remmap infra <path>` | GitHub Actions, Kubernetes, Terraform, Dockerfile, TLS, 네트워크 설정 |
-| `remmap rules` | OWASP 및 CWE 매핑과 함께 모든 내장 규칙 나열 |
-
-모든 스캐너는 `--format text|json|jsonl|sarif|ocsf` 및 `--fail-on critical|high|medium|low|none`을 지원합니다. 기존 저장소에서 RemMap을 도입하면서 기존 발견 사항을 한 번에 수정하지 않으려면 `remmap scan . --write-baseline .remmap-baseline.json`으로 베이스라인을 작성한 후, CI에서 `--baseline .remmap-baseline.json`을 실행하여 새로운 발견 사항만 보고되도록 하세요.
-
-## AI 에이전트 및 MCP 클라이언트와 함께 사용
-
-RemMap에는 API 키가 필요 없는 stdio MCP 서버가 포함되어 있습니다. Claude Desktop, Claude Code, Cursor, VS Code, Codex 내에서 실행하세요:
-
-```json
-{
-  "mcpServers": {
-    "remmap": {
-      "type": "stdio",
-      "command": "remmap",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-이 서버는 `scan_repo`, `audit_site`, `map_framework`, `triage_advisory`와 같은 컴팩트한 도구를 노출합니다. `audit_site`는 공개 URL만 검사하며 SSRF, 사설 IP, localhost를 차단합니다.
-
-RemMap은 `skills/`에 Agent Skills도 제공합니다. 이는 코딩 에이전트가 CLI를 실행하고, 발견 사항을 해석하며, 수정을 제안하는 방법을 알려줍니다. 다음 명령으로 설치하세요:
-
-```bash
-npx skills add remmapai/remmap
-```
+- **AI 보안 스캐닝**: MCP 서버 구성, 에이전트 스킬·지침 파일(프롬프트 인젝션, 도구 포이즈닝, 데이터 유출), A2A Agent Card, ML 모델/서빙 런타임, LLM 게이트웨이, 가드레일, 패키지 매니페스트(npm, Python, Rust, Go), CI 워크플로, 컨테이너, IaC 및 Snowflake.
+- **AI 최적화 (`remmap optimize`, `OPT001`–`OPT019`)**: MCP 도구 스키마 비대화, `CLAUDE.md`/`AGENTS.md`/`SKILL.md` 컨텍스트 낭비, 프롬프트 캐싱 누락, `max_tokens` 상한 누락, 무제한 루프, 단순 작업의 프런티어 모델 과다 사용, 순차 LLM 루프 및 RAG 검색 비대화를 탐지하고 결정론적 토큰/비용 절감 추정치를 제공합니다.
+- **결정론적 워크로드 오프로드 (`OPT017`–`OPT019`)**: 검증·파싱·산술·정렬·정적 라우팅처럼 코드로 처리할 수 있는 LLM 턴에 **0–100 결정론적 오프로드 점수**와 3단계 라우팅 권장안(결정론적 코드 → 소형/로컬 모델 → 프런티어 LLM)을 제시합니다.
+- **AST 검증 자동 수정 (`remmap fix`)**: 보안 및 최적화(`OPT005`, `OPT009`, `OPT010` 포함)의 안전한 자동 수정을 제공합니다.
+- **모듈식 룰팩 및 라이브 동기화 (`remmap rules`)**: `remmap-pack.yaml` 커스텀 룰팩(`init` / `validate` / `test`), `.remmap.toml` `[rules]` 구성, [remmap.com/rules](https://remmap.com/rules)의 `pulse-threats` 및 `ai-optimization` 암호화 검증 동기화(오프라인 폴백 지원).
+- **런타임 보호**: `remmap.embed` Python API(`allow` / `warn` / `deny`), `remmap mcp-guard` 오프라인 stdio 프록시, `remmap hook pre-tool-use`(기본 관찰 모드, `.remmap.toml` `[runtime]`의 `mode = "enforce"`로 차단 활성화).
 
 ## 링크
 
-- 웹사이트: https://remmap.com
-- 설정 가이드: https://remmap.com/guides/set-up-remmap-in-your-repository
-- 연구: https://remmap.com/research
-- 소스 코드: https://github.com/remmapai/remmap
-- VS Code 확장: https://github.com/remmapai/remmap-vscode
-- 설치 세부 정보: docs/INSTALL.md
-
-## 라이선스
-
-MIT
+- 한국어 개요: [remmap.com/languages/ko](https://remmap.com/languages/ko) · 한국어 사이트 체커: [remmap.com/ko](https://remmap.com/ko)
+- 라이브 룰: [remmap.com/rules](https://remmap.com/rules) · 비디오 데모: [remmap.com/demos](https://remmap.com/demos) · 위협 피드: [remmap.com/pulse](https://remmap.com/pulse) · 글로벌 지수: [remmap.com/index](https://remmap.com/index)
+- 전체 영어 문서: [README.md](README.md) · [설치 가이드](docs/INSTALL.md) · [룰팩 사양](docs/MODULAR-RULEPACKS-SPEC.md) · [임베딩 가이드](docs/EMBEDDING.md)
