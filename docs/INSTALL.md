@@ -22,7 +22,7 @@ pip install remmap
 ```
 
 ### Standalone single-file binary (no Python required)
-Pre-built executables for macOS (`arm64`, `x86_64`), Linux (`x86_64`, `arm64`), and Windows (`x86_64`) are attached to every GitHub Release with `SHA256SUMS.txt`, keyless Cosign signatures, and SLSA provenance:
+Pre-built executables for macOS (`arm64`, `x86_64`), Linux (`x86_64`, `arm64`), and Windows (`x86_64`) are attached to GitHub Releases with `SHA256SUMS.txt`, keyless Cosign signatures, and SLSA provenance. If a build runner is unavailable, the release contains the verified executables currently available, and a later build adds the missing ones:
 
 ```bash
 # macOS / Linux (verifies SHA-256 checksum, installs to ~/.local/bin/remmap)

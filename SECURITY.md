@@ -51,7 +51,9 @@ cosign verify ghcr.io/remmapai/remmap:<version> \
 gh attestation verify oci://ghcr.io/remmapai/remmap:<version> --repo remmapai/remmap
 ```
 
-**Standalone binaries.** Each GitHub release attaches standalone executables (`remmap-darwin-arm64`, `remmap-darwin-x86_64`, `remmap-linux-x86_64`, `remmap-linux-arm64`, `remmap-windows-x86_64.exe`), a `SHA256SUMS.txt` checksum file, a keyless Cosign signature bundle (`SHA256SUMS.txt.sigstore.json`), and GitHub SLSA build provenance attestations:
+**Standalone binaries.** Each GitHub release attaches standalone executables (`remmap-darwin-arm64`, `remmap-darwin-x86_64`, `remmap-linux-x86_64`, `remmap-linux-arm64`, `remmap-windows-x86_64.exe`), a `SHA256SUMS.txt` checksum file, a keyless Cosign signature bundle (`SHA256SUMS.txt.sigstore.json`), and GitHub SLSA build provenance attestations.
+
+If a GitHub-hosted runner is unavailable, the release workflow publishes the binaries that passed all build and smoke tests. The checksum file lists only the binaries attached to that release. A later run adds any missing binary and publishes an updated signed and attested checksum file, without replacing previously published binaries. An additional attestation binds each binary and checksum file to the release tag and its source commit.
 
 ```bash
 # 1. Verify the keyless Cosign signature on SHA256SUMS.txt
