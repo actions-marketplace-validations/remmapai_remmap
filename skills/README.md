@@ -25,7 +25,7 @@ Or copy a skill folder into the skills directory your agent reads:
 | GitHub Copilot | `.github/skills/<skill>/` |
 | Cursor | `.cursor/skills/<skill>/` |
 
-The skills call the `remmap` CLI (0.17.1 or later). If it is not installed, they fall back to `uvx remmap==0.21.0`.
+The skills call the `remmap` CLI (0.17.1 or later). If it is not installed, they fall back to `uvx remmap==0.22.0`.
 
 ## Safety
 

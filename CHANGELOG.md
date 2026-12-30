@@ -1,6 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [0.22.0] - 2026-12-30
+
+### Added
+- **Deterministic auto-remediation engine (`remmap fix`)**: expanded `FIX_REGISTRY` to 27 deterministic fixers, including `MCP029` (bind unauthenticated HTTP/SSE MCP servers to localhost), `MCP003`, `MCP004` (OAuth PKCE S256), `MCP009` (remove wildcard autoApprove), `MCP012` (re-enable TLS verify), `CI004`/`INF003`, `CTR001`/`INF008`, `CTR019`, and `GWY002`. Added `--rule`, `--list-rules`, `--backup`/`--no-backup` with atomic writes, `--verify` (re-scans to show before/after counts and cleared rules), `--diff`, `--json`, and the read-only `preview_fixes` MCP server tool.
+- **Baseline diffing & custom YAML policy rules**: added `remmap baseline create|update|diff` (`--fail-on-new`) with line-shift-resilient context fingerprints, `remmap scan --baseline` / `--include-baselined` across text, JSON, SARIF, and OCSF outputs, `remmap scan --rules <file|dir>`, and `remmap rules validate` with ReDoS-safe regex and structured `json_path`/`yaml_key` matchers (zero new dependencies). Added example rules in `examples/rules/` and `docs/BASELINES-AND-CUSTOM-RULES.md`.
+- **Drop-in agent framework guardrail & audit middleware (`remmap.middleware`)**: pure-stdlib middleware supporting `audit` and `enforce` modes, glob allow/deny lists for tools and MCP servers, offline SSRF/metadata/private-IP blocking, input/output secret-exfiltration and prompt-injection checks with redaction, and JSONL + OCSF 1.3.0 audit sinks compatible with `remmap siem`. Includes `@guard_tool` plus drop-in adapters for MCP servers/clients (including FastMCP), LangChain/LangGraph, CrewAI, OpenAI Agents SDK, and Claude Agent SDK, CLI helpers (`remmap middleware init|test`), and `docs/MIDDLEWARE.md`.
+- **Deeper infrastructure, ML supply-chain & compliance scanners**: added Cisco NX-OS hierarchical neighbor parsing, BIRD (`bird.conf`) OSPF/BGP/logging auditing, explicit `no service password-encryption` detection, and `BGP025` (BGPsec/ASPA path validation) across IOS, NX-OS, FRR, BIRD, and Junos; added static AST ML checks for Hugging Face `trust_remote_code=True` (`MDL038`), unpinned `from_pretrained` refs (`MDL039`), and unsafe `torch.load` (`MDL040`); expanded OWASP Agentic AI Top 10 mapping to 354 rules, mapped EU AI Act Articles 9-15 across all rules, and added `remmap scan --compliance`.
+
 
 ### Fixed
 - `remmap sbom` accepts CycloneDX 1.7 documents, which are backward compatible with 1.4-1.6.
