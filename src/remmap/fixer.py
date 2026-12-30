@@ -1,9 +1,9 @@
 """Safe, deterministic auto-fixer ('remmap fix').
 
 Dry-run by default. Requires explicit '--apply' to write changes, creates atomic
-'.remmap.bak' backups before modifying any file, and only performs genuinely safe,
-reversible deterministic fixes. Intentionally does NOT auto-move hardcoded secrets
-or rewrite arbitrary JSON schema types.
+'.remmap.bak' backups by default (configurable via '--no-backup'), supports
+'--rule <ID>' filtering, '--diff' / '--json' output, and '--verify' re-scan
+confirmation, and only performs genuinely safe, reversible deterministic fixes.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,12 +25,128 @@ from remmap.tokens import estimate_tokens
 _OLLAMA_BIND_RE = re.compile(
     r"(OLLAMA_HOST\s*[:=]\s*['\"]?)(0\.0\.0\.0)(?::(\d+))?(['\"]?)"
 )
-_HTTP_NON_LOCAL_RE = re.compile(r"^http://(?!(?:localhost|127\.0\.0\.1|\[::1\])(?::|/|$))", re.IGNORECASE)
+_HTTP_NON_LOCAL_RE = re.compile(
+    r"^http://(?!(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|\[::\])(?::|/|$))",
+    re.IGNORECASE,
+)
 _FILLER_PREFIX_RE = re.compile(
     r"^(?:This tool (?:allows you to|lets you|is used to|enables you to)\s+|Use this tool to\s+)",
     re.IGNORECASE,
 )
 _CODE_FENCE = chr(96) * 3
+
+_MCP_CONFIG_TOKENS = ("mcp", "claude_desktop_config", "cline_mcp_settings")
+_MCP_SECRET_KEY_RE = re.compile(
+    r"(?:api[_-]?key|secret|token|password|passwd|auth|bearer|credential|private[_-]?key)",
+    re.IGNORECASE,
+)
+_MCP_SECRET_VAL_RE = re.compile(
+    r"^(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"xox[baprs]-[A-Za-z0-9-]{16,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|hf_[A-Za-z0-9]{20,})$"
+)
+
+_GATEWAY_MARKERS = ("litellm_params", "litellm_settings", "router_settings", "general_settings")
+_GATEWAY_NAME_RE = re.compile(r"(?:litellm|llm[-_]?gateway|ai[-_]?gateway|llm[-_]?router|portkey)", re.IGNORECASE)
+_MCP_BIND_SOURCE_SUFFIXES = {".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py"}
+
+
+@dataclass(frozen=True)
+class FixRuleSpec:
+    """Metadata mapping a deterministic auto-fixer to RemMap scanner rule IDs."""
+
+    fix_id: str
+    rule_ids: tuple[str, ...]
+    description: str
+    targets: str
+    opt_in: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "fix_id": self.fix_id,
+            "rule_ids": list(self.rule_ids),
+            "description": self.description,
+            "targets": self.targets,
+            "opt_in": self.opt_in,
+        }
+
+
+FIX_REGISTRY: tuple[FixRuleSpec, ...] = (
+    FixRuleSpec("FIX-MCP-HTTPS", ("MCP002",), "Upgrade remote MCP server URLs from http:// to https://", "MCP JSON configs"),
+    FixRuleSpec("FIX-MCP-CONFIG-BIND", ("MCP003",), "Replace wildcard 0.0.0.0 / :: bind host in MCP server configs with 127.0.0.1", "MCP JSON configs"),
+    FixRuleSpec("FIX-MCP-OAUTH-PKCE", ("MCP004",), "Enable PKCE S256 in MCP OAuth configurations", "MCP JSON configs"),
+    FixRuleSpec("FIX-MCP-AUTO-APPROVE", ("MCP009",), "Remove wildcard '*' or blanket true from MCP autoApprove / alwaysAllow", "MCP JSON configs"),
+    FixRuleSpec("FIX-MCP-TLS-VERIFY", ("MCP012",), "Re-enable TLS certificate verification in MCP server configs", "MCP JSON configs"),
+    FixRuleSpec("FIX-MCP-SECRET-TEMPLATE", ("MCP001",), "Template hardcoded MCP env secrets as ${VAR_NAME}", "MCP JSON configs"),
+    FixRuleSpec("FIX-MCP-SCHEMA-STRICT", ("MCP023",), "Set additionalProperties: false on permissive MCP tool inputSchemas", "MCP / tool JSON schemas"),
+    FixRuleSpec("FIX-MCP-BIND-LOCALHOST", ("MCP029",), "Bind unauthenticated HTTP/SSE MCP server listeners to 127.0.0.1 instead of 0.0.0.0 / ::", "Python / JS / TS MCP server source"),
+    FixRuleSpec("FIX-A2A-HTTPS", ("A2A001",), "Upgrade remote A2A Agent Card URL from http:// to https://", "A2A Agent Card JSON"),
+    FixRuleSpec("FIX-GHA-WRITE-ALL", ("CI004", "INF003"), "Replace 'permissions: write-all' with least-privilege 'permissions: contents: read'", "GitHub Actions workflows"),
+    FixRuleSpec("FIX-GHA-PERMISSIONS", ("CI005",), "Add top-level 'permissions: contents: read' to GitHub Actions workflows", "GitHub Actions workflows"),
+    FixRuleSpec("FIX-DOCKER-USER", ("CTR001", "INF008"), "Replace final 'USER root' or missing USER instruction with non-root 'USER nobody'", "Dockerfiles"),
+    FixRuleSpec("FIX-DOCKER-COMPOSE-BIND", ("CTR019",), "Bind Docker Compose 0.0.0.0 port mappings to 127.0.0.1", "Docker Compose YAML"),
+    FixRuleSpec("FIX-GATEWAY-TLS-VERIFY", ("GWY002",), "Re-enable TLS certificate verification in LLM gateway configs", "LLM gateway YAML configs"),
+    FixRuleSpec("FIX-GATEWAY-LOG-PROMPTS", ("GWY006",), "Disable raw prompt logging (log_prompts: false) in LLM gateway configs", "LLM gateway YAML configs"),
+    FixRuleSpec("FIX-K8S-PRIVILEGED", ("K8S001", "INF004"), "Set Kubernetes container securityContext privileged: false", "Kubernetes YAML manifests"),
+    FixRuleSpec("FIX-K8S-PRIV-ESC", ("K8S002",), "Set Kubernetes securityContext allowPrivilegeEscalation: false", "Kubernetes YAML manifests"),
+    FixRuleSpec("FIX-K8S-NONROOT", ("K8S003", "INF004"), "Set Kubernetes securityContext runAsNonRoot: true", "Kubernetes YAML manifests"),
+    FixRuleSpec("FIX-K8S-RO-ROOTFS", ("K8S004",), "Set Kubernetes securityContext readOnlyRootFilesystem: true", "Kubernetes YAML manifests"),
+    FixRuleSpec("FIX-TF-S3-ACL", ("IAC001",), "Set Terraform S3 bucket ACL from public to 'private'", "Terraform .tf files"),
+    FixRuleSpec("FIX-TF-SG-OPEN", ("INF006",), "Restrict Terraform security group 0.0.0.0/0 on admin/DB ports to RFC1918 placeholder", "Terraform .tf files"),
+    FixRuleSpec("FIX-HELM-SECCTX", ("HLM001", "HLM002"), "Harden Helm values.yaml securityContext booleans", "Helm values.yaml"),
+    FixRuleSpec("FIX-OLLAMA-BIND", ("RNT001",), "Bind OLLAMA_HOST=0.0.0.0 to 127.0.0.1:11434", "Env / config / compose files"),
+    FixRuleSpec("FIX-MCP-DESC-TRIM", (), "Normalize whitespace and filler phrases in verbose MCP tool descriptions", "MCP / tool JSON schemas"),
+    FixRuleSpec("FIX-PROMPT-DEDUP", (), "Remove exact duplicate instruction paragraphs in prompt files", "Prompt / instruction markdown"),
+    FixRuleSpec("FIX-PROMPT-WHITESPACE", (), "Normalize trailing whitespace and excessive blank lines in prompt files", "Prompt / instruction markdown"),
+    FixRuleSpec("FIX-MCP-MINIFY", (), "Minify verbose MCP/agent tool JSON schemas to reclaim context tokens (--optimize-mcp)", "MCP / tool JSON schemas", opt_in=True),
+)
+
+_FIX_SPEC_BY_ID: dict[str, FixRuleSpec] = {spec.fix_id: spec for spec in FIX_REGISTRY}
+
+
+def list_fixable_rules() -> list[dict[str, Any]]:
+    """Return metadata for all deterministic auto-fix rules."""
+    return [spec.to_dict() for spec in FIX_REGISTRY]
+
+
+def resolve_rule_filter(rules: Sequence[str] | None) -> tuple[set[str] | None, list[str]]:
+    """Resolve user-supplied rule IDs (e.g. MCP002, MCP029, FIX-MCP-HTTPS) to FIX-* IDs."""
+    if not rules:
+        return None, []
+    tokens: list[str] = []
+    for item in rules:
+        for part in str(item).split(","):
+            tok = part.strip().upper()
+            if tok:
+                tokens.append(tok)
+    if not tokens:
+        return None, []
+
+    allowed: set[str] = set()
+    unknown: list[str] = []
+    for tok in tokens:
+        matched = False
+        for spec in FIX_REGISTRY:
+            if tok == spec.fix_id.upper() or tok in {r.upper() for r in spec.rule_ids}:
+                allowed.add(spec.fix_id)
+                matched = True
+        if not matched:
+            unknown.append(tok)
+    return allowed, unknown
+
+
+def _is_enabled(fix_id: str, allowed: set[str] | None) -> bool:
+    return allowed is None or fix_id in allowed
+
+
+def _rule_ids_for_fix_ids(fix_ids: Sequence[str]) -> list[str]:
+    seen: list[str] = []
+    for fid in fix_ids:
+        spec = _FIX_SPEC_BY_ID.get(fid)
+        if spec:
+            for rid in spec.rule_ids:
+                if rid not in seen:
+                    seen.append(rid)
+    return seen
 
 
 @dataclass
@@ -43,10 +160,12 @@ class FixChange:
     estimated_tokens_saved: int = 0
     applied: bool = False
     backup_path: str | None = None
+    rule_ids: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "fix_id": self.fix_id,
+            "rule_ids": list(self.rule_ids),
             "path": self.path,
             "description": self.description,
             "estimated_tokens_saved": self.estimated_tokens_saved,
@@ -66,13 +185,19 @@ class FixReport:
     files_inspected: int = 0
     changes: list[FixChange] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    rules_filter: list[str] = field(default_factory=list)
+    verified: bool = False
+    findings_before: int | None = None
+    findings_after: int | None = None
+    cleared_rule_ids: list[str] = field(default_factory=list)
+    remaining_rule_ids: list[str] = field(default_factory=list)
 
     @property
     def total_estimated_tokens_saved(self) -> int:
         return sum(c.estimated_tokens_saved for c in self.changes)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "target": self.target,
             "mode": "apply" if self.apply else "dry-run",
             "files_inspected": self.files_inspected,
@@ -82,16 +207,41 @@ class FixReport:
             "changes": [c.to_dict() for c in self.changes],
             "errors": list(self.errors),
         }
+        if self.rules_filter:
+            out["rules_filter"] = list(self.rules_filter)
+        if self.verified:
+            out["verification"] = {
+                "findings_before": self.findings_before,
+                "findings_after": self.findings_after,
+                "cleared_rule_ids": list(self.cleared_rule_ids),
+                "remaining_rule_ids": list(self.remaining_rule_ids),
+            }
+        return out
 
 
-def _atomic_write_with_backup(path: Path, new_text: str) -> str:
-    backup = path.with_name(path.name + ".remmap.bak")
-    if not backup.exists():
-        backup.write_bytes(path.read_bytes())
+def _atomic_write(path: Path, new_text: str, *, backup: bool = True) -> str | None:
+    """Atomically replace path with new_text, preserving permissions and optionally writing .remmap.bak."""
+    backup_path: str | None = None
+    try:
+        orig_mode = path.stat().st_mode
+    except OSError:
+        orig_mode = None
+
+    if backup:
+        bak = path.with_name(path.name + ".remmap.bak")
+        if not bak.exists():
+            bak.write_bytes(path.read_bytes())
+        backup_path = str(bak)
+
     fd, tmp_name = tempfile.mkstemp(prefix=".remmap-fix-", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(new_text)
+        if orig_mode is not None:
+            try:
+                os.chmod(tmp_name, orig_mode)
+            except OSError:
+                pass
         os.replace(tmp_name, path)
     except Exception:
         try:
@@ -99,11 +249,19 @@ def _atomic_write_with_backup(path: Path, new_text: str) -> str:
         except OSError:
             pass
         raise
-    return str(backup)
+    return backup_path
 
 
-def _fix_ollama_bind(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
-    if "OLLAMA_HOST" not in text:
+def _atomic_write_with_backup(path: Path, new_text: str) -> str:
+    backup_path = _atomic_write(path, new_text, backup=True)
+    assert backup_path is not None
+    return backup_path
+
+
+def _fix_ollama_bind(
+    path: Path, text: str, allowed: set[str] | None = None
+) -> tuple[str, list[tuple[str, str]]]:
+    if not _is_enabled("FIX-OLLAMA-BIND", allowed) or "OLLAMA_HOST" not in text:
         return text, []
     fixes: list[tuple[str, str]] = []
 
@@ -140,7 +298,13 @@ def _replace_json_string_value(text: str, old: str, new: str) -> str:
     return text
 
 
-def _fix_mcp_and_a2a_json(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+def _is_mcp_config_json(path: Path) -> bool:
+    return path.suffix.lower() == ".json" and any(tok in path.name.lower() for tok in _MCP_CONFIG_TOKENS)
+
+
+def _fix_mcp_and_a2a_json(
+    path: Path, text: str, allowed: set[str] | None = None
+) -> tuple[str, list[tuple[str, str]]]:
     if path.suffix.lower() != ".json":
         return text, []
     try:
@@ -156,7 +320,56 @@ def _fix_mcp_and_a2a_json(path: Path, text: str) -> tuple[str, list[tuple[str, s
 
     for key in ("mcpServers", "servers"):
         servers = data.get(key)
-        if isinstance(servers, dict):
+        if not isinstance(servers, dict):
+            continue
+
+        if _is_enabled("FIX-MCP-CONFIG-BIND", allowed):
+            bind_fixed = 0
+            for srv in servers.values():
+                if not isinstance(srv, dict):
+                    continue
+                for hkey in ("host", "bind"):
+                    if srv.get(hkey) in ("0.0.0.0", "::"):
+                        old_h = srv[hkey]
+                        srv[hkey] = "127.0.0.1"
+                        cur = re.sub(
+                            rf'("{hkey}"\s*:\s*)"{re.escape(old_h)}"',
+                            r'\1"127.0.0.1"',
+                            cur,
+                            count=1,
+                        )
+                        bind_fixed += 1
+                if isinstance(srv.get("url"), str):
+                    old_u = srv["url"]
+                    new_u = re.sub(
+                        r"^(https?://)(?:0\.0\.0\.0|\[::\])(?=(?::\d+)?(?:/|$))",
+                        r"\g<1>127.0.0.1",
+                        old_u,
+                        flags=re.IGNORECASE,
+                    )
+                    if new_u != old_u:
+                        cur = _replace_json_string_value(cur, old_u, new_u)
+                        srv["url"] = new_u
+                        bind_fixed += 1
+                args = srv.get("args")
+                if isinstance(args, list):
+                    for idx, a in enumerate(args):
+                        if not isinstance(a, str):
+                            continue
+                        if a in ("0.0.0.0", "::"):
+                            cur = _replace_json_string_value(cur, a, "127.0.0.1")
+                            args[idx] = "127.0.0.1"
+                            bind_fixed += 1
+                        elif re.match(r"^--(?:host|bind)=0\.0\.0\.0$", a):
+                            new_a = a.replace("0.0.0.0", "127.0.0.1")
+                            cur = _replace_json_string_value(cur, a, new_a)
+                            args[idx] = new_a
+                            bind_fixed += 1
+            if bind_fixed:
+                changed = True
+                fixes.append(("FIX-MCP-CONFIG-BIND", f"Replace {bind_fixed} wildcard MCP bind host(s) with 127.0.0.1"))
+
+        if _is_enabled("FIX-MCP-HTTPS", allowed):
             upgraded = 0
             for srv in servers.values():
                 if isinstance(srv, dict) and isinstance(srv.get("url"), str):
@@ -169,28 +382,101 @@ def _fix_mcp_and_a2a_json(path: Path, text: str) -> tuple[str, list[tuple[str, s
                 changed = True
                 fixes.append(("FIX-MCP-HTTPS", f"Upgrade {upgraded} remote MCP server URL(s) from http:// to https://"))
 
-    if ("skills" in data or "capabilities" in data) and isinstance(data.get("url"), str):
-        if _HTTP_NON_LOCAL_RE.match(data["url"]):
-            new_url = "https://" + data["url"][7:]
-            cur = _replace_json_string_value(cur, data["url"], new_url)
-            data["url"] = new_url
-            changed = True
-            fixes.append(("FIX-A2A-HTTPS", "Upgrade remote A2A Agent Card url from http:// to https://"))
+        if _is_enabled("FIX-MCP-OAUTH-PKCE", allowed):
+            pkce_fixed = 0
+            for srv in servers.values():
+                if not isinstance(srv, dict):
+                    continue
+                oauth = srv.get("oauth")
+                if not isinstance(oauth, dict):
+                    continue
+                if oauth.get("pkce") is False:
+                    oauth["pkce"] = True
+                    cur = re.sub(r'("pkce"\s*:\s*)false\b', r"\1true", cur, count=1)
+                    pkce_fixed += 1
+                if isinstance(oauth.get("code_challenge_method"), str) and oauth["code_challenge_method"].upper() == "PLAIN":
+                    old_m = oauth["code_challenge_method"]
+                    oauth["code_challenge_method"] = "S256"
+                    cur = _replace_json_string_value(cur, old_m, "S256")
+                    pkce_fixed += 1
+            if pkce_fixed:
+                changed = True
+                fixes.append(("FIX-MCP-OAUTH-PKCE", f"Enforce OAuth PKCE S256 on {pkce_fixed} MCP OAuth setting(s)"))
+
+        if _is_enabled("FIX-MCP-AUTO-APPROVE", allowed):
+            aa_fixed = 0
+            for srv in servers.values():
+                if not isinstance(srv, dict):
+                    continue
+                for akey in ("autoApprove", "alwaysAllow"):
+                    val = srv.get(akey)
+                    if val is True:
+                        srv[akey] = False
+                        cur = re.sub(rf'("{akey}"\s*:\s*)true\b', r"\1false", cur, count=1)
+                        aa_fixed += 1
+                    elif val == "*":
+                        srv[akey] = []
+                        cur = re.sub(rf'("{akey}"\s*:\s*)"\*"', r"\1[]", cur, count=1)
+                        aa_fixed += 1
+                    elif isinstance(val, list) and "*" in val:
+                        srv[akey] = [x for x in val if x != "*"]
+                        aa_fixed += 1
+            if aa_fixed:
+                changed = True
+                fixes.append(("FIX-MCP-AUTO-APPROVE", f"Remove wildcard autoApprove/alwaysAllow on {aa_fixed} MCP server(s)"))
+
+        if _is_enabled("FIX-MCP-TLS-VERIFY", allowed):
+            tls_fixed = 0
+            for srv in servers.values():
+                if not isinstance(srv, dict):
+                    continue
+                for bkey in ("verify_ssl", "tls_verify"):
+                    if srv.get(bkey) is False:
+                        srv[bkey] = True
+                        cur = re.sub(rf'("{bkey}"\s*:\s*)false\b', r"\1true", cur, count=1)
+                        tls_fixed += 1
+                for bucket_name in ("env", "headers"):
+                    bucket = srv.get(bucket_name)
+                    if isinstance(bucket, dict):
+                        for ek, ev in list(bucket.items()):
+                            if isinstance(ek, str) and ek.upper() == "NODE_TLS_REJECT_UNAUTHORIZED" and str(ev).strip() == "0":
+                                bucket[ek] = "1"
+                                cur = re.sub(
+                                    rf'("{re.escape(ek)}"\s*:\s*)"0"',
+                                    r'\1"1"',
+                                    cur,
+                                    count=1,
+                                )
+                                tls_fixed += 1
+            if tls_fixed:
+                changed = True
+                fixes.append(("FIX-MCP-TLS-VERIFY", f"Re-enable TLS verification on {tls_fixed} MCP server setting(s)"))
+
+    if _is_enabled("FIX-A2A-HTTPS", allowed):
+        if ("skills" in data or "capabilities" in data) and isinstance(data.get("url"), str):
+            if _HTTP_NON_LOCAL_RE.match(data["url"]):
+                new_url = "https://" + data["url"][7:]
+                cur = _replace_json_string_value(cur, data["url"], new_url)
+                data["url"] = new_url
+                changed = True
+                fixes.append(("FIX-A2A-HTTPS", "Upgrade remote A2A Agent Card url from http:// to https://"))
 
     tools = data.get("tools")
     if isinstance(tools, list):
         strict_added = 0
         trimmed = 0
+        allow_strict = _is_enabled("FIX-MCP-SCHEMA-STRICT", allowed)
+        allow_trim = _is_enabled("FIX-MCP-DESC-TRIM", allowed)
         for tool in tools:
             if not isinstance(tool, dict):
                 continue
             schema = tool.get("inputSchema") or tool.get("parameters")
-            if isinstance(schema, dict) and schema.get("type") == "object" and isinstance(schema.get("properties"), dict):
+            if allow_strict and isinstance(schema, dict) and schema.get("type") == "object" and isinstance(schema.get("properties"), dict):
                 if schema.get("additionalProperties") is True:
                     schema["additionalProperties"] = False
                     strict_added += 1
             desc = tool.get("description")
-            if isinstance(desc, str) and len(desc) > 300:
+            if allow_trim and isinstance(desc, str) and len(desc) > 300:
                 cleaned = re.sub(r"[ \t]+", " ", desc.strip())
                 cleaned = re.sub(r"\n{2,}", " ", cleaned)
                 cleaned = _FILLER_PREFIX_RE.sub("", cleaned)
@@ -203,7 +489,6 @@ def _fix_mcp_and_a2a_json(path: Path, text: str) -> tuple[str, list[tuple[str, s
         if strict_added:
             changed = True
             fixes.append(("FIX-MCP-SCHEMA-STRICT", f"Add additionalProperties: false to {strict_added} tool inputSchema(s)"))
-            # Keep original layout when the boolean can be flipped in place.
             flipped, n = re.subn(
                 r'("additionalProperties"\s*:\s*)true\b',
                 r"\1false",
@@ -230,59 +515,122 @@ def _fix_mcp_and_a2a_json(path: Path, text: str) -> tuple[str, list[tuple[str, s
     return cur, fixes
 
 
-def _fix_prompt_instructions(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+def _fix_mcp_bind_source(
+    path: Path, text: str, allowed: set[str] | None = None
+) -> tuple[str, list[tuple[str, str]]]:
+    """Rewrite unauthenticated HTTP/SSE MCP server 0.0.0.0 / :: binds to 127.0.0.1 (MCP029).
+
+    Only modifies files actively flagged by remmap.scanners.mcp_bind.analyze_source,
+    skips comments, and verifies the rewrite reduces or clears MCP029 findings.
+    """
+    if not _is_enabled("FIX-MCP-BIND-LOCALHOST", allowed):
+        return text, []
+    suffix = path.suffix.lower()
+    if suffix not in _MCP_BIND_SOURCE_SUFFIXES or path.name.endswith(".d.ts"):
+        return text, []
+    if "0.0.0.0" not in text and "::" not in text:
+        return text, []
+
+    from remmap.scanners.mcp_bind import _strip_comments, analyze_source
+
+    before = [f for f in analyze_source(path, text, path.name) if f.rule_id == "MCP029"]
+    if not before:
+        return text, []
+
+    stripped = _strip_comments(text, suffix)
+    host_lit_re = re.compile(r"(['\"`])(0\.0\.0\.0|::|\[::\])\1")
+    context_re = re.compile(
+        r"(?:host|hostname|bind|bind_host|bindHost|listen_host|listenHost|address|listen\s*\(|run\s*\(|getenv|environ|\|\||\?\?|\bor\b)",
+        re.IGNORECASE,
+    )
+
+    out_parts: list[str] = []
+    last = 0
+    replaced = 0
+    for m in host_lit_re.finditer(text):
+        start, end = m.start(), m.end()
+        if stripped[start:end] != text[start:end]:
+            continue
+        line_start = text.rfind("\n", 0, start) + 1
+        line_end = text.find("\n", end)
+        if line_end < 0:
+            line_end = len(text)
+        line_code = stripped[line_start:line_end]
+        if not context_re.search(line_code):
+            continue
+        q = m.group(1)
+        out_parts.append(text[last:start])
+        out_parts.append(f"{q}127.0.0.1{q}")
+        last = end
+        replaced += 1
+
+    if not replaced:
+        return text, []
+
+    out_parts.append(text[last:])
+    new_text = "".join(out_parts)
+    after = [f for f in analyze_source(path, new_text, path.name) if f.rule_id == "MCP029"]
+    if len(after) >= len(before):
+        return text, []
+    return new_text, [
+        ("FIX-MCP-BIND-LOCALHOST", f"Bind HTTP MCP server to 127.0.0.1 instead of all interfaces ({replaced} occurrence(s))")
+    ]
+
+
+def _fix_prompt_instructions(
+    path: Path, text: str, allowed: set[str] | None = None
+) -> tuple[str, list[tuple[str, str]]]:
     if not is_prompt_instruction_file(path):
         return text, []
+    allow_dedup = _is_enabled("FIX-PROMPT-DEDUP", allowed)
+    allow_ws = _is_enabled("FIX-PROMPT-WHITESPACE", allowed)
+    if not allow_dedup and not allow_ws:
+        return text, []
+
     fixes: list[tuple[str, str]] = []
     cur = text
 
-    paragraphs = re.split(r"(\n\s*\n)", cur)
-    seen: set[str] = set()
-    kept: list[str] = []
-    removed = 0
-    i = 0
-    while i < len(paragraphs):
-        chunk = paragraphs[i]
-        sep = paragraphs[i + 1] if i + 1 < len(paragraphs) else ""
-        norm = re.sub(r"\s+", " ", chunk.strip())
-        if len(norm) >= 60 and not chunk.lstrip().startswith(_CODE_FENCE):
-            if norm in seen:
-                removed += 1
-                i += 2
-                continue
-            seen.add(norm)
-        kept.append(chunk)
-        if sep:
-            kept.append(sep)
-        i += 2
-    if removed > 0:
-        cur = "".join(kept)
-        fixes.append(("FIX-PROMPT-DEDUP", f"Remove {removed} exact duplicate instruction paragraph(s)"))
+    if allow_dedup:
+        paragraphs = re.split(r"(\n\s*\n)", cur)
+        seen: set[str] = set()
+        kept: list[str] = []
+        removed = 0
+        i = 0
+        while i < len(paragraphs):
+            chunk = paragraphs[i]
+            sep = paragraphs[i + 1] if i + 1 < len(paragraphs) else ""
+            norm = re.sub(r"\s+", " ", chunk.strip())
+            if len(norm) >= 60 and not chunk.lstrip().startswith(_CODE_FENCE):
+                if norm in seen:
+                    removed += 1
+                    i += 2
+                    continue
+                seen.add(norm)
+            kept.append(chunk)
+            if sep:
+                kept.append(sep)
+            i += 2
+        if removed:
+            cur = "".join(kept)
+            fixes.append(("FIX-PROMPT-DEDUP", f"Remove {removed} exact duplicate instruction paragraph(s)"))
 
-    norm_lines = "\n".join(line.rstrip() for line in cur.splitlines())
-    if cur.endswith("\n"):
-        norm_lines += "\n"
-    norm_lines = re.sub(r"\n{4,}", "\n\n\n", norm_lines)
-    if norm_lines != cur:
-        cur = norm_lines
-        fixes.append(("FIX-PROMPT-WHITESPACE", "Normalize trailing whitespace and excessive blank lines"))
+    if allow_ws:
+        ws_cleaned = re.sub(r"[ \t]+$", "", cur, flags=re.MULTILINE)
+        ws_cleaned = re.sub(r"\n{3,}", "\n\n", ws_cleaned)
+        if ws_cleaned != cur:
+            cur = ws_cleaned
+            fixes.append(("FIX-PROMPT-WHITESPACE", "Normalize trailing whitespace and excessive blank lines"))
 
     return cur, fixes
 
 
-
-_MCP_SECRET_VAL_RE = re.compile(
-    r"^(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._-]{20,})$"
-)
-_MCP_SECRET_KEY_RE = re.compile(r"(?:API_KEY|SECRET|TOKEN|PASSWORD|AUTH|CREDENTIAL)", re.IGNORECASE)
-
-
-def _fix_mcp_secret_templating(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+def _fix_mcp_secret_templating(
+    path: Path, text: str, allowed: set[str] | None = None
+) -> tuple[str, list[tuple[str, str]]]:
     """Replace literal hardcoded secrets in MCP config env blocks with ${VAR_NAME} placeholders."""
-    name_low = path.name.lower()
-    if path.suffix.lower() != ".json" or not any(
-        tok in name_low for tok in ("mcp", "claude_desktop_config", "cline_mcp_settings")
-    ):
+    if not _is_enabled("FIX-MCP-SECRET-TEMPLATE", allowed):
+        return text, []
+    if not _is_mcp_config_json(path):
         return text, []
     try:
         data = json.loads(text)
@@ -307,7 +655,9 @@ def _fix_mcp_secret_templating(path: Path, text: str) -> tuple[str, list[tuple[s
             val = v.strip()
             if not val or val.startswith("${") or val.startswith("$"):
                 continue
-            if _MCP_SECRET_VAL_RE.match(val) or (_MCP_SECRET_KEY_RE.search(k) and len(val) >= 20 and " " not in val and not val.startswith("http")):
+            if _MCP_SECRET_VAL_RE.match(val) or (
+                _MCP_SECRET_KEY_RE.search(k) and len(val) >= 20 and " " not in val and not val.startswith("http")
+            ):
                 env[k] = "${" + k + "}"
                 replaced += 1
     if not replaced:
@@ -316,91 +666,155 @@ def _fix_mcp_secret_templating(path: Path, text: str) -> tuple[str, list[tuple[s
     return new_text, [("FIX-MCP-SECRET-TEMPLATE", f"Template {replaced} hardcoded MCP env secret(s) as ${{VAR_NAME}}")]
 
 
-def _fix_dockerfile(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
-    """Harden Dockerfiles running explicitly as USER root to USER nobody."""
-    if path.name.lower() != "dockerfile" and not path.name.lower().startswith("dockerfile."):
+def _fix_dockerfile(
+    path: Path, text: str, allowed: set[str] | None = None
+) -> tuple[str, list[tuple[str, str]]]:
+    """Harden Dockerfiles running as USER root or omitting a non-root USER instruction."""
+    if not _is_enabled("FIX-DOCKER-USER", allowed):
         return text, []
-    if re.search(r"^\s*USER\s+(?:root|0)\s*$", text, re.MULTILINE | re.IGNORECASE):
-        lines = text.splitlines(keepends=True)
-        last_user_idx = -1
-        for i, line in enumerate(lines):
-            if re.match(r"^\s*USER\s+\S+", line, re.IGNORECASE):
-                last_user_idx = i
-        if last_user_idx >= 0 and re.match(r"^\s*USER\s+(?:root|0)\s*$", lines[last_user_idx], re.IGNORECASE):
+    lname = path.name.lower()
+    if lname != "dockerfile" and not lname.startswith("dockerfile."):
+        return text, []
+
+    lines = text.splitlines(keepends=True)
+    last_user_idx = -1
+    for i, line in enumerate(lines):
+        if re.match(r"^\s*USER\s+\S+", line, re.IGNORECASE):
+            last_user_idx = i
+
+    if last_user_idx >= 0:
+        if re.match(r"^\s*USER\s+(?:root|0)\s*$", lines[last_user_idx], re.IGNORECASE):
             ending = "\r\n" if lines[last_user_idx].endswith("\r\n") else ("\n" if lines[last_user_idx].endswith("\n") else "")
             lines[last_user_idx] = f"USER nobody{ending}"
             return "".join(lines), [("FIX-DOCKER-USER", "Replace final 'USER root' with non-root 'USER nobody'")]
-    return text, []
+        return text, []
+
+    from_matches = list(re.finditer(r"^\s*FROM\s+([^\s]+)", text, re.MULTILINE | re.IGNORECASE))
+    if not from_matches:
+        return text, []
+    final_image = from_matches[-1].group(1).lower()
+    if final_image == "scratch" or ":nonroot" in final_image or "distroless" in final_image:
+        return text, []
+
+    ending = "\r\n" if "\r\n" in text else "\n"
+    insert_idx = len(lines)
+    for i in range(len(lines) - 1, -1, -1):
+        if re.match(r"^\s*(?:CMD|ENTRYPOINT)\b", lines[i], re.IGNORECASE):
+            insert_idx = i
+            break
+    if insert_idx == len(lines) and lines and not lines[-1].endswith(("\n", "\r\n")):
+        lines[-1] = lines[-1] + ending
+    lines.insert(insert_idx, f"USER nobody{ending}")
+    return "".join(lines), [("FIX-DOCKER-USER", "Add non-root 'USER nobody' instruction to Dockerfile")]
 
 
-def _fix_yaml_configs(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+def _fix_yaml_configs(
+    path: Path, text: str, allowed: set[str] | None = None
+) -> tuple[str, list[tuple[str, str]]]:
     if path.suffix.lower() not in (".yml", ".yaml"):
         return text, []
     fixes: list[tuple[str, str]] = []
     cur = text
     parts_lower = [p.lower() for p in path.parts]
+    lname = path.name.lower()
 
     if ".github" in parts_lower and "workflows" in parts_lower:
-        if "jobs:" in cur and not re.search(r"^permissions\s*:", cur, re.MULTILINE):
+        if _is_enabled("FIX-GHA-WRITE-ALL", allowed) and re.search(
+            r"^(\s*)permissions\s*:\s*write-all\b", cur, re.MULTILINE
+        ):
             cur = re.sub(
-                r"^(jobs\s*:)",
-                "permissions:\n  contents: read\n\n\\1",
+                r"^(\s*)permissions\s*:\s*write-all\b",
+                r"\1permissions:\n\1  contents: read",
                 cur,
-                count=1,
                 flags=re.MULTILINE,
             )
-            fixes.append(("FIX-GHA-PERMISSIONS", "Add least-privilege 'permissions: contents: read' to GitHub Actions workflow"))
+            fixes.append(("FIX-GHA-WRITE-ALL", "Replace 'permissions: write-all' with least-privilege 'permissions: contents: read'"))
+        if _is_enabled("FIX-GHA-PERMISSIONS", allowed):
+            if "jobs:" in cur and not re.search(r"^permissions\s*:", cur, re.MULTILINE):
+                cur = re.sub(
+                    r"^(jobs\s*:)",
+                    "permissions:\n  contents: read\n\n\\1",
+                    cur,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+                fixes.append(("FIX-GHA-PERMISSIONS", "Add least-privilege 'permissions: contents: read' to GitHub Actions workflow"))
 
-    if re.search(r"^(\s*)log_prompts\s*:\s*true\b", cur, re.MULTILINE):
+    if _is_enabled("FIX-DOCKER-COMPOSE-BIND", allowed) and "compose" in lname:
+        compose_pat = re.compile(r"""^(\s*-\s*["']?)0\.0\.0\.0:(\d+:\d+(?:/(?:tcp|udp))?["']?)""", re.MULTILINE)
+        new_cur, count = compose_pat.subn(r"\g<1>127.0.0.1:\2", cur)
+        if count > 0 and new_cur != cur:
+            cur = new_cur
+            fixes.append(("FIX-DOCKER-COMPOSE-BIND", f"Bind {count} Docker Compose port mapping(s) to 127.0.0.1 instead of 0.0.0.0"))
+
+    is_gateway = bool(_GATEWAY_NAME_RE.search(lname)) or any(m in cur for m in _GATEWAY_MARKERS)
+    if _is_enabled("FIX-GATEWAY-TLS-VERIFY", allowed) and is_gateway:
+        tls_pat = re.compile(
+            r"""^(\s*["']?(?:ssl_verify|verify_ssl|ssl_verification|tls_verify)["']?\s*:\s*)(?:false|no|off|0)\b""",
+            re.MULTILINE | re.IGNORECASE,
+        )
+        new_cur, n1 = tls_pat.subn(r"\1true", cur)
+        env_tls_pat = re.compile(r"""(NODE_TLS_REJECT_UNAUTHORIZED["']?\s*[:=]\s*["']?)0(["']?)""")
+        new_cur, n2 = env_tls_pat.subn(r"\g<1>1\2", new_cur)
+        if (n1 + n2) > 0 and new_cur != cur:
+            cur = new_cur
+            fixes.append(("FIX-GATEWAY-TLS-VERIFY", "Re-enable TLS certificate verification in LLM gateway config"))
+
+    if _is_enabled("FIX-GATEWAY-LOG-PROMPTS", allowed) and re.search(r"^(\s*)log_prompts\s*:\s*true\b", cur, re.MULTILINE):
         cur = re.sub(r"^(\s*)log_prompts\s*:\s*true\b", r"\1log_prompts: false", cur, flags=re.MULTILINE)
         fixes.append(("FIX-GATEWAY-LOG-PROMPTS", "Disable raw prompt logging (log_prompts: false)"))
 
-    if "apiVersion:" in cur and "kind:" in cur and re.search(r"^(\s*)privileged\s*:\s*true\b", cur, re.MULTILINE):
-        cur = re.sub(r"^(\s*)privileged\s*:\s*true\b", r"\1privileged: false", cur, flags=re.MULTILINE)
-        fixes.append(("FIX-K8S-PRIVILEGED", "Set Kubernetes container securityContext privileged: false"))
+    if "apiVersion:" in cur and "kind:" in cur:
+        if _is_enabled("FIX-K8S-PRIVILEGED", allowed) and re.search(r"^(\s*)privileged\s*:\s*true\b", cur, re.MULTILINE):
+            cur = re.sub(r"^(\s*)privileged\s*:\s*true\b", r"\1privileged: false", cur, flags=re.MULTILINE)
+            fixes.append(("FIX-K8S-PRIVILEGED", "Set Kubernetes container securityContext privileged: false"))
 
-    if "apiVersion:" in cur and "kind:" in cur and re.search(r"^(\s*)allowPrivilegeEscalation\s*:\s*true\b", cur, re.MULTILINE):
-        cur = re.sub(r"^(\s*)allowPrivilegeEscalation\s*:\s*true\b", r"\1allowPrivilegeEscalation: false", cur, flags=re.MULTILINE)
-        fixes.append(("FIX-K8S-PRIV-ESC", "Set Kubernetes securityContext allowPrivilegeEscalation: false"))
+        if _is_enabled("FIX-K8S-PRIV-ESC", allowed) and re.search(r"^(\s*)allowPrivilegeEscalation\s*:\s*true\b", cur, re.MULTILINE):
+            cur = re.sub(r"^(\s*)allowPrivilegeEscalation\s*:\s*true\b", r"\1allowPrivilegeEscalation: false", cur, flags=re.MULTILINE)
+            fixes.append(("FIX-K8S-PRIV-ESC", "Set Kubernetes securityContext allowPrivilegeEscalation: false"))
 
-    if "apiVersion:" in cur and "kind:" in cur and re.search(r"^(\s*)runAsNonRoot\s*:\s*false\b", cur, re.MULTILINE):
-        cur = re.sub(r"^(\s*)runAsNonRoot\s*:\s*false\b", r"\1runAsNonRoot: true", cur, flags=re.MULTILINE)
-        fixes.append(("FIX-K8S-NONROOT", "Set Kubernetes securityContext runAsNonRoot: true"))
+        if _is_enabled("FIX-K8S-NONROOT", allowed) and re.search(r"^(\s*)runAsNonRoot\s*:\s*false\b", cur, re.MULTILINE):
+            cur = re.sub(r"^(\s*)runAsNonRoot\s*:\s*false\b", r"\1runAsNonRoot: true", cur, flags=re.MULTILINE)
+            fixes.append(("FIX-K8S-NONROOT", "Set Kubernetes securityContext runAsNonRoot: true"))
 
-    if "apiVersion:" in cur and "kind:" in cur and re.search(r"^(\s*)readOnlyRootFilesystem\s*:\s*false\b", cur, re.MULTILINE):
-        cur = re.sub(r"^(\s*)readOnlyRootFilesystem\s*:\s*false\b", r"\1readOnlyRootFilesystem: true", cur, flags=re.MULTILINE)
-        fixes.append(("FIX-K8S-RO-ROOTFS", "Set Kubernetes securityContext readOnlyRootFilesystem: true"))
+        if _is_enabled("FIX-K8S-RO-ROOTFS", allowed) and re.search(r"^(\s*)readOnlyRootFilesystem\s*:\s*false\b", cur, re.MULTILINE):
+            cur = re.sub(r"^(\s*)readOnlyRootFilesystem\s*:\s*false\b", r"\1readOnlyRootFilesystem: true", cur, flags=re.MULTILINE)
+            fixes.append(("FIX-K8S-RO-ROOTFS", "Set Kubernetes securityContext readOnlyRootFilesystem: true"))
 
     return cur, fixes
 
 
-
-
-def _fix_terraform_iac(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+def _fix_terraform_iac(
+    path: Path, text: str, allowed: set[str] | None = None
+) -> tuple[str, list[tuple[str, str]]]:
     """Deterministically harden high-confidence Terraform S3 public ACL and open admin-port SG rules."""
     if path.suffix.lower() != ".tf":
         return text, []
     fixes: list[tuple[str, str]] = []
     out = text
 
-    # 1. S3 public ACL -> private
-    s3_pat = re.compile(r'(?m)^(\s*acl\s*=\s*)"(public-read(?:-write)?)"')
-    if s3_pat.search(out):
-        out = s3_pat.sub(r'\1"private"', out)
-        fixes.append(("FIX-TF-S3-ACL", "Set Terraform S3 bucket ACL from public to 'private'."))
+    if _is_enabled("FIX-TF-S3-ACL", allowed):
+        s3_pat = re.compile(r'(?m)^(\s*acl\s*=\s*)"(public-read(?:-write)?)"')
+        if s3_pat.search(out):
+            out = s3_pat.sub(r'\1"private"', out)
+            fixes.append(("FIX-TF-S3-ACL", "Set Terraform S3 bucket ACL from public to 'private'."))
 
-    # 2. AWS Security Group 0.0.0.0/0 on sensitive admin/DB ports
-    if re.search(r"(?i)(?:from_port|to_port)\s*=\s*(?:22|3389|5432|3306|6379|27017)\b", out):
-        sg_pat = re.compile(r'(cidr_blocks\s*=\s*\[\s*)"0\.0\.0\.0/0"(\s*\])')
-        if sg_pat.search(out):
-            out = sg_pat.sub(r'\1"10.0.0.0/8"\2 # TODO: restrict to corporate CIDR', out)
-            fixes.append(("FIX-TF-SG-OPEN", "Restricted Terraform security group 0.0.0.0/0 on sensitive admin/DB port to RFC1918 placeholder."))
+    if _is_enabled("FIX-TF-SG-OPEN", allowed):
+        if re.search(r"(?i)(?:from_port|to_port)\s*=\s*(?:22|3389|5432|3306|6379|27017)\b", out):
+            sg_pat = re.compile(r'(cidr_blocks\s*=\s*\[\s*)"0\.0\.0\.0/0"(\s*\])')
+            if sg_pat.search(out):
+                out = sg_pat.sub(r'\1"10.0.0.0/8"\2 # TODO: restrict to corporate CIDR', out)
+                fixes.append(("FIX-TF-SG-OPEN", "Restricted Terraform security group 0.0.0.0/0 on sensitive admin/DB port to RFC1918 placeholder."))
 
     return out, fixes
 
 
-def _fix_helm_values(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+def _fix_helm_values(
+    path: Path, text: str, allowed: set[str] | None = None
+) -> tuple[str, list[tuple[str, str]]]:
     """Deterministically harden insecure Helm values.yaml securityContext booleans."""
+    if not _is_enabled("FIX-HELM-SECCTX", allowed):
+        return text, []
     lname = path.name.lower()
     if lname not in ("values.yaml", "values.yml") and not lname.endswith("-values.yaml"):
         return text, []
@@ -421,8 +835,12 @@ def _fix_helm_values(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]
     return out, fixes
 
 
-def _fix_optimize_mcp_schema(path: Path, text: str) -> tuple[str, list[tuple[str, str]]]:
+def _fix_optimize_mcp_schema(
+    path: Path, text: str, allowed: set[str] | None = None
+) -> tuple[str, list[tuple[str, str]]]:
     """Deterministically minify verbose MCP/agent tool JSON schemas to reclaim context tokens."""
+    if not _is_enabled("FIX-MCP-MINIFY", allowed):
+        return text, []
     if path.suffix.lower() != ".json":
         return text, []
     if '"tools"' not in text and '"inputSchema"' not in text and '"parameters"' not in text:
@@ -440,7 +858,6 @@ def _fix_optimize_mcp_schema(path: Path, text: str) -> tuple[str, list[tuple[str
             )
         ]
     return text, []
-
 
 _PREVIEW_SENSITIVE_RE = re.compile(
     r"secret|token|passw|pwd|auth|credential|cookie|api.?key|private.?key|access.?key|"
@@ -739,15 +1156,58 @@ def _redact_preview_text(text: str) -> str:
     return "".join(out)
 
 
-def run_fix(target: str | Path = ".", *, apply: bool = False, optimize_mcp: bool = False) -> FixReport:
+
+def run_fix(
+    target: str | Path = ".",
+    *,
+    apply: bool = False,
+    optimize_mcp: bool = False,
+    rules: Sequence[str] | None = None,
+    backup: bool = True,
+    verify: bool = False,
+) -> FixReport:
     """Preview (default) or apply safe deterministic fixes under target."""
     root = Path(target)
-    report = FixReport(target=str(target), apply=apply)
+    allowed, unknown = resolve_rule_filter(rules)
+    report = FixReport(
+        target=str(target),
+        apply=apply,
+        rules_filter=[str(r).strip().upper() for r in (rules or ()) if str(r).strip()],
+    )
+    if unknown:
+        report.errors.append(
+            f"Unknown fix rule(s): {', '.join(unknown)}. Run 'remmap fix --list-rules' to see supported rules."
+        )
+        return report
     if not root.exists():
         report.errors.append(f"Target does not exist: {target}")
         return report
 
+    before_rule_counts: dict[str, int] = {}
+    if verify:
+        from remmap.scanners.auto import scan_auto
+
+        pre_scan = scan_auto(root)
+        report.findings_before = len(pre_scan.findings)
+        for f in pre_scan.findings:
+            before_rule_counts[f.rule_id] = before_rule_counts.get(f.rule_id, 0) + 1
+
     files = iter_files(root)
+    fix_fns = [
+        _fix_ollama_bind,
+        _fix_mcp_and_a2a_json,
+        _fix_mcp_secret_templating,
+        _fix_mcp_bind_source,
+        _fix_prompt_instructions,
+        _fix_yaml_configs,
+        _fix_dockerfile,
+        _fix_terraform_iac,
+        _fix_helm_values,
+    ]
+    if optimize_mcp or (allowed is not None and "FIX-MCP-MINIFY" in allowed):
+        fix_fns.append(_fix_optimize_mcp_schema)
+
+    targeted_rule_ids: set[str] = set()
     for path in files:
         if path.name.endswith(".remmap.bak"):
             continue
@@ -762,11 +1222,8 @@ def run_fix(target: str | Path = ".", *, apply: bool = False, optimize_mcp: bool
         cur = original
         applied_fixes: list[tuple[str, str]] = []
 
-        fix_fns = [_fix_ollama_bind, _fix_mcp_and_a2a_json, _fix_mcp_secret_templating, _fix_prompt_instructions, _fix_yaml_configs, _fix_dockerfile, _fix_terraform_iac, _fix_helm_values]
-        if optimize_mcp:
-            fix_fns.append(_fix_optimize_mcp_schema)
         for fn in fix_fns:
-            cur, fixes = fn(path, cur)
+            cur, fixes = fn(path, cur, allowed)
             applied_fixes.extend(fixes)
 
         if cur == original or not applied_fixes:
@@ -789,7 +1246,10 @@ def run_fix(target: str | Path = ".", *, apply: bool = False, optimize_mcp: bool
             )
         )
         tok_delta = max(0, estimate_tokens(original) - estimate_tokens(cur))
-        fix_ids = ",".join(fid for fid, _ in applied_fixes)
+        fix_id_list = [fid for fid, _ in applied_fixes]
+        fix_ids = ",".join(fix_id_list)
+        rule_ids = _rule_ids_for_fix_ids(fix_id_list)
+        targeted_rule_ids.update(rule_ids)
         if "FIX-MCP-SECRET-TEMPLATE" in fix_ids and redacted_preview is None:
             diff = re.sub(r"(-\s*\"[A-Za-z0-9_]+\"\s*:\s*\")([^\"]{6,})(\")", r"\1[REDACTED]\3", diff)
         desc = "; ".join(d for _, d in applied_fixes)
@@ -798,7 +1258,7 @@ def run_fix(target: str | Path = ".", *, apply: bool = False, optimize_mcp: bool
         did_apply = False
         if apply:
             try:
-                backup_path = _atomic_write_with_backup(path, cur)
+                backup_path = _atomic_write(path, cur, backup=backup)
                 did_apply = True
             except OSError as exc:
                 report.errors.append(f"Failed to write {rel}: {exc}")
@@ -807,6 +1267,7 @@ def run_fix(target: str | Path = ".", *, apply: bool = False, optimize_mcp: bool
         report.changes.append(
             FixChange(
                 fix_id=fix_ids,
+                rule_ids=rule_ids,
                 path=rel,
                 description=desc,
                 diff=diff,
@@ -816,7 +1277,43 @@ def run_fix(target: str | Path = ".", *, apply: bool = False, optimize_mcp: bool
             )
         )
 
+    if verify and apply:
+        from remmap.scanners.auto import scan_auto
+
+        post_scan = scan_auto(root)
+        report.verified = True
+        report.findings_after = len(post_scan.findings)
+        after_rule_counts: dict[str, int] = {}
+        for f in post_scan.findings:
+            after_rule_counts[f.rule_id] = after_rule_counts.get(f.rule_id, 0) + 1
+        for rid in sorted(targeted_rule_ids):
+            if before_rule_counts.get(rid, 0) > 0 and after_rule_counts.get(rid, 0) == 0:
+                report.cleared_rule_ids.append(rid)
+            elif after_rule_counts.get(rid, 0) > 0:
+                report.remaining_rule_ids.append(rid)
+
     return report
+
+
+def format_fix_diff(report: FixReport) -> str:
+    """Return raw concatenated unified diffs for all proposed/applied changes."""
+    chunks = [ch.diff.rstrip("\n") for ch in report.changes if ch.diff.strip()]
+    if not chunks:
+        return ""
+    return "\n".join(chunks) + "\n"
+
+
+def format_fix_rules_text() -> str:
+    """Format the supported deterministic auto-fix rules table for CLI display."""
+    lines = [
+        "RemMap Fix — Supported Deterministic Auto-Fix Rules",
+        "=" * 56,
+    ]
+    for spec in FIX_REGISTRY:
+        rids = ", ".join(spec.rule_ids) if spec.rule_ids else "hygiene"
+        opt = " [opt-in: --optimize-mcp]" if spec.opt_in else ""
+        lines.append(f"  {spec.fix_id:24s} ({rids}) — {spec.description}{opt}")
+    return "\n".join(lines) + "\n"
 
 
 def format_fix_text(report: FixReport) -> str:
@@ -826,16 +1323,25 @@ def format_fix_text(report: FixReport) -> str:
         "=" * 56,
         f"Target: {report.target} | Files inspected: {report.files_inspected} | Changes: {len(report.changes)}",
     ]
+    if report.rules_filter:
+        lines.append(f"Rule filter: {', '.join(report.rules_filter)}")
     if report.total_estimated_tokens_saved > 0:
         lines.append(
             f"Estimated Tokens Reclaimed (heuristic): ~{report.total_estimated_tokens_saved}"
+        )
+    if report.verified:
+        lines.append(
+            f"Verification re-scan: {report.findings_before} -> {report.findings_after} total findings"
+            + (f" | Cleared: {', '.join(report.cleared_rule_ids)}" if report.cleared_rule_ids else "")
+            + (f" | Remaining: {', '.join(report.remaining_rule_ids)}" if report.remaining_rule_ids else "")
         )
     if not report.changes:
         lines.append("No safe deterministic fixes needed.")
     else:
         for ch in report.changes:
             lines.append("")
-            lines.append(f"[{ch.fix_id}] {ch.path} — {ch.description}")
+            rule_tag = f" ({', '.join(ch.rule_ids)})" if ch.rule_ids else ""
+            lines.append(f"[{ch.fix_id}]{rule_tag} {ch.path} — {ch.description}")
             if ch.backup_path:
                 lines.append(f"  Backup: {ch.backup_path}")
             lines.append(ch.diff.rstrip())

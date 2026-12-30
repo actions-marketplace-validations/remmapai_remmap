@@ -14,7 +14,7 @@ from remmap.custom_rules import discover_custom_rules_path, load_custom_rules, r
 from remmap.doctor import format_doctor_text, run_doctor
 from remmap.compliance import build_compliance_report, format_compliance
 from remmap.finops import analyze_finops, format_finops
-from remmap.fixer import format_fix_text, run_fix
+from remmap.fixer import format_fix_diff, format_fix_rules_text, format_fix_text, list_fixable_rules, run_fix
 from remmap.git_secrets import scan_git_history
 from remmap.modules import list_modules_summary, resolve_modules
 from remmap.redteam import redteam_resilience_score, scan_redteam
@@ -386,13 +386,38 @@ def build_parser() -> argparse.ArgumentParser:
     # remmap fix
     p_fix = sub.add_parser(
         "fix",
-        help="Preview (dry-run default) or apply safe deterministic fixes with atomic .remmap.bak backups.",
+        help="Preview (dry-run default) or apply safe deterministic auto-remediations with atomic writes and backups.",
     )
     p_fix.add_argument("target", nargs="?", default=".", help="File or directory to fix (default: .).")
     p_fix.add_argument("--dry-run", action="store_true", default=True, help="Preview unified diffs without writing (default).")
-    p_fix.add_argument("--apply", action="store_true", help="Apply safe deterministic fixes and write .remmap.bak backups.")
+    p_fix.add_argument("--apply", action="store_true", help="Apply safe deterministic fixes atomically.")
+    p_fix.add_argument(
+        "--backup",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Create .remmap.bak backups before overwriting files on --apply (default: --backup).",
+    )
+    p_fix.add_argument(
+        "--rule",
+        action="append",
+        default=None,
+        metavar="RULE_ID",
+        help="Limit fixes to specific rule ID(s) or FIX-* ID(s), e.g. --rule MCP002 --rule MCP029 (repeatable or comma-separated).",
+    )
+    p_fix.add_argument(
+        "--list-rules",
+        action="store_true",
+        help="List all supported deterministic auto-fix rules and exit.",
+    )
+    p_fix.add_argument(
+        "--verify",
+        action="store_true",
+        help="Re-scan target after --apply to verify remediated findings clear.",
+    )
+    p_fix.add_argument("--diff", action="store_true", help="Output raw unified diff only (shorthand for --format diff).")
+    p_fix.add_argument("--json", dest="json_output", action="store_true", help="Output JSON report (shorthand for --format json).")
     p_fix.add_argument("--optimize-mcp", action="store_true", help="Also deterministically minify verbose MCP/tool JSON schemas to save context tokens.")
-    p_fix.add_argument("-f", "--format", choices=("text", "json"), default="text")
+    p_fix.add_argument("-f", "--format", choices=("text", "json", "diff"), default="text")
     p_fix.add_argument("-o", "--output", default=None)
 
     # remmap init
@@ -960,8 +985,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.subcommand == "fix":
-        rep = run_fix(args.target, apply=bool(args.apply), optimize_mcp=bool(getattr(args, "optimize_mcp", False)))
-        rendered = json.dumps(rep.to_dict(), indent=2) + "\n" if args.format == "json" else format_fix_text(rep)
+        fmt = "json" if getattr(args, "json_output", False) else ("diff" if getattr(args, "diff", False) else args.format)
+        if getattr(args, "list_rules", False):
+            rendered = json.dumps(list_fixable_rules(), indent=2) + "\n" if fmt == "json" else format_fix_rules_text()
+            _write_output(rendered, args.output)
+            return 0
+        rep = run_fix(
+            args.target,
+            apply=bool(args.apply),
+            optimize_mcp=bool(getattr(args, "optimize_mcp", False)),
+            rules=getattr(args, "rule", None),
+            backup=bool(getattr(args, "backup", True)),
+            verify=bool(getattr(args, "verify", False)),
+        )
+        if fmt == "json":
+            rendered = json.dumps(rep.to_dict(), indent=2) + "\n"
+        elif fmt == "diff":
+            rendered = format_fix_diff(rep)
+        else:
+            rendered = format_fix_text(rep)
         _write_output(rendered, args.output)
         return 2 if rep.errors else 0
 

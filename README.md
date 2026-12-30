@@ -298,7 +298,7 @@ MIT — [remmap.com](https://remmap.com)
 | `remmap scan <path>` | Unified static security scan across MCP, Skills, Models, Traces, APIs, Infra, A2A, Gateways, Guardrails & Snowflake |
 | `remmap optimize <path>` | Audit MCP tool-schema bloat, prompt efficiency, cache prefixes & agent loop bounds (optional `--ai` local proposals) |
 | `remmap runtime` | Measure local RAM/VRAM, audit localhost Ollama/llama.cpp/vLLM (`RNT001`–`RNT004`), and advise safe model fit |
-| `remmap fix [--apply]` | Dry-run by default; preview or apply safe deterministic fixes with atomic `.remmap.bak` backups |
+| `remmap fix [--apply] [--rule ID] [--diff|--json] [--verify]` | Dry-run by default; preview or apply safe deterministic auto-remediations (`--list-rules`, `--no-backup`, atomic writes) |
 | `remmap init` | Detect GitHub or GitLab and write a pinned CI workflow or component include plus a pre-commit entry (`--dry-run`, `--yes`, `--config`); `--integrations` adds the Claude Code hook and MCP server registrations |
 | `remmap badge` | Shields.io endpoint JSON for this repository's own scan, plus README badge snippets |
 | `remmap watch` | Optional AI & agent host event capture (off by default) writing local OCSF 1.3.0 + OTel GenAI JSONL / local syslog for your existing SIEM agent |

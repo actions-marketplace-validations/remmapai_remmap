@@ -1092,10 +1092,59 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["path", "model"],
         },
     },
+    {
+        "name": "preview_fixes",
+        "description": (
+            "Preview safe, deterministic auto-remediation diffs (strictly dry-run; never modifies files). "
+            "Optionally filter by rule IDs (e.g. MCP002, MCP029, CI004, CTR001) or list all supported auto-fix rules."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Local file or directory path to inspect (default: '.').",
+                    "default": ".",
+                },
+                "rules": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional rule IDs or FIX-* IDs to limit fixes (e.g. ['MCP002', 'MCP029']).",
+                },
+                "optimize_mcp": {
+                    "type": "boolean",
+                    "description": "Also preview deterministic MCP tool schema minification (default: false).",
+                    "default": False,
+                },
+                "list_rules": {
+                    "type": "boolean",
+                    "description": "Return the list of supported deterministic auto-fix rules instead of scanning (default: false).",
+                    "default": False,
+                },
+            },
+        },
+    },
 ]
 
 
 def _dispatch_tool(name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    if name == "preview_fixes":
+        from remmap.fixer import list_fixable_rules, run_fix
+
+        if bool(arguments.get("list_rules", False)):
+            return {"rules": list_fixable_rules()}, False
+        target = str(arguments.get("path", ".") or ".").strip()
+        raw_rules = arguments.get("rules")
+        rules_list = [str(r) for r in raw_rules] if isinstance(raw_rules, list) else None
+        rep = run_fix(
+            target,
+            apply=False,
+            optimize_mcp=bool(arguments.get("optimize_mcp", False)),
+            rules=rules_list,
+        )
+        return rep.to_dict(), bool(rep.errors)
+
     if name == "triage_advisory":
         query = str(arguments.get("query", "")).strip()
         if not query:
