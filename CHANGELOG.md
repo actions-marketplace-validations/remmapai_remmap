@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.24.0] - 2026-12-30
+
+### Added
+- **First-class AI Optimization pillar (`OPT001`-`OPT019`)**: deterministic, zero-dependency checks for MCP tool/config bloat, always-loaded instruction and context bloat, missing prompt caching, missing output and agent-loop caps, frontier-model overkill, sequential LLM and embedding calls, unstructured JSON scraping, oversized RAG retrieval, and unbounded tool output. Findings carry pillar optimization metadata, an optimization category, and estimated tokens saved per turn.
+- **Deterministic workload offloading (`OPT017`-`OPT019`)**: flags LLM calls used for deterministic validation, parsing, format conversion, arithmetic, aggregation, static lookup routing, and repeated identical templating turns.
+- **`remmap optimize` impact summary**: quantified token savings plus a Deterministic Offload Score (0-100) and a 3-tier routing recommendation (deterministic code, small/local model, or keep/optimize frontier). Included in text output and as `optimization_summary` in JSON. Also available via `remmap scan --only optimization`.
+- **Optimization auto-fixers**: `remmap fix --rule OPT005,OPT009,OPT010` flips overbroad `alwaysApply: true` in glob-scoped Cursor `.mdc` rules and inserts AST-verified `max_tokens` and agent-loop caps.
+
 ## [0.23.0] - 2026-12-30
 
 ### Added

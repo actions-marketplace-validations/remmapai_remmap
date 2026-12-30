@@ -144,7 +144,7 @@ If `remmap` is not on `PATH`, use a pinned ephemeral launcher:
     "remmap": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["remmap==0.23.0", "mcp"]
+      "args": ["remmap==0.24.0", "mcp"]
     }
   }
 }
@@ -236,7 +236,7 @@ Add RemMap to [pre-commit](https://pre-commit.com) with the hooks defined in [`.
 ```yaml
 repos:
   - repo: https://github.com/remmapai/remmap
-    rev: v0.23.0
+    rev: v0.24.0
     hooks:
       - id: remmap-scan
 ```
@@ -257,13 +257,13 @@ Each hook fails the commit when it reports findings at high severity or above. p
 
 ## GitLab CI/CD
 
-[`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.23.0 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
+[`templates/remmap.yml`](templates/remmap.yml) is a GitLab CI/CD component. It installs a pinned remmap release (0.24.0 by default), scans the project, writes a GitLab Code Quality report (`gl-code-quality-report.json`), and fails the job on findings at or above `fail-on`. Its inputs are `version`, `target`, `fail-on`, `stage`, `image`, `modules`, and `job-name`.
 
 The component is available in the [GitLab CI/CD Catalog](https://gitlab.com/explore/catalog/remmapai/remmap). Add it to `.gitlab-ci.yml`:
 
 ```yaml
 include:
-  - component: gitlab.com/remmapai/remmap/remmap@0.23.0
+  - component: gitlab.com/remmapai/remmap/remmap@0.24.0
 ```
 
 Alternatively, copy [`integrations/ci/gitlab-ci.yml`](integrations/ci/gitlab-ci.yml) into `.gitlab-ci.yml`; it runs the same scan and Code Quality report.
@@ -306,6 +306,17 @@ remmap scan . --rulepack ./my-policy-pack --offline
 ```
 
 See [docs/MODULAR-RULEPACKS-SPEC.md](docs/MODULAR-RULEPACKS-SPEC.md) and [examples/rulepack/](examples/rulepack/) for the full manifest schema, `.remmap.toml` `[rules]` composition syntax, crypto-agile PQC signature fields, and Python plugin SDK.
+
+
+### AI Optimization & Deterministic Workload Offloading
+
+RemMap treats AI security and AI optimization as equal pillars. `remmap optimize <path>` audits MCP schema bloat, always-loaded instruction files, prompt-caching gaps, missing runtime caps, RAG inefficiency, and deterministic workload offloading (`OPT001`-`OPT019`), then prints estimated tokens saved per turn, a Deterministic Offload Score (0-100), and a 3-tier routing recommendation: move deterministic work to code, downgrade lightweight tasks to a small/local model, or keep and optimize frontier calls.
+
+```bash
+remmap optimize .
+remmap scan . --only optimization
+remmap fix --rule OPT005,OPT009,OPT010 --dry-run
+```
 
 ## License
 
