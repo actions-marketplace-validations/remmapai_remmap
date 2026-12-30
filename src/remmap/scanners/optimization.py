@@ -29,7 +29,7 @@ _FENCE = chr(96) * 3
 
 _SCANNABLE_SUFFIXES: frozenset[str] = frozenset({
     ".py", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
-    ".json", ".jsonl", ".yaml", ".yml", ".md", ".mdc", ".txt",
+    ".go", ".rs", ".java", ".kt", ".cs", ".json", ".jsonl", ".yaml", ".yml", ".md", ".mdc", ".txt",
 })
 
 _INSTRUCTION_FILENAMES: frozenset[str] = frozenset({
@@ -1461,7 +1461,7 @@ def _scan_ts_js_file(rel: str, text: str) -> list[Finding]:
 
     for fm in re.finditer(r"\b(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^)]*\)\s*\{", cleaned):
         fname = fm.group(1)
-        if not _LIGHTWEIGHT_FUNC_RE.search(fname):
+        if not _is_lightweight_func_name(fname):
             continue
         body = _extract_balanced_braces(cleaned, cleaned.find("{", fm.start()))
         mm = re.search(r"""\bmodel\s*:\s*["']([^"']+)["']""", body)
@@ -1484,6 +1484,468 @@ def _scan_ts_js_file(rel: str, text: str) -> list[Finding]:
                     ),
                 )
             )
+
+
+    if _TS_LLM_CALL_RE.search(cleaned):
+        for wm in re.finditer(r"\bwhile\s*\(\s*true\s*\)\s*\{", cleaned):
+            body = _extract_balanced_braces(cleaned, cleaned.find("{", wm.start()))
+            if _TS_LLM_CALL_RE.search(body) and not _POLYGLOT_LOOP_BOUND_RE.search(body):
+                findings.append(
+                    make_finding(
+                        "OPT010",
+                        target=rel,
+                        line=_line_of_offset(cleaned, wm.start()),
+                        message="Unbounded TS/JS 'while (true)' loop invokes an LLM API without an explicit max-iteration cap.",
+                        evidence="while (true) { ... LLM call ... }",
+                        metadata=_opt_metadata("agent-loops", 4000),
+                    )
+                )
+        for rm in re.finditer(r"\bfor\s*\([^)]+\)\s*\{", cleaned):
+            body = _extract_balanced_braces(cleaned, cleaned.find("{", rm.start()))
+            if _TS_LLM_CALL_RE.search(body) and "await " in body and "Promise.all" not in body:
+                findings.append(
+                    make_finding(
+                        "OPT012",
+                        target=rel,
+                        line=_line_of_offset(cleaned, rm.start()),
+                        message="Sequential 'await' LLM call inside TS/JS loop; batch concurrently with Promise.all.",
+                        evidence="for (...) { await LLM }",
+                        metadata=_opt_metadata("concurrency", 600),
+                    )
+                )
+        prompts = _extract_polyglot_prompts(cleaned)
+        if prompts:
+            findings.extend(_check_prompt_offload_texts(rel, cleaned, prompts, default_line=1))
+
+    return findings
+
+_POLYGLOT_LOOP_BOUND_RE = re.compile(
+    r"\b(?:max_?iter\w*|max_?steps?|max_?turns?|max_?loops?|max_?retries|budget)\b"
+    r"|\b(?:step|steps|iter|iters|turn|turns|count|attempts?)\s*(?:>=?|<=?|==)\s*\d+",
+    re.I,
+)
+
+_QUOTED_PROMPT_STR_RE = re.compile(
+    r'"([^"\n]{20,1200})"|`([^`]{20,1200})`',
+    re.DOTALL,
+)
+
+
+def _is_lightweight_func_name(name: str) -> bool:
+    snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower()
+    return bool(_LIGHTWEIGHT_FUNC_RE.search(snake))
+
+
+def _extract_polyglot_prompts(cleaned: str) -> list[str]:
+    prompts: list[str] = []
+    for m in _QUOTED_PROMPT_STR_RE.finditer(cleaned):
+        val = m.group(1) if m.group(1) is not None else m.group(2)
+        if val:
+            prompts.append(val)
+    return prompts
+
+
+def _scan_go_file(rel: str, text: str) -> list[Finding]:
+    """Polyglot AI optimization & deterministic-offload checks for Go (.go)."""
+    findings: list[Finding] = []
+    cleaned = _strip_js_comments(text)
+
+    if any(tok in cleaned for tok in ("mcp-go", "mcp.WithDescription", "mcp.NewTool")):
+        for m in re.finditer(r'mcp\.WithDescription\s*\(\s*"([^"]+)"\s*\)', cleaned):
+            body = m.group(1)
+            if len(body) > 500:
+                findings.append(
+                    make_finding(
+                        "OPT001",
+                        target=rel,
+                        line=_line_of_offset(cleaned, m.start()),
+                        message=f"Go MCP tool description in {rel} is {len(body)} chars (exceeds 500-char budget).",
+                        evidence=f"mcp.WithDescription length={len(body)} chars",
+                        metadata=_opt_metadata("mcp-bloat", max(1, (len(body) - 250) // 4)),
+                    )
+                )
+
+    go_llm_re = re.compile(
+        r"\b(?:Chat\.Completions\.New|Responses\.New|Messages\.New|CreateChatCompletion)\s*\(",
+    )
+    has_llm = bool(go_llm_re.search(cleaned))
+
+    for m in go_llm_re.finditer(cleaned):
+        lineno = _line_of_offset(cleaned, m.start())
+        brace_idx = cleaned.find("{", m.start())
+        block = _extract_balanced_braces(cleaned, brace_idx) if brace_idx != -1 and brace_idx - m.start() < 200 else cleaned[m.start():m.start() + 600]
+        if not re.search(r"\b(?:MaxTokens|MaxCompletionTokens|MaxOutputTokens)\b", block):
+            findings.append(
+                make_finding(
+                    "OPT009",
+                    target=rel,
+                    line=lineno,
+                    message="Go LLM API call omits MaxTokens / MaxCompletionTokens / MaxOutputTokens cap.",
+                    evidence=m.group(0).strip(),
+                    metadata=_opt_metadata("runtime-caps", 1024),
+                )
+            )
+        if "Messages.New" in m.group(0):
+            sys_m = re.search(r'System\s*:[\s\S]{0,120}"([^"]{2001,})"', block)
+            if sys_m and "CacheControl" not in block:
+                saved = max(300, int((len(sys_m.group(1)) // 4) * 0.8))
+                findings.append(
+                    make_finding(
+                        "OPT008",
+                        target=rel,
+                        line=lineno,
+                        message="Go Anthropic Messages.New passes a large static system prompt (>2,000 chars) without CacheControl.",
+                        evidence="Messages.New missing CacheControl",
+                        metadata=_opt_metadata("prompt-caching", saved),
+                    )
+                )
+
+    if has_llm:
+        for fm in re.finditer(r"\bfunc\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\([^)]*\)[^{]*\{", cleaned):
+            fname = fm.group(1)
+            if not _is_lightweight_func_name(fname):
+                continue
+            body = _extract_balanced_braces(cleaned, cleaned.find("{", fm.start()))
+            mm = re.search(r'\bModel\s*:\s*(?:[A-Za-z0-9_.]+\.)?["`]?([A-Za-z0-9._-]+)["`]?', body)
+            if mm and _FRONTIER_MODEL_RE.search(mm.group(1)):
+                findings.append(
+                    make_finding(
+                        "OPT011",
+                        target=rel,
+                        line=_line_of_offset(cleaned, fm.start()),
+                        message=f"Lightweight Go function '{fname}' hardcodes frontier model '{mm.group(1)}'; downgrade to a small/local model.",
+                        evidence=f"func {fname}: Model={mm.group(1)}",
+                        metadata=_opt_metadata("model-routing", 1500, offload_tier="tier2_small_model", extra={"function": fname, "model": mm.group(1)}),
+                    )
+                )
+
+        for lm in re.finditer(r"\bfor\s*\{", cleaned):
+            body = _extract_balanced_braces(cleaned, cleaned.find("{", lm.start()))
+            if go_llm_re.search(body) and not _POLYGLOT_LOOP_BOUND_RE.search(body):
+                findings.append(
+                    make_finding(
+                        "OPT010",
+                        target=rel,
+                        line=_line_of_offset(cleaned, lm.start()),
+                        message="Unbounded Go 'for {}' loop invokes an LLM API without an explicit max-iteration or token-budget cap.",
+                        evidence="for { ... LLM call ... }",
+                        metadata=_opt_metadata("agent-loops", 4000),
+                    )
+                )
+
+        for rm in re.finditer(r"\bfor\s+[^\n{]*\brange\b[^\n{]*\{", cleaned):
+            body = _extract_balanced_braces(cleaned, cleaned.find("{", rm.start()))
+            if go_llm_re.search(body) and not re.search(r"\b(?:errgroup|WaitGroup|go\s+func)\b", body):
+                findings.append(
+                    make_finding(
+                        "OPT012",
+                        target=rel,
+                        line=_line_of_offset(cleaned, rm.start()),
+                        message="Sequential Go LLM call inside 'for ... range' loop; parallelize with errgroup or bounded goroutine workers.",
+                        evidence="for ... range { LLM call }",
+                        metadata=_opt_metadata("concurrency", 600),
+                    )
+                )
+
+        prompts = _extract_polyglot_prompts(cleaned)
+        if prompts:
+            findings.extend(_check_prompt_offload_texts(rel, cleaned, prompts, default_line=1))
+
+    return findings
+
+
+def _scan_rust_file(rel: str, text: str) -> list[Finding]:
+    """Polyglot AI optimization & deterministic-offload checks for Rust (.rs)."""
+    findings: list[Finding] = []
+    cleaned = _strip_js_comments(text)
+
+    if any(tok in cleaned for tok in ("rmcp", "#[tool")):
+        for m in re.finditer(r'description\s*=\s*"([^"]+)"', cleaned):
+            body = m.group(1)
+            if len(body) > 500:
+                findings.append(
+                    make_finding(
+                        "OPT001",
+                        target=rel,
+                        line=_line_of_offset(cleaned, m.start()),
+                        message=f"Rust MCP tool description in {rel} is {len(body)} chars (exceeds 500-char budget).",
+                        evidence=f"#[tool(description=...)] length={len(body)} chars",
+                        metadata=_opt_metadata("mcp-bloat", max(1, (len(body) - 250) // 4)),
+                    )
+                )
+
+    rs_builder_re = re.compile(
+        r"\b(?:CreateChatCompletionRequestArgs::default\s*\(|messages\s*\(\s*\)\.create\s*\(\s*\{|chat\s*\(\s*\)\.create\s*\(\s*\{)",
+    )
+    rs_call_re = re.compile(
+        r"\b(?:chat\s*\(\s*\)\.create|messages\s*\(\s*\)\.create|\.prompt\s*\(|\.completion\s*\()",
+    )
+    has_llm = bool(rs_builder_re.search(cleaned) or (any(k in cleaned for k in ("async_openai", "rig::", "anthropic")) and rs_call_re.search(cleaned)))
+
+    for m in rs_builder_re.finditer(cleaned):
+        lineno = _line_of_offset(cleaned, m.start())
+        semi = cleaned.find(";", m.start())
+        stmt = cleaned[m.start():semi + 1] if semi != -1 else cleaned[m.start():m.start() + 600]
+        if not re.search(r"\b(?:max_tokens|max_completion_tokens|max_output_tokens)\b", stmt):
+            findings.append(
+                make_finding(
+                    "OPT009",
+                    target=rel,
+                    line=lineno,
+                    message="Rust LLM request builder omits max_tokens / max_completion_tokens cap.",
+                    evidence=m.group(0).strip(),
+                    metadata=_opt_metadata("runtime-caps", 1024),
+                )
+            )
+
+    if has_llm:
+        for fm in re.finditer(r"\b(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(][^{]*\{", cleaned):
+            fname = fm.group(1)
+            if not _is_lightweight_func_name(fname):
+                continue
+            body = _extract_balanced_braces(cleaned, cleaned.find("{", fm.start()))
+            mm = re.search(r'\.model\s*\(\s*"([^"]+)"\s*\)|model\s*:\s*"([^"]+)"', body)
+            model_name = (mm.group(1) or mm.group(2)) if mm else ""
+            if model_name and _FRONTIER_MODEL_RE.search(model_name):
+                findings.append(
+                    make_finding(
+                        "OPT011",
+                        target=rel,
+                        line=_line_of_offset(cleaned, fm.start()),
+                        message=f"Lightweight Rust function '{fname}' hardcodes frontier model '{model_name}'; downgrade to a small/local model.",
+                        evidence=f"fn {fname}: model='{model_name}'",
+                        metadata=_opt_metadata("model-routing", 1500, offload_tier="tier2_small_model", extra={"function": fname, "model": model_name}),
+                    )
+                )
+
+        for lm in re.finditer(r"\bloop\s*\{", cleaned):
+            body = _extract_balanced_braces(cleaned, cleaned.find("{", lm.start()))
+            if rs_call_re.search(body) and not _POLYGLOT_LOOP_BOUND_RE.search(body):
+                findings.append(
+                    make_finding(
+                        "OPT010",
+                        target=rel,
+                        line=_line_of_offset(cleaned, lm.start()),
+                        message="Unbounded Rust 'loop {}' invokes an LLM API without an explicit max-iteration or token-budget cap.",
+                        evidence="loop { ... LLM call ... }",
+                        metadata=_opt_metadata("agent-loops", 4000),
+                    )
+                )
+
+        for rm in re.finditer(r"\bfor\s+[^\n{]+\bin\b[^\n{]+\{", cleaned):
+            body = _extract_balanced_braces(cleaned, cleaned.find("{", rm.start()))
+            if rs_call_re.search(body) and ".await" in body and not re.search(r"\b(?:join_all|try_join_all|buffer_unordered|tokio::spawn)\b", body):
+                findings.append(
+                    make_finding(
+                        "OPT012",
+                        target=rel,
+                        line=_line_of_offset(cleaned, rm.start()),
+                        message="Sequential '.await' LLM call inside Rust 'for ... in' loop; use futures::future::join_all or buffer_unordered.",
+                        evidence="for ... in { LLM.await }",
+                        metadata=_opt_metadata("concurrency", 600),
+                    )
+                )
+
+        prompts = _extract_polyglot_prompts(cleaned)
+        if prompts:
+            findings.extend(_check_prompt_offload_texts(rel, cleaned, prompts, default_line=1))
+
+    return findings
+
+
+def _scan_java_kotlin_file(rel: str, text: str) -> list[Finding]:
+    """Polyglot AI optimization & deterministic-offload checks for Java/Kotlin (.java, .kt)."""
+    findings: list[Finding] = []
+    cleaned = _strip_js_comments(text)
+
+    if not any(
+        tok in cleaned
+        for tok in (
+            "springframework.ai",
+            "langchain4j",
+            "OpenAiChatOptions",
+            "AnthropicChatOptions",
+            "OpenAiChatModel",
+            "AnthropicChatModel",
+            "ChatClient",
+            "ChatLanguageModel",
+        )
+    ):
+        return findings
+
+    builder_re = re.compile(
+        r"\b(?:OpenAiChatOptions|AnthropicChatOptions|OpenAiChatModel|AnthropicChatModel)\.builder\s*\(\s*\)",
+    )
+    llm_call_re = re.compile(r"\b(?:chatClient|chatModel|model)\s*\.(?:prompt|call|chat|generate)\s*\(")
+
+    for m in builder_re.finditer(cleaned):
+        lineno = _line_of_offset(cleaned, m.start())
+        end_idx = cleaned.find(".build()", m.start())
+        stmt = cleaned[m.start():end_idx + 8] if end_idx != -1 else cleaned[m.start():m.start() + 600]
+        if not re.search(r"\b(?:maxTokens|withMaxTokens|maxCompletionTokens|maxOutputTokens)\b", stmt):
+            findings.append(
+                make_finding(
+                    "OPT009",
+                    target=rel,
+                    line=lineno,
+                    message="Java/Kotlin LLM options/model builder omits maxTokens / maxCompletionTokens cap.",
+                    evidence=m.group(0).strip(),
+                    metadata=_opt_metadata("runtime-caps", 1024),
+                )
+            )
+
+    for fm in re.finditer(
+        r"(?:\bfun\s+|\b(?:public|private|protected)\s+(?:static\s+)?[A-Za-z0-9_<>,?\s]+\s+)([A-Za-z_][A-Za-z0-9_]*)\s*\([^)]*\)[^{]*\{",
+        cleaned,
+    ):
+        fname = fm.group(1)
+        if not _is_lightweight_func_name(fname):
+            continue
+        body = _extract_balanced_braces(cleaned, cleaned.find("{", fm.start()))
+        mm = re.search(r'(?:model|modelName|withModel)\s*\(\s*"([^"]+)"\s*\)', body)
+        if mm and _FRONTIER_MODEL_RE.search(mm.group(1)):
+            findings.append(
+                make_finding(
+                    "OPT011",
+                    target=rel,
+                    line=_line_of_offset(cleaned, fm.start()),
+                    message=f"Lightweight method '{fname}' hardcodes frontier model '{mm.group(1)}'; downgrade to a small/local model.",
+                    evidence=f"{fname}: model='{mm.group(1)}'",
+                    metadata=_opt_metadata("model-routing", 1500, offload_tier="tier2_small_model", extra={"function": fname, "model": mm.group(1)}),
+                )
+            )
+
+    for wm in re.finditer(r"\bwhile\s*\(\s*true\s*\)\s*\{", cleaned):
+        body = _extract_balanced_braces(cleaned, cleaned.find("{", wm.start()))
+        if llm_call_re.search(body) and not _POLYGLOT_LOOP_BOUND_RE.search(body):
+            findings.append(
+                make_finding(
+                    "OPT010",
+                    target=rel,
+                    line=_line_of_offset(cleaned, wm.start()),
+                    message="Unbounded Java/Kotlin 'while (true)' loop invokes an LLM API without an explicit max-iteration cap.",
+                    evidence="while (true) { ... LLM call ... }",
+                    metadata=_opt_metadata("agent-loops", 4000),
+                )
+            )
+
+    for rm in re.finditer(r"\bfor\s*\([^)]+\)\s*\{", cleaned):
+        body = _extract_balanced_braces(cleaned, cleaned.find("{", rm.start()))
+        if llm_call_re.search(body) and not re.search(r"\b(?:CompletableFuture|parallelStream|coroutineScope|async\s*\{)\b", body):
+            findings.append(
+                make_finding(
+                    "OPT012",
+                    target=rel,
+                    line=_line_of_offset(cleaned, rm.start()),
+                    message="Sequential LLM call inside Java/Kotlin 'for' loop; parallelize with CompletableFuture or Kotlin coroutines.",
+                    evidence="for (...) { LLM call }",
+                    metadata=_opt_metadata("concurrency", 600),
+                )
+            )
+
+    prompts = _extract_polyglot_prompts(cleaned)
+    if prompts:
+        findings.extend(_check_prompt_offload_texts(rel, cleaned, prompts, default_line=1))
+
+    return findings
+
+
+def _scan_csharp_file(rel: str, text: str) -> list[Finding]:
+    """Polyglot AI optimization & deterministic-offload checks for C#/.NET (.cs)."""
+    findings: list[Finding] = []
+    cleaned = _strip_js_comments(text)
+
+    if not any(
+        tok in cleaned
+        for tok in (
+            "SemanticKernel",
+            "Microsoft.Extensions.AI",
+            "OpenAI.Chat",
+            "IChatClient",
+            "OpenAIPromptExecutionSettings",
+            "ChatCompletionOptions",
+            "GetChatMessageContentAsync",
+            "CompleteChatAsync",
+            "GetResponseAsync",
+        )
+    ):
+        return findings
+
+    opts_re = re.compile(
+        r"\bnew\s+(?:OpenAIPromptExecutionSettings|ChatCompletionOptions|ChatOptions)\s*(?:\(\s*\))?\s*\{",
+    )
+    cs_call_re = re.compile(
+        r"\b(?:GetChatMessageContentAsync|CompleteChatAsync|GetResponseAsync|InvokePromptAsync)\s*\(",
+    )
+
+    for m in opts_re.finditer(cleaned):
+        lineno = _line_of_offset(cleaned, m.start())
+        brace_idx = cleaned.find("{", m.start())
+        block = _extract_balanced_braces(cleaned, brace_idx)
+        if not re.search(r"\b(?:MaxTokens|MaxOutputTokenCount|MaxCompletionTokens)\b", block):
+            findings.append(
+                make_finding(
+                    "OPT009",
+                    target=rel,
+                    line=lineno,
+                    message="C#/.NET LLM options object omits MaxTokens / MaxOutputTokenCount cap.",
+                    evidence=m.group(0).strip(),
+                    metadata=_opt_metadata("runtime-caps", 1024),
+                )
+            )
+
+    for fm in re.finditer(
+        r"\b(?:public|private|internal|protected)\s+(?:static\s+)?(?:async\s+)?[A-Za-z0-9_<>,?\s]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^)]*\)\s*\{",
+        cleaned,
+    ):
+        fname = fm.group(1)
+        if not _is_lightweight_func_name(fname):
+            continue
+        body = _extract_balanced_braces(cleaned, cleaned.find("{", fm.start()))
+        mm = re.search(r'(?:ModelId|model)\s*[:=]\s*"([^"]+)"', body)
+        if mm and _FRONTIER_MODEL_RE.search(mm.group(1)):
+            findings.append(
+                make_finding(
+                    "OPT011",
+                    target=rel,
+                    line=_line_of_offset(cleaned, fm.start()),
+                    message=f"Lightweight C# method '{fname}' hardcodes frontier model '{mm.group(1)}'; downgrade to a small/local model.",
+                    evidence=f"{fname}: ModelId='{mm.group(1)}'",
+                    metadata=_opt_metadata("model-routing", 1500, offload_tier="tier2_small_model", extra={"function": fname, "model": mm.group(1)}),
+                )
+            )
+
+    for wm in re.finditer(r"\bwhile\s*\(\s*true\s*\)\s*\{", cleaned):
+        body = _extract_balanced_braces(cleaned, cleaned.find("{", wm.start()))
+        if cs_call_re.search(body) and not _POLYGLOT_LOOP_BOUND_RE.search(body):
+            findings.append(
+                make_finding(
+                    "OPT010",
+                    target=rel,
+                    line=_line_of_offset(cleaned, wm.start()),
+                    message="Unbounded C# 'while (true)' loop invokes an LLM API without an explicit max-iteration cap.",
+                    evidence="while (true) { ... LLM call ... }",
+                    metadata=_opt_metadata("agent-loops", 4000),
+                )
+            )
+
+    for rm in re.finditer(r"\b(?:foreach|for)\s*\([^)]+\)\s*\{", cleaned):
+        body = _extract_balanced_braces(cleaned, cleaned.find("{", rm.start()))
+        if cs_call_re.search(body) and "await " in body and not re.search(r"\b(?:Task\.WhenAll|Parallel\.ForEachAsync)\b", body):
+            findings.append(
+                make_finding(
+                    "OPT012",
+                    target=rel,
+                    line=_line_of_offset(cleaned, rm.start()),
+                    message="Sequential 'await' LLM call inside C# loop; parallelize with Task.WhenAll or Parallel.ForEachAsync.",
+                    evidence="foreach/for { await LLM }",
+                    metadata=_opt_metadata("concurrency", 600),
+                )
+            )
+
+    prompts = _extract_polyglot_prompts(cleaned)
+    if prompts:
+        findings.extend(_check_prompt_offload_texts(rel, cleaned, prompts, default_line=1))
 
     return findings
 
@@ -1524,6 +1986,14 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
             findings.extend(_scan_python_file(rel, text))
         elif suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
             findings.extend(_scan_ts_js_file(rel, text))
+        elif suffix == ".go":
+            findings.extend(_scan_go_file(rel, text))
+        elif suffix == ".rs":
+            findings.extend(_scan_rust_file(rel, text))
+        elif suffix in (".java", ".kt"):
+            findings.extend(_scan_java_kotlin_file(rel, text))
+        elif suffix == ".cs":
+            findings.extend(_scan_csharp_file(rel, text))
         elif suffix == ".jsonl":
             findings.extend(_scan_jsonl_trace(rel, text))
 

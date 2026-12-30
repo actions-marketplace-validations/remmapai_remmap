@@ -47,7 +47,7 @@ _HTTP_TRANSPORT_RE = re.compile(
 )
 
 _ALL_HOSTS = {"", "0.0.0.0", "::", "[::]", "0:0:0:0:0:0:0:0"}
-_HOST_NAME_RE = re.compile(r"(?:^|\.)(?:host|hostname|bind|bindhost|bind_host|address|listenhost|listen_host)$", re.I)
+_HOST_NAME_RE = re.compile(r"(?:^|\.)(?:defaultHost|default_host|host|hostname|bind|bindhost|bind_host|address|listenhost|listen_host)$", re.I)
 
 _AUTH_RE = re.compile(
     r"requireBearerAuth|bearerAuth|ProxyOAuthServerProvider|mcpAuthRouter|verifyAccessToken|express-jwt|passport"
@@ -251,6 +251,42 @@ def _classify_variable(code: str, var: str, depth: int) -> str:
         if not rhs:
             continue
         results.add(_classify_host_expr(code, rhs, depth))
+    # JS/TS object literal property lookup: e.g. HTTP_SERVER_CONFIG = { defaultHost: "0.0.0.0" }
+    if not results and "." in var:
+        obj_name, prop_name = var.split(".", 1)
+        obj_m = re.search(r"(?<![\w$.])" + re.escape(obj_name) + r"\s*=\s*\{", code)
+        if obj_m:
+            open_brace = code.index("{", obj_m.start())
+            close_brace = _matching(code, open_brace)
+            obj_body = code[open_brace + 1 : close_brace]
+            for pm in re.finditer(r"(?<![\w$])" + re.escape(prop_name) + r"\s*:\s*", obj_body):
+                pstart = pm.end()
+                pend = pstart
+                pd = 0
+                pq = None
+                while pend < len(obj_body):
+                    ch = obj_body[pend]
+                    if pq:
+                        if ch == pq:
+                            pq = None
+                    elif ch in ("'", '"', chr(96)):
+                        pq = ch
+                    elif ch in "([{":
+                        pd += 1
+                    elif ch in ")]}":
+                        if pd == 0:
+                            break
+                        pd -= 1
+                    elif pd == 0 and ch in ",;\n":
+                        break
+                    pend += 1
+                prhs = obj_body[pstart:pend].strip()
+                if prhs:
+                    results.add(_classify_host_expr(code, prhs, depth))
+    if not results and _HOST_NAME_RE.search(var):
+        prop_only = var.rsplit(".", 1)[-1]
+        for pm in re.finditer(r"(?<![\w$])" + re.escape(prop_only) + r"\s*:\s*(['\"\x60])([^'\"\x60]*)\1", code):
+            results.add("all" if pm.group(2).strip() in _ALL_HOSTS else "local")
     # Python keyword default: def f(host: str = '0.0.0.0') handled by assignment pattern above.
     if not results:
         # Parameter without a default that is never assigned: caller decides; unknown.
@@ -347,43 +383,271 @@ def _has_required_auth(code: str) -> bool:
     return bool(_AUTH_RE.search(code))
 
 
+_MCP_TOOL_MARKER_RE = re.compile(
+    r"@modelcontextprotocol/|modelcontextprotocol|\bMcpServer\b|\bFastMCP\b|mcp\.server|"
+    r"\bCallToolRequestSchema\b|\bserver\.tool\s*\(|\bmcp\.tool\s*\(|\bregisterTool\s*\(",
+)
+
+_JS_SPAWN_RE = re.compile(
+    r"\b(?:child_process\.)?(?:spawn|spawnSync|execFile|execFileSync)\s*\(",
+)
+_PY_SUBPROCESS_RE = re.compile(
+    r"\bsubprocess\.(?:run|Popen|check_output|check_call|call)\s*\(",
+)
+_OPTION_GUARD_RE = re.compile(
+    r"startsWith\s*\(\s*['\"]-|startswith\s*\(\s*['\"]-|\bvalidateProvider|\ballowlist\b|\ballowed_?args\b",
+    re.I,
+)
+
+_JS_PATH_JOIN_RE = re.compile(r"\b(?:path\.)?join\s*\(")
+_JS_WRITE_SINK_RE = re.compile(
+    r"\b(?:writeFile|writeFileSync|createWriteStream|Bun\.write|fs\.open|fs\.promises\.writeFile|fsp\.writeFile)\s*\(",
+)
+_JS_PATH_GUARD_RE = re.compile(
+    r"\b(?:path\.)?basename\s*\(|"
+    r"(?:path\.)?resolve\s*\([^)]*\)[\s\S]{0,240}\.startsWith\s*\(|"
+    r"\.startsWith\s*\([^)]*(?:path\.sep|resolved|baseDir|savePath|safeDir)|"
+    r"\b(?:path\.)?relative\s*\([^)]*\)[\s\S]{0,160}\.\.|"
+    r"includes\s*\(\s*['\"]\.\.['\"]\s*\)|"
+    r"\.replace\s*\(\s*/\[\^a-zA-Z0-9",
+    re.I,
+)
+
+_PY_PATH_JOIN_RE = re.compile(r"\bos\.path\.join\s*\(|\bPath\s*\([^)]+\)\s*/\s*([A-Za-z_][\w.]*)")
+_PY_WRITE_SINK_RE = re.compile(
+    r"\bopen\s*\([^)]*,\s*['\"][wa][bt]?['\"]|\.(?:write_bytes|write_text)\s*\(",
+)
+_PY_PATH_GUARD_RE = re.compile(
+    r"\bos\.path\.basename\s*\(|\.is_relative_to\s*\(|\bos\.path\.commonpath\s*\(|"
+    r"(?:resolve|realpath)\s*\([^)]*\)[\s\S]{0,200}\.startswith\s*\(|"
+    r"['\"]\.\.['\"]\s+in\b",
+    re.I,
+)
+
+
+def _is_static_literal(expr: str) -> bool:
+    s = expr.strip()
+    if not s:
+        return True
+    if _literal(s) is not None:
+        return True
+    if s.startswith(chr(96)) and s.endswith(chr(96)) and ("$" + "{") not in s:
+        return True
+    return False
+
+
+def _find_spawn_option_injection(code: str, text: str, suffix: str, rel: str) -> list[Finding]:
+    """MCP030: Detect dynamic tool input passed to spawn/execFile/subprocess without '--'."""
+    findings: list[Finding] = []
+    lines = text.splitlines()
+
+    if suffix != ".py":
+        for m in _JS_SPAWN_RE.finditer(code):
+            open_idx = code.index("(", m.start())
+            close_idx = _matching(code, open_idx)
+            args = _split_args(code[open_idx + 1 : close_idx])
+            if len(args) < 2:
+                continue
+            argv_expr = args[1].strip()
+            if not (argv_expr.startswith("[") and argv_expr.endswith("]")):
+                continue
+            elems = _split_args(argv_expr[1:-1])
+            if not elems:
+                continue
+            seen_separator = False
+            dynamic_elems: list[str] = []
+            for el in elems:
+                lit = _literal(el)
+                if lit == "--":
+                    seen_separator = True
+                    continue
+                if seen_separator:
+                    continue
+                if not _is_static_literal(el):
+                    dynamic_elems.append(el.strip())
+            if not dynamic_elems:
+                continue
+            ctx_start = max(0, m.start() - 600)
+            ctx = code[ctx_start : close_idx + 80]
+            if _OPTION_GUARD_RE.search(ctx):
+                continue
+            lineno = _line_of(code, m.start())
+            snippet = lines[lineno - 1].strip()[:240] if 0 < lineno <= len(lines) else ""
+            findings.append(
+                make_finding(
+                    "MCP030",
+                    rel,
+                    f"MCP tool passes dynamic argument ({dynamic_elems[0][:60]}) to subprocess argv without a '--' end-of-options separator.",
+                    line=lineno,
+                    evidence=snippet,
+                    severity=Severity.HIGH,
+                )
+            )
+    else:
+        for m in _PY_SUBPROCESS_RE.finditer(code):
+            open_idx = code.index("(", m.start())
+            close_idx = _matching(code, open_idx)
+            args = _split_args(code[open_idx + 1 : close_idx])
+            if not args:
+                continue
+            argv_expr = args[0].strip()
+            if not (argv_expr.startswith("[") and argv_expr.endswith("]")):
+                continue
+            elems = _split_args(argv_expr[1:-1])
+            if len(elems) < 2:
+                continue
+            seen_separator = False
+            dynamic_elems = []
+            for el in elems[1:]:
+                lit = _literal(el)
+                if lit == "--":
+                    seen_separator = True
+                    continue
+                if seen_separator:
+                    continue
+                if not _is_static_literal(el):
+                    dynamic_elems.append(el.strip())
+            if not dynamic_elems:
+                continue
+            ctx_start = max(0, m.start() - 600)
+            ctx = code[ctx_start : close_idx + 80]
+            if _OPTION_GUARD_RE.search(ctx):
+                continue
+            lineno = _line_of(code, m.start())
+            snippet = lines[lineno - 1].strip()[:240] if 0 < lineno <= len(lines) else ""
+            findings.append(
+                make_finding(
+                    "MCP030",
+                    rel,
+                    f"MCP tool passes dynamic argument ({dynamic_elems[0][:60]}) to subprocess argv without a '--' end-of-options separator.",
+                    line=lineno,
+                    evidence=snippet,
+                    severity=Severity.HIGH,
+                )
+            )
+
+    return findings
+
+
+def _find_file_write_path_traversal(code: str, text: str, suffix: str, rel: str) -> list[Finding]:
+    """MCP031: Detect MCP tool file-write path traversal via unguarded path.join / os.path.join."""
+    findings: list[Finding] = []
+    lines = text.splitlines()
+
+    if suffix != ".py":
+        for m in _JS_PATH_JOIN_RE.finditer(code):
+            open_idx = code.index("(", m.start())
+            close_idx = _matching(code, open_idx)
+            args = _split_args(code[open_idx + 1 : close_idx])
+            if len(args) < 2:
+                continue
+            dyn_segs = [a.strip() for a in args[1:] if not _is_static_literal(a)]
+            if not dyn_segs:
+                continue
+            if all(re.search(r"\bbasename\s*\(|\.replace\s*\(\s*/\[\^a-zA-Z0-9", seg) for seg in dyn_segs):
+                continue
+            win_start = max(0, m.start() - 500)
+            win_end = min(len(code), close_idx + 1200)
+            window = code[win_start:win_end]
+            if not _JS_WRITE_SINK_RE.search(window):
+                continue
+            if _JS_PATH_GUARD_RE.search(window):
+                continue
+            lineno = _line_of(code, m.start())
+            snippet = lines[lineno - 1].strip()[:240] if 0 < lineno <= len(lines) else ""
+            findings.append(
+                make_finding(
+                    "MCP031",
+                    rel,
+                    f"MCP tool joins dynamic path segment ({dyn_segs[0][:60]}) and writes to disk without basename sanitization or resolved-path containment.",
+                    line=lineno,
+                    evidence=snippet,
+                    severity=Severity.HIGH,
+                )
+            )
+            break
+    else:
+        for m in _PY_PATH_JOIN_RE.finditer(code):
+            if m.group(0).startswith("os.path.join"):
+                open_idx = code.index("(", m.start())
+                close_idx = _matching(code, open_idx)
+                args = _split_args(code[open_idx + 1 : close_idx])
+                if len(args) < 2:
+                    continue
+                dyn_segs = [a.strip() for a in args[1:] if not _is_static_literal(a)]
+                if not dyn_segs:
+                    continue
+                if all("basename(" in seg for seg in dyn_segs):
+                    continue
+                seg_label = dyn_segs[0][:60]
+                end_pos = close_idx
+            else:
+                seg_label = (m.group(1) or "filename")[:60]
+                end_pos = m.end()
+            win_start = max(0, m.start() - 500)
+            win_end = min(len(code), end_pos + 1200)
+            window = code[win_start:win_end]
+            if not _PY_WRITE_SINK_RE.search(window):
+                continue
+            if _PY_PATH_GUARD_RE.search(window):
+                continue
+            lineno = _line_of(code, m.start())
+            snippet = lines[lineno - 1].strip()[:240] if 0 < lineno <= len(lines) else ""
+            findings.append(
+                make_finding(
+                    "MCP031",
+                    rel,
+                    f"MCP tool joins dynamic path segment ({seg_label}) and writes to disk without basename sanitization or resolved-path containment.",
+                    line=lineno,
+                    evidence=snippet,
+                    severity=Severity.HIGH,
+                )
+            )
+            break
+
+    return findings
+
+
 def analyze_source(path: Path, text: str, rel: str) -> list[Finding]:
     suffix = path.suffix.lower()
-    if not _MCP_MARKER_RE.search(text) or not _HTTP_TRANSPORT_RE.search(text):
+    if not _MCP_TOOL_MARKER_RE.search(text):
         return []
     code = _strip_comments(text, suffix)
-    hits = find_all_interface_binds(code, suffix)
-    if not hits:
-        return []
-    auth = _has_required_auth(code)
-    host_check = bool(_HOST_ORIGIN_CHECK_RE.search(code))
-    if auth and host_check:
-        return []
-    offset, what = min(hits, key=lambda h: h[0])
-    line = _line_of(code, offset)
-    reasons = []
-    if not auth:
-        reasons.append("no authentication is required")
-    if not host_check:
-        reasons.append("Host/Origin headers are not validated (DNS rebinding)")
-    shown = {"default all interfaces": "a default of all interfaces", "no host (all interfaces)": "no host is given, so every interface"}.get(what, what)
-    msg = (
-        f"HTTP MCP server binds to all network interfaces ({shown}) and "
-        + " and ".join(reasons)
-        + "."
-    )
-    lines = text.splitlines()
-    snippet = lines[line - 1].strip()[:240] if 0 < line <= len(lines) else ""
-    return [
-        make_finding(
-            RULE_ID,
-            rel,
-            msg,
-            line=line,
-            evidence=snippet,
-            severity=Severity.HIGH if not auth else Severity.MEDIUM,
-        )
-    ]
+    findings: list[Finding] = []
+
+    if _MCP_MARKER_RE.search(text) and _HTTP_TRANSPORT_RE.search(text):
+        hits = find_all_interface_binds(code, suffix)
+        if hits:
+            auth = _has_required_auth(code)
+            host_check = bool(_HOST_ORIGIN_CHECK_RE.search(code))
+            if not (auth and host_check):
+                offset, label = hits[0]
+                line = _line_of(code, offset)
+                gaps: list[str] = []
+                if not auth:
+                    gaps.append("no authentication middleware detected")
+                if not host_check:
+                    gaps.append("no Host/Origin validation detected")
+                msg = (
+                    f"HTTP MCP server listens on {label} with {' and '.join(gaps)}; "
+                    "bind 127.0.0.1 or require auth and Host/Origin checks."
+                )
+                lines = text.splitlines()
+                snippet = lines[line - 1].strip()[:240] if 0 < line <= len(lines) else ""
+                findings.append(
+                    make_finding(
+                        RULE_ID,
+                        rel,
+                        msg,
+                        line=line,
+                        evidence=snippet,
+                        severity=Severity.HIGH if not auth else Severity.MEDIUM,
+                    )
+                )
+
+    findings.extend(_find_spawn_option_injection(code, text, suffix, rel))
+    findings.extend(_find_file_write_path_traversal(code, text, suffix, rel))
+    return findings
 
 
 def _load_known_bad() -> list[dict]:

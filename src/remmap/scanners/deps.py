@@ -415,6 +415,23 @@ def _check_url_risks(
         )
 
 
+def _is_published_npm_package_dir(parent: Path, data: dict[str, Any]) -> bool:
+    """Return True when parent looks like an unpacked published npm tarball (which never ships lockfiles)."""
+    if (parent / ".git").exists():
+        return False
+    if any(k in data for k in ("_from", "_resolved", "_integrity")):
+        return True
+    if data.get("workspaces"):
+        return False
+    has_artifact_entry = bool(data.get("main") or data.get("exports") or data.get("bin") or data.get("files"))
+    has_built_dir = any((parent / d).is_dir() for d in ("dist", "build", "lib"))
+    if parent.name == "package" and (has_built_dir or has_artifact_entry):
+        return True
+    if data.get("version") and has_artifact_entry and (parent / "dist").is_dir() and not (parent / "src").is_dir():
+        return True
+    return False
+
+
 def _audit_package_json(
     path: Path,
     rel: str,
@@ -509,7 +526,7 @@ def _audit_package_json(
         "bun.lockb",
     )
     has_lock = any((parent / lc).exists() for lc in lock_candidates)
-    if has_runtime_deps and not has_lock:
+    if has_runtime_deps and not has_lock and not _is_published_npm_package_dir(parent, data):
         findings.append(
             make_finding(
                 "DEP008",
