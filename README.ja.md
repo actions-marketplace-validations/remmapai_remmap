@@ -4,7 +4,7 @@ Languages: [English](README.md) · [简体中文](README.zh-CN.md) · [日本語
 
 > 英語の [README.md](README.md) および英語ドキュメントが公式リファレンスです。
 
-**AI エージェント・MCP・ML モデル・Snowflake・ソフトウェアサプライチェーン向け統合オープンソース セキュリティ＆最適化 CLI（v0.24.0）。**
+**AI エージェント・MCP・ML モデル・Snowflake・ソフトウェアサプライチェーン向け統合オープンソース セキュリティ＆最適化 CLI（v0.25.0）。**
 
 ランタイム依存ゼロ（Python 3.10+、Python 3.10 向け TOML パーサー同梱）。すべてのサブコマンドで **SARIF 2.1.0**、**OCSF 1.3.0 Security Finding**（`class_uid: 2001`）、**OWASP Agentic Top 10（`ASI01`–`ASI10`）/ OWASP MCP Top 10（`MCP01`–`MCP10`）** タグをネイティブ出力します。
 
@@ -44,7 +44,7 @@ remmap init
 
 `remmap init --dry-run` で事前プレビュー、`--integrations` で Claude Code フックと MCP サーバー登録も可能です。
 
-## 主な機能（v0.24.0 · 11 モジュール · 907 ルール）
+## 主な機能（v0.25.0 · 11 モジュール · 909 ルール）
 
 - **AI セキュリティスキャン**：MCP サーバー設定、エージェントのスキル・指示ファイル（プロンプトインジェクション、ツールポイズニング、データ流出）、A2A Agent Card、ML モデル・推論ランタイム、LLM ゲートウェイ、ガードレール、依存関係（npm、Python、Rust、Go）、CI ワークフロー、コンテナ、IaC、Snowflake。
 - **AI 最適化（`remmap optimize`、`OPT001`–`OPT019`）**：MCP ツールスキーマ肥大化、`CLAUDE.md`/`AGENTS.md`/`SKILL.md` のコンテキスト冗長、プロンプトキャッシュ未設定、`max_tokens` 未設定、無制限エージェントループ、単純タスクへのフロンティアモデル過剰利用、逐次 LLM ループ、RAG 取得肥大化を検出し、トークン・コスト削減見込みを算出。

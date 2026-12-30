@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.25.0] - 2026-12-30
+
+### Added
+- **Expanded MCP server security coverage (`MCP029`, `MCP030`, `MCP031`)**:
+  - Extended `MCP029` to resolve JS/TS object-property host defaults (such as `HTTP_SERVER_CONFIG.defaultHost = "0.0.0.0"`) on unauthenticated HTTP/SSE/Streamable HTTP MCP transports.
+  - Added `MCP030` to detect dynamic MCP tool arguments passed to `spawn` / `execFile` / `subprocess` argv arrays without a `--` end-of-options separator.
+  - Added `MCP031` to detect MCP tool handlers joining dynamic filenames into target directories (`path.join` / `os.path.join` / `Path / name`) and writing to disk without basename sanitization or resolved-path containment.
+- **Polyglot AI Optimization & Deterministic Workload Offloading**: extended `remmap optimize` (`OPT001`, `OPT008`–`OPT012`, `OPT017`–`OPT019`) across **Go** (`openai-go`, `anthropic-sdk-go`, `mcp-go`), **Rust** (`async-openai`, `rig`, `rmcp`), **Java / Kotlin** (Spring AI, LangChain4j), **C# / .NET** (Microsoft Semantic Kernel, `OpenAI.Chat`, `IChatClient`), and deeper **TypeScript / JavaScript** loop, concurrency, and deterministic-offload checks.
+- **Rule catalog**: 909 built-in rules across 11 modular scanners, with 1,000 automated tests.
+
+### Fixed
+- **`DEP008` on published npm packages**: eliminated false-positive missing-lockfile findings when scanning unpacked published npm tarballs (`package/package.json` with compiled output or npm tarball metadata and no `.git`), while preserving full lockfile enforcement on project repositories.
+
 ## [0.24.0] - 2026-12-30
 
 ### Added
