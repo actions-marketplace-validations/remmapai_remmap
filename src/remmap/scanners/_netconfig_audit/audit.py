@@ -127,6 +127,9 @@ def cisco_snmp(c: Ctx) -> None:
 
 def cisco_passwords(c: Ctx) -> None:
     enc = c.has(r"^service password-encryption\b")
+    for ln_no in c.lines:
+        if re.match(r"^no\s+service\s+password-encryption\b", ln_no.text):
+            c.add("NET004", "Password encryption is explicitly disabled ('no service password-encryption').", ln_no.no, "error")
     for ln in c.lines:
         t = ln.text
         m = re.match(r"^enable password\s+(?:(0|7)\s+)?\S+", t)
@@ -850,6 +853,76 @@ def audit_panos(c: Ctx) -> None:
     check_panos_pqc(c, stmts)
 
 
+
+
+def audit_bird(c: Ctx) -> None:
+    """Audit BIRD routing daemon configs (OSPF authentication, BGP peer hygiene, logging)."""
+    full = "\n".join(ln.text for ln in c.lines)
+    low_all = full.lower()
+
+    if not re.search(r"(?m)^log\s+", low_all):
+        c.add("NET012", "BIRD configuration does not configure syslog or file logging.", 1)
+
+    # Check protocol ospf blocks for unauthenticated areas or plaintext simple authentication
+    in_ospf = False
+    ospf_line = 1
+    ospf_depth = 0
+    ospf_buf: list[tuple[int, str]] = []
+    for ln in c.lines:
+        t = ln.text
+        tl = t.lower()
+        if not in_ospf and re.match(r"^protocol\s+ospf\b", tl):
+            in_ospf = True
+            ospf_line = ln.no
+            ospf_depth = t.count("{") - t.count("}")
+            ospf_buf = [(ln.no, t)]
+            continue
+        if in_ospf:
+            ospf_buf.append((ln.no, t))
+            ospf_depth += t.count("{") - t.count("}")
+            if ospf_depth <= 0:
+                body = "\n".join(x for _, x in ospf_buf).lower()
+                if "authentication cryptographic" not in body and "authentication keyed" not in body:
+                    if "authentication simple" in body:
+                        c.add("NET004", "BIRD OSPF uses plaintext 'authentication simple'; use 'authentication cryptographic'.", ospf_line, "error")
+                    else:
+                        c.add("NET005", "BIRD OSPF protocol/area is missing cryptographic authentication.", ospf_line)
+                in_ospf = False
+                ospf_buf = []
+
+    # Check protocol bgp blocks for auth, import limit, and route filters
+    in_bgp = False
+    bgp_line = 1
+    bgp_depth = 0
+    bgp_buf: list[tuple[int, str]] = []
+    for ln in c.lines:
+        t = ln.text
+        tl = t.lower()
+        if not in_bgp and re.match(r"^protocol\s+bgp\b", tl):
+            in_bgp = True
+            bgp_line = ln.no
+            bgp_depth = t.count("{") - t.count("}")
+            bgp_buf = [(ln.no, t)]
+            continue
+        if in_bgp:
+            bgp_buf.append((ln.no, t))
+            bgp_depth += t.count("{") - t.count("}")
+            if bgp_depth <= 0:
+                body = "\n".join(x for _, x in bgp_buf).lower()
+                m_loc = re.search(r"\blocal\b[^;]*\bas\s+(\d+)", body)
+                m_nbr = re.search(r"\bneighbor\b[^;]*\bas\s+(\d+)", body)
+                is_ibgp = bool(m_loc and m_nbr and m_loc.group(1) == m_nbr.group(1))
+                if not is_ibgp:
+                    if "password" not in body and "authentication" not in body:
+                        c.add("NET007", "BIRD eBGP session is missing MD5/TCP-AO peer password.", bgp_line)
+                    if "import limit" not in body:
+                        c.add("NET008", "BIRD eBGP session is missing 'import limit' (maximum-prefix).", bgp_line)
+                    if re.search(r"\bimport\s+all\s*;", body) or not re.search(r"\bimport\s+(?:filter|where)\b", body):
+                        c.add("NET009", "BIRD eBGP session lacks a restrictive inbound 'import filter'.", bgp_line)
+                in_bgp = False
+                bgp_buf = []
+
+
 def audit_text(text: str, path: str, vendor: str = "auto") -> tuple[str, list[Finding]]:
     from .parser import detect_vendor
     if vendor == "auto":
@@ -860,6 +933,8 @@ def audit_text(text: str, path: str, vendor: str = "auto") -> tuple[str, list[Fi
         audit_junos(c)
     elif vendor == "frr":
         audit_frr(c)
+    elif vendor == "bird":
+        audit_bird(c)
     elif vendor == "cisco-asa":
         audit_asa(c)
     elif vendor == "paloalto-panos":

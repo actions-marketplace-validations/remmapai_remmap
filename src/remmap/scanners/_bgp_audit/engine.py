@@ -151,7 +151,10 @@ def _audit_ios_frr(text: str, file_path: str) -> List[Finding]:
     has_log_changes = False
     explicit_no_log_changes_line = 0
     has_graceful_shutdown = False
+    has_path_security = bool(re.search(r"\b(?:bgpsec|aspa)\b", text, re.IGNORECASE))
     peers: Dict[str, PeerState] = {}
+    current_nxos_peer: Optional[PeerState] = None
+    nxos_peer_indent: int = 0
     peer_groups: Dict[str, PeerState] = {}
 
     in_routemap = False
@@ -181,6 +184,7 @@ def _audit_ios_frr(text: str, file_path: str) -> List[Finding]:
             if stripped == "!":
                 _flush_routemap()
                 in_rpki = False
+                current_nxos_peer = None
             continue
         low = stripped.lower()
 
@@ -296,7 +300,7 @@ def _audit_ios_frr(text: str, file_path: str) -> List[Finding]:
         if re.search(r"\bno\s+bgp\s+log-neighbor-changes\b", low):
             explicit_no_log_changes_line = lineno
             continue
-        if re.search(r"\bbgp\s+log-neighbor-changes\b", low):
+        if re.search(r"(?:^|\b)(?:bgp\s+)?log-neighbor-changes\b", low) and not low.startswith("no "):
             has_log_changes = True
             continue
         if re.search(r"\bbgp\s+graceful-shutdown\b", low):
@@ -332,21 +336,15 @@ def _audit_ios_frr(text: str, file_path: str) -> List[Finding]:
                 )
             continue
 
-        m_nbr = re.match(r"^neighbor\s+(\S+)\s+(.+)$", stripped, re.IGNORECASE)
-        if m_nbr:
-            nid = m_nbr.group(1)
-            rest = m_nbr.group(2).strip()
+        indent = len(raw) - len(raw.lstrip())
+        if current_nxos_peer is not None and indent <= nxos_peer_indent:
+            current_nxos_peer = None
+
+        def _apply_peer_attr(st: PeerState, nid: str, rest: str) -> None:
             rest_low = rest.lower()
-
-            if rest_low == "peer-group":
-                peer_groups.setdefault(nid, PeerState(peer_id=nid, line=lineno))
-                continue
-
-            target_map = peer_groups if nid in peer_groups else peers
-            st = target_map.setdefault(nid, PeerState(peer_id=nid, line=lineno))
             st.lines.append((lineno, rest))
 
-            m_pg = re.match(r"^peer-group\s+(\S+)", rest, re.IGNORECASE)
+            m_pg = re.match(r"^(?:peer-group|inherit\s+peer(?:\s+session)?)\s+(\S+)", rest, re.IGNORECASE)
             if m_pg:
                 st.peer_group = m_pg.group(1)
 
@@ -355,10 +353,7 @@ def _audit_ios_frr(text: str, file_path: str) -> List[Finding]:
                 ras_tok = m_ras.group(1)
                 if ras_tok.isdigit():
                     st.remote_as = int(ras_tok)
-                    if local_asn is not None and st.remote_as == local_asn:
-                        st.is_ebgp = False
-                    else:
-                        st.is_ebgp = True
+                    st.is_ebgp = not (local_asn is not None and st.remote_as == local_asn)
                 elif ras_tok == "internal":
                     st.is_ebgp = False
                 elif ras_tok == "external":
@@ -370,13 +365,13 @@ def _audit_ios_frr(text: str, file_path: str) -> List[Finding]:
                 st.has_in_filter = True
             if re.search(r"\b(prefix-list|route-map|filter-list|distribute-list)\s+\S+\s+out\b", rest_low):
                 st.has_out_filter = True
-            if re.search(r"\b(local-role|bgp\s+role)\b", rest_low):
+            if re.search(r"\b(local-role|bgp\s+role|bgp-role)\b", rest_low):
                 st.has_role = True
             if "ttl-security" in rest_low:
                 st.has_gtsm = True
-            if re.search(r"\b(password|ao\b|authentication-key)\b", rest_low):
+            if re.search(r"\b(password|ao\b|authentication-key|keychain)\b", rest_low):
                 st.has_auth = True
-                m_pw = re.match(r"^password\s+(?:(0|7)\s+)?(\S+)", rest)
+                m_pw = re.match(r"^password\s+(?:(0|3|5|7)\s+)?(\S+)", rest)
                 if m_pw:
                     enc_type, pw_val = m_pw.group(1), m_pw.group(2)
                     if enc_type == "0" or pw_val.lower() in WEAK_PASSWORDS or (enc_type is None and len(pw_val) < 12):
@@ -433,6 +428,38 @@ def _audit_ios_frr(text: str, file_path: str) -> List[Finding]:
                         evidence=stripped,
                     )
                 )
+
+        if current_nxos_peer is not None and indent > nxos_peer_indent:
+            if not low.startswith("address-family ") and low != "exit-address-family":
+                _apply_peer_attr(current_nxos_peer, current_nxos_peer.peer_id, stripped)
+            continue
+
+        # Cisco NX-OS bare neighbor block header: 'neighbor 198.51.100.2'
+        m_nbr_hdr = re.match(r"^neighbor\s+(\S+)\s*$", stripped, re.IGNORECASE)
+        if m_nbr_hdr and in_bgp:
+            nid = m_nbr_hdr.group(1)
+            st = peers.setdefault(nid, PeerState(peer_id=nid, line=lineno))
+            current_nxos_peer = st
+            nxos_peer_indent = indent
+            continue
+
+        m_nbr = re.match(r"^neighbor\s+(\S+)\s+(.+)$", stripped, re.IGNORECASE)
+        if m_nbr:
+            nid = m_nbr.group(1)
+            rest = m_nbr.group(2).strip()
+            rest_low = rest.lower()
+
+            if rest_low == "peer-group":
+                peer_groups.setdefault(nid, PeerState(peer_id=nid, line=lineno))
+                continue
+
+            target_map = peer_groups if nid in peer_groups else peers
+            st = target_map.setdefault(nid, PeerState(peer_id=nid, line=lineno))
+            _apply_peer_attr(st, nid, rest)
+            # NX-OS also supports 'neighbor <ip> remote-as <asn>' followed by indented sub-lines
+            if in_bgp and re.match(r"^remote-as\s+\S+\s*$", rest_low):
+                current_nxos_peer = st
+                nxos_peer_indent = indent
 
     _flush_routemap()
 
@@ -499,6 +526,15 @@ def _audit_ios_frr(text: str, file_path: str) -> List[Finding]:
                     file_path,
                     bgp_line,
                     "BGP configuration lacks RFC 8326 graceful shutdown support ('graceful-shutdown' or 65535:0).",
+                )
+            )
+        if not has_path_security:
+            findings.append(
+                _make_finding(
+                    "BGP025",
+                    file_path,
+                    bgp_line,
+                    "BGP router has eBGP peers without BGPsec (RFC 8205) or ASPA path-validation configuration.",
                 )
             )
 
@@ -570,6 +606,8 @@ def _audit_bird(text: str, file_path: str) -> List[Finding]:
             findings.append(_make_finding("BGP020", file_path, 1, "BIRD config does not configure BGP state logging."))
         if not has_graceful_shutdown:
             findings.append(_make_finding("BGP022", file_path, 1, "BIRD config lacks RFC 8326 graceful shutdown community (65535, 0) handling."))
+        if "bgpsec" not in low_all and "aspa" not in low_all:
+            findings.append(_make_finding("BGP025", file_path, 1, "BIRD config has eBGP sessions without BGPsec (RFC 8205) or ASPA path-validation."))
 
     return findings
 
@@ -604,6 +642,8 @@ def _audit_junos(text: str, file_path: str) -> List[Finding]:
         findings.append(_make_finding("BGP021", file_path, 1, "Junos eBGP group is missing 'bfd-liveness-detection'."))
     if "65535:0" not in low and "graceful-shutdown" not in low:
         findings.append(_make_finding("BGP022", file_path, 1, "Junos BGP config lacks RFC 8326 graceful shutdown support."))
+    if "bgpsec" not in low and "aspa" not in low:
+        findings.append(_make_finding("BGP025", file_path, 1, "Junos BGP config has eBGP peers without BGPsec (RFC 8205) or ASPA path-validation."))
 
     return findings
 

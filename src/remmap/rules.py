@@ -2051,6 +2051,7 @@ def make_finding(
         owasp_agentic=meta.owasp_agentic,
         owasp_mcp=meta.owasp_mcp,
         mitre_atlas=meta.mitre_atlas,
+        eu_ai_act=meta.eu_ai_act,
         help_uri=meta.help_uri,
         metadata=metadata or {},
     )
@@ -2085,3 +2086,8 @@ def list_rules(scanner: str | None = None) -> list[RuleMetadata]:
     if scanner:
         items = [r for r in items if r.scanner == scanner]
     return sorted(items, key=lambda r: r.rule_id)
+
+from remmap.rules_v022 import V022_RULES, enrich_compliance_metadata  # noqa: E402
+
+RULES.update(V022_RULES)
+enrich_compliance_metadata(RULES)

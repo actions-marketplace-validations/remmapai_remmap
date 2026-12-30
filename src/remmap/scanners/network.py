@@ -54,7 +54,7 @@ _BGP_NEIGHBOR_RE = re.compile(r"(?im)^\s*(?:neighbor\s+([0-9a-fA-F:.]+)\s+remote
 def is_network_file(path: Path, text: str | None = None) -> bool:
     """Return True if path looks like a router, switch, BGP, or firewall configuration."""
     lname = path.name.lower()
-    if lname in ("iptables.rules", "rules.v4", "rules.v6", "nftables.conf", "pf.conf", "bgpd.conf", "frr.conf"):
+    if lname in ("iptables.rules", "rules.v4", "rules.v6", "nftables.conf", "pf.conf", "bgpd.conf", "frr.conf", "bird.conf", "bird6.conf"):
         return True
     if text is None:
         return False
@@ -62,7 +62,7 @@ def is_network_file(path: Path, text: str | None = None) -> bool:
     if path.suffix.lower() in _NET_EXTENSIONS or "network" in str(path).lower() or "firewall" in str(path).lower() or "bgp" in str(path).lower():
         return any(h.lower() in low for h in _NET_HINTS)
     # Strong structural markers even in .txt / extensionless router dumps
-    strong = ("router bgp ", "line vty ", "snmp-server community ", "set protocols bgp ", ":input accept", "table inet ")
+    strong = ("router bgp ", "protocol bgp ", "protocol ospf ", "line vty ", "snmp-server community ", "set protocols bgp ", ":input accept", "table inet ")
     return any(s in low for s in strong)
 
 

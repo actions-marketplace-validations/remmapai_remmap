@@ -69,6 +69,7 @@ class RuleMetadata:
     owasp_agentic: tuple[str, ...] = ()
     owasp_mcp: tuple[str, ...] = ()
     mitre_atlas: tuple[str, ...] = ()
+    eu_ai_act: tuple[str, ...] = ()
 
     @property
     def help_uri(self) -> str:
@@ -83,6 +84,8 @@ class RuleMetadata:
             result.append(f"OWASP-MCP/{tag}")
         for tag in self.mitre_atlas:
             result.append(f"MITRE-ATLAS/{tag}")
+        for tag in self.eu_ai_act:
+            result.append(f"EU-AI-Act/{tag}")
         for cwe in self.cwe:
             result.append(cwe)
         return result
@@ -105,6 +108,7 @@ class Finding:
     owasp_agentic: tuple[str, ...] = ()
     owasp_mcp: tuple[str, ...] = ()
     mitre_atlas: tuple[str, ...] = ()
+    eu_ai_act: tuple[str, ...] = ()
     help_uri: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -123,6 +127,7 @@ class Finding:
             "owasp_agentic": list(self.owasp_agentic),
             "owasp_mcp": list(self.owasp_mcp),
             "mitre_atlas": list(self.mitre_atlas),
+            "eu_ai_act": list(self.eu_ai_act),
             "help_uri": self.help_uri or f"https://remmap.com/tools#rule-{self.rule_id.lower()}",
             "metadata": self.metadata,
         }
