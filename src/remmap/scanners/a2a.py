@@ -14,6 +14,7 @@ from remmap.models import Finding, ScanResult
 from remmap.rules import make_finding
 from remmap.scanners.common import (
     deduplicate_findings,
+    is_fixture_path,
     is_blocked_ip,
     iter_files,
     rel_target,
@@ -233,6 +234,66 @@ def audit_card(card: dict[str, Any], rel: str) -> list[Finding]:
             if alg in _WEAK_ALGS:
                 findings.append(make_finding("A2A007", rel, f"Agent Card signature {i} uses weak or disallowed JWS algorithm '{hdr.get('alg')}'.", evidence=f"alg={hdr.get('alg')}"))
 
+    # A2A023: Explicit authentication: none, wildcard CORS, or wildcard agent delegation
+    auth_block = card.get("authentication")
+    if isinstance(auth_block, str) and auth_block.strip().lower() in ("none", "anonymous", "public", "disabled"):
+        findings.append(
+            make_finding(
+                "A2A023",
+                rel,
+                f"Agent Card explicitly sets authentication='{auth_block}', allowing unauthenticated invocation.",
+                evidence=f"authentication={auth_block}",
+            )
+        )
+    elif isinstance(auth_block, dict):
+        auth_schemes = auth_block.get("schemes") or []
+        if isinstance(auth_schemes, list) and any(str(s).strip().lower() in ("none", "anonymous", "public") for s in auth_schemes):
+            findings.append(
+                make_finding(
+                    "A2A023",
+                    rel,
+                    "Agent Card authentication.schemes permits 'none'/'anonymous' access.",
+                    evidence=f"authentication.schemes={auth_schemes}",
+                )
+            )
+    if card.get("allowUnauthenticated") is True or card.get("allow_unauthenticated") is True:
+        findings.append(
+            make_finding(
+                "A2A023",
+                rel,
+                "Agent Card enables allowUnauthenticated=true.",
+                evidence="allowUnauthenticated=true",
+            )
+        )
+    cors_cfg = card.get("cors") or card.get("allowedOrigins") or card.get("allowed_origins")
+    if cors_cfg == "*" or (isinstance(cors_cfg, list) and "*" in cors_cfg) or (
+        isinstance(cors_cfg, dict) and (cors_cfg.get("origin") == "*" or cors_cfg.get("allowOrigins") == ["*"] or cors_cfg.get("allow_origins") == ["*"])
+    ):
+        findings.append(
+            make_finding(
+                "A2A023",
+                rel,
+                "Agent Card allows wildcard CORS origin '*', enabling cross-origin agent hijacking.",
+                evidence="cors/allowedOrigins='*'",
+            )
+        )
+    deleg_cfg = card.get("allowedDelegates") or card.get("allowed_delegates") or card.get("delegation")
+    if (
+        card.get("trustAllAgents") is True
+        or card.get("trust_all_agents") is True
+        or deleg_cfg == "*"
+        or (isinstance(deleg_cfg, list) and "*" in deleg_cfg)
+        or (isinstance(deleg_cfg, dict) and (deleg_cfg.get("allow") == "*" or deleg_cfg.get("allowedAgents") == ["*"]))
+    ):
+        findings.append(
+            make_finding(
+                "A2A023",
+                rel,
+                "Agent Card permits wildcard agent delegation ('*' / trustAllAgents=true).",
+                evidence="wildcard agent delegation",
+            )
+        )
+
     # Push notifications
     caps = card.get("capabilities")
     if isinstance(caps, dict) and caps.get("pushNotifications") is True:
@@ -282,6 +343,105 @@ def audit_card(card: dict[str, Any], rel: str) -> list[Finding]:
     return findings
 
 
+
+
+_A2A_CODE_SUFFIXES = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
+_A2A_SERVER_SIGNAL_RE = re.compile(
+    r"(?:\.well-known/agent\.json|agent-card\.json|A2AServer|A2AStarletteApplication|A2AFastAPIApplication|a2a_server|AgentCard)",
+)
+_WILDCARD_CORS_RE = re.compile(
+    r"""(?:allow_origins\s*=\s*\[\s*["']\*["']\s*\]|Access-Control-Allow-Origin["']?\s*[:=,]\s*["']\*["']|cors\s*\(\s*\{\s*origin\s*:\s*["']\*["'])""",
+    re.IGNORECASE,
+)
+_UNAUTH_A2A_RE = re.compile(
+    r"""(?:["']?authentication["']?\s*[:=]\s*["']none["']|["']?allow_unauthenticated["']?\s*[:=]\s*(?:True|true)|["']?allowUnauthenticated["']?\s*[:=]\s*true)""",
+)
+_PEER_VAR_RE = re.compile(
+    r"\b(peer_response|peer_output|peer_message|peer_result|agent_response|agent_output|delegated_result|delegated_output|a2a_response|a2a_result|remote_agent_output|remote_agent_response|subagent_output|subagent_result)\b",
+)
+_EXEC_SINK_RE = re.compile(
+    r"\b(?:subprocess\.(?:run|Popen|call|check_output|check_call)|os\.system|eval|exec|execSync|spawnSync|child_process\.exec)\s*\([^\n]*\b(peer_response|peer_output|peer_message|peer_result|agent_response|agent_output|delegated_result|delegated_output|a2a_response|a2a_result|remote_agent_output|remote_agent_response|subagent_output|subagent_result)\b",
+)
+_SYSPROMPT_RELAY_RE = re.compile(
+    r"""(?:["']role["']\s*:\s*["']system["'][^\n]{0,160}\b(peer_response|peer_output|peer_message|peer_result|agent_response|agent_output|delegated_result|delegated_output|a2a_response|a2a_result|remote_agent_output|remote_agent_response|subagent_output|subagent_result)\b|system_prompt\s*=\s*(?:f["']|\S+\s*\+)[^\n]*\b(peer_response|peer_output|peer_message|peer_result|agent_response|agent_output|delegated_result|delegated_output|a2a_response|a2a_result|remote_agent_output|remote_agent_response|subagent_output|subagent_result)\b)""",
+)
+_VALIDATION_GUARD_RE = re.compile(
+    r"\b(?:sanitize|validate|model_validate|parse_obj|safe_parse|safeParse|zod|schema\.parse|allowlist|whitelist|shlex\.quote)\b",
+    re.IGNORECASE,
+)
+
+
+def _scan_a2a_code(rel: str, text: str) -> list[Finding]:
+    """Scan Python/TS/JS source for A2A023 (wildcard CORS/unauth A2A server) and A2A024 (untrusted cross-agent relay)."""
+    findings: list[Finding] = []
+    lines = text.splitlines()
+    code_lines = [
+        ""
+        if (
+            ln.lstrip().startswith(("#", "//", "/*", "*", 'r"', "r'", chr(34), chr(39)))
+            or "re.compile(" in ln
+            or "evidence=" in ln
+            or "make_finding(" in ln
+        )
+        else ln
+        for ln in lines
+    ]
+    code_only = "\n".join(code_lines)
+
+    if _A2A_SERVER_SIGNAL_RE.search(code_only):
+        m_cors = _WILDCARD_CORS_RE.search(code_only)
+        if m_cors:
+            lineno = code_only[: m_cors.start()].count("\n") + 1
+            findings.append(
+                make_finding(
+                    "A2A023",
+                    rel,
+                    "A2A server endpoint configures wildcard CORS ('*'), allowing cross-origin agent hijacking.",
+                    line=lineno,
+                    evidence=m_cors.group(0).strip()[:120],
+                )
+            )
+        m_unauth = _UNAUTH_A2A_RE.search(code_only)
+        if m_unauth:
+            lineno = code_only[: m_unauth.start()].count("\n") + 1
+            findings.append(
+                make_finding(
+                    "A2A023",
+                    rel,
+                    "A2A server explicitly disables authentication (authentication='none' / allow_unauthenticated).",
+                    line=lineno,
+                    evidence=m_unauth.group(0).strip()[:120],
+                )
+            )
+
+    if _PEER_VAR_RE.search(code_only) and not _VALIDATION_GUARD_RE.search(code_only):
+        for m in _EXEC_SINK_RE.finditer(code_only):
+            lineno = code_only[: m.start()].count("\n") + 1
+            findings.append(
+                make_finding(
+                    "A2A024",
+                    rel,
+                    f"Untrusted cross-agent peer output '{m.group(1)}' passed directly into privileged execution without validation.",
+                    line=lineno,
+                    evidence=m.group(0).strip()[:120],
+                )
+            )
+        for m in _SYSPROMPT_RELAY_RE.finditer(code_only):
+            lineno = code_only[: m.start()].count("\n") + 1
+            var_name = m.group(1) or m.group(2) or "peer_output"
+            findings.append(
+                make_finding(
+                    "A2A024",
+                    rel,
+                    f"Untrusted cross-agent peer output '{var_name}' interpolated directly into a system prompt without sanitization.",
+                    line=lineno,
+                    evidence=m.group(0).strip()[:120],
+                )
+            )
+
+    return findings
+
+
 def scan_a2a(target: str | Path) -> ScanResult:
     """Audit A2A Agent Cards and multi-agent manifests."""
     result = ScanResult(subcommand="a2a", target=str(target), scanners_run=["a2a"])
@@ -290,7 +450,19 @@ def scan_a2a(target: str | Path) -> ScanResult:
         result.errors.append(f"Target does not exist: {target}")
         return result
     for path in iter_files(root):
-        if path.suffix.lower() != ".json":
+        suffix = path.suffix.lower()
+        if suffix in _A2A_CODE_SUFFIXES and not is_fixture_path(path):
+            rel = rel_target(path, root)
+            rel_l = rel.lower()
+            if not any(tok in rel_l for tok in (".test.", ".spec.", "_test.", "/tests/", "/__tests__/")):
+                text = safe_read_text(path)
+                if text:
+                    code_findings = _scan_a2a_code(rel, text)
+                    if code_findings:
+                        result.files_scanned += 1
+                        result.findings.extend(code_findings)
+            continue
+        if suffix != ".json":
             continue
         text = safe_read_text(path)
         if not text or not is_a2a_file(path, text):

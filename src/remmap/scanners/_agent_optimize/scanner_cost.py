@@ -112,6 +112,25 @@ def _is_llm_api_call(chain: str) -> bool:
         return True
     if last == "create":
         lower_chain = chain.lower()
+        if any(
+            non_gen in lower_chain
+            for non_gen in (
+                "embeddings",
+                "files",
+                "batches",
+                "vector_stores",
+                "assistants",
+                "threads",
+                "uploads",
+                "fine_tuning",
+                "images",
+                "audio",
+                "moderations",
+                "containers",
+                "evals",
+            )
+        ):
+            return False
         return any(
             seg in lower_chain
             for seg in ("completions", "messages", "responses", "openai", "anthropic", "client")

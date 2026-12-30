@@ -8,7 +8,7 @@ from pathlib import Path
 
 from remmap.models import Finding
 from remmap.rules import make_finding
-from remmap.scanners.common import line_number_for_offset, line_snippet
+from remmap.scanners.common import is_fixture_path, line_number_for_offset, line_snippet
 
 _FRONTIER_MODEL_RE = re.compile(
     r"""["'](claude-(?:3-)?opus[^"']*|o1(?:-pro)?|o3(?:-pro)?|gpt-5-pro|gemini-2\.5-pro)["']""",
@@ -63,11 +63,22 @@ def scan_a2a_efficiency(path: Path, text: str, rel: str) -> list[Finding]:
                         )
                     )
 
-    # OPT-A2A-002 & OPT-COST-006 on Python / TS / JS agent code
-    if suffix in (".py", ".ts", ".tsx", ".js", ".mjs"):
-        hm = _HANDOFF_RE.search(text)
-        if hm and not _BUDGET_RE.search(text):
-            line_no = line_number_for_offset(text, hm.start())
+    # OPT-A2A-002 & OPT-COST-006 on Python / TS / JS agent code (comments and test/fixture paths excluded)
+    if suffix in (".py", ".ts", ".tsx", ".js", ".mjs") and not is_fixture_path(path):
+        rel_l = rel.lower()
+        if any(tok in rel_l for tok in (".test.", ".spec.", "_test.", "/tests/", "/__tests__/")):
+            return findings
+        stripped_lines = []
+        for ln in text.splitlines():
+            s = ln.lstrip()
+            if s.startswith(("#", "//", "/*", "*")):
+                stripped_lines.append("")
+            else:
+                stripped_lines.append(ln)
+        code_only = "\n".join(stripped_lines)
+        hm = _HANDOFF_RE.search(code_only)
+        if hm and not _BUDGET_RE.search(code_only):
+            line_no = line_number_for_offset(code_only, hm.start())
             findings.append(
                 make_finding(
                     "OPT-A2A-002",
@@ -76,9 +87,9 @@ def scan_a2a_efficiency(path: Path, text: str, rel: str) -> list[Finding]:
                     evidence=line_snippet(text, line_no),
                 )
             )
-        fm = _FRONTIER_MODEL_RE.search(text)
-        if fm and _LOOP_CONTEXT_RE.search(text):
-            line_no = line_number_for_offset(text, fm.start())
+        fm = _FRONTIER_MODEL_RE.search(code_only)
+        if fm and _LOOP_CONTEXT_RE.search(code_only):
+            line_no = line_number_for_offset(code_only, fm.start())
             findings.append(
                 make_finding(
                     "OPT-COST-006",

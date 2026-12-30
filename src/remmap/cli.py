@@ -406,6 +406,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_opt.add_argument("--allow-remote-ai", action="store_true", help="Explicitly allow a non-localhost --ai-endpoint.")
     p_opt.add_argument("--fix", action="store_true", help="Apply safe deterministic optimization auto-fixes (OPT005, OPT009, OPT010).")
     p_opt.add_argument("--dry-run", action="store_true", help="Preview deterministic optimization auto-fixes without writing.")
+    p_opt.add_argument("--mcp-budget", action="store_true", help="Run the deterministic MCP Tool-Schema Token-Budget Analyzer.")
 
     # remmap doctor
     p_doc = sub.add_parser(
@@ -1461,6 +1462,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.subcommand == "optimize":
+        if getattr(args, "mcp_budget", False):
+            from remmap.scanners.optimization import analyze_mcp_token_budget, format_mcp_budget_text
+
+            budget = analyze_mcp_token_budget(args.target)
+            if args.format == "json":
+                _write_output(json.dumps(budget, indent=2) + "\n", args.output)
+            else:
+                _write_output(format_mcp_budget_text(budget), args.output)
+            return 0
         if getattr(args, "fix", False) or getattr(args, "dry_run", False):
             fix_rep = run_fix(
                 args.target,

@@ -25,7 +25,7 @@ MODULES: dict[str, RemMapModule] = {
     ),
     "optimization": RemMapModule(
         name="optimization",
-        description="First-class AI Optimization pillar: MCP bloat, context budgets, prompt caching, runtime caps, RAG efficiency, and deterministic workload offloading (OPT001-OPT019).",
+        description="First-class AI Optimization pillar: MCP bloat, context budgets, prompt caching, runtime caps, RAG efficiency, and deterministic workload offloading (OPT001-OPT020 + MCP token-budget analyzer).",
         scanners=("optimization", "optimize"),
         category="AI Optimization",
     ),

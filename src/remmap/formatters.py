@@ -15,7 +15,7 @@ from remmap.policy import finding_fingerprint
 from remmap.rules import RULES
 
 
-SUPPORTED_FORMATS = ("text", "json", "jsonl", "sarif", "ocsf", "markdown", "gitlab", "ecs", "cef", "leef", "html", "junit")
+SUPPORTED_FORMATS = ("text", "json", "jsonl", "sarif", "ocsf", "markdown", "gitlab", "ecs", "cef", "leef", "html", "junit", "pr-comment")
 
 
 def _finding_uid(finding: Finding) -> str:
@@ -666,14 +666,65 @@ def format_rule_explanation(rule: RuleMetadata, fmt: str = "text") -> str:
 
 
 
+def _count_autofixable(findings: list[Finding]) -> int:
+    try:
+        from remmap.fixer import FIX_RULES
+        fixable_ids = {rid for spec in FIX_RULES for rid in spec.rule_ids}
+    except Exception:
+        fixable_ids = {"OPT005", "OPT009", "OPT010"}
+    return sum(1 for f in findings if f.rule_id in fixable_ids)
+
+
+def _opt_summary_for_result(result: ScanResult) -> dict[str, Any] | None:
+    try:
+        from remmap.scanners.optimization import summarize_optimization_impact
+    except Exception:
+        return None
+    opt_like = [
+        f for f in result.findings
+        if f.scanner in ("optimization", "optimize")
+        or f.rule_id.startswith("OPT")
+        or (isinstance(f.metadata, dict) and f.metadata.get("pillar") == "optimization")
+    ]
+    if not opt_like and result.subcommand != "optimize":
+        return None
+    return summarize_optimization_impact(result.findings)
+
+
 def format_html(result: ScanResult) -> str:
-    """Format findings as a self-contained static HTML security posture report (zero external JS/CSS)."""
+    """Format findings as a single-file, zero-CDN, zero-JS dark-mode executive HTML report."""
     s = result.summary()
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     ordered = sorted(
         result.findings,
         key=lambda f: (-f.severity.rank, f.rule_id, f.target, f.line),
     )
+    autofixable = _count_autofixable(ordered)
+    opt_sum = _opt_summary_for_result(result)
+
+    opt_panel = ""
+    if opt_sum is not None:
+        rec = opt_sum.get("routing_recommendation", {})
+        per_turn = int(opt_sum.get("estimated_tokens_saved_per_turn", 0))
+        per_10k = int(opt_sum.get("tokens_per_10k_turns", 0))
+        offload = int(opt_sum.get("offload_score", 0))
+        det_pct = float(opt_sum.get("estimated_deterministic_offload_pct", 0.0))
+        opt_panel = (
+            '<div class="panel">'
+            '<h2>AI Optimization &amp; Deterministic Offload</h2>'
+            '<div class="cards">'
+            f'<div class="card"><div class="n" style="color:#38bdf8">{offload}/100</div><div class="l">Offload Score</div></div>'
+            f'<div class="card"><div class="n" style="color:#34d399">~{per_turn:,}</div><div class="l">Tokens Saved / Turn</div></div>'
+            f'<div class="card"><div class="n" style="color:#a78bfa">~{per_10k:,}</div><div class="l">Tokens / 10k Turns</div></div>'
+            f'<div class="card"><div class="n" style="color:#fbbf24">{det_pct:.1f}%</div><div class="l">Deterministic Offload</div></div>'
+            "</div>"
+            f'<div class="meta">3-Tier Routing: Tier 1 Deterministic={int(rec.get("tier1_deterministic_candidates", 0))} &middot; '
+            f'Tier 2 Small/Local={int(rec.get("tier2_small_model_candidates", 0))} &middot; '
+            f'Tier 3 Frontier={int(rec.get("tier3_keep_frontier_or_optimize", 0))} &mdash; '
+            f'{html.escape(str(rec.get("summary", "")), quote=True)}</div>'
+            "</div>"
+        )
+
     rows: list[str] = []
     for f in ordered:
         sev = f.severity.value
@@ -697,40 +748,109 @@ def format_html(result: ScanResult) -> str:
         "<!DOCTYPE html>\n"
         '<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"<title>RemMap Security Report - {html.escape(result.target, quote=True)}</title>"
+        f"<title>RemMap Security &amp; Optimization Report - {html.escape(result.target, quote=True)}</title>"
         "<style>"
-        "body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:24px;background:#f8fafc;color:#0f172a;line-height:1.5}"
-        ".wrap{max-width:1200px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:24px}"
-        "h1{margin:0 0 4px;font-size:22px}.meta{color:#475569;font-size:13px;margin-bottom:18px}"
-        ".cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:20px}"
-        ".card{border:1px solid #e2e8f0;border-radius:8px;padding:12px;text-align:center}"
-        ".card .n{font-size:24px;font-weight:700}.card .l{font-size:12px;color:#475569;text-transform:uppercase}"
+        "body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:24px;background:#0b1120;color:#e2e8f0;line-height:1.5}"
+        ".wrap{max-width:1240px;margin:0 auto;background:#111827;border:1px solid #1e293b;border-radius:12px;padding:24px}"
+        "h1{margin:0 0 4px;font-size:22px;color:#f8fafc}h2{margin:0 0 12px;font-size:15px;color:#cbd5e1;text-transform:uppercase;letter-spacing:.04em}"
+        ".meta{color:#94a3b8;font-size:13px;margin-bottom:18px}"
+        ".panel{background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:16px;margin-bottom:20px}"
+        ".cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:18px}"
+        ".card{background:#0f172a;border:1px solid #1e293b;border-radius:8px;padding:12px;text-align:center}"
+        ".card .n{font-size:24px;font-weight:700;color:#f8fafc}.card .l{font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:.04em}"
         "table{width:100%;border-collapse:collapse;font-size:13px}"
-        "th,td{border-bottom:1px solid #e2e8f0;padding:10px 8px;text-align:left;vertical-align:top}"
-        "th{background:#f1f5f9;font-weight:600}"
-        "code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px}"
+        "th,td{border-bottom:1px solid #1e293b;padding:10px 8px;text-align:left;vertical-align:top}"
+        "th{background:#0f172a;color:#cbd5e1;font-weight:600}"
+        "code{background:#1e293b;color:#e2e8f0;padding:1px 5px;border-radius:4px;font-size:12px}"
         ".sev{display:inline-block;padding:2px 7px;border-radius:4px;font-weight:700;font-size:11px;color:#fff}"
-        ".sev-critical{background:#b91c1c}.sev-high{background:#ea580c}.sev-medium{background:#ca8a04}.sev-low{background:#2563eb}.sev-info{background:#64748b}"
-        ".tag{display:inline-block;background:#e0e7ff;color:#1e3a8a;padding:1px 6px;border-radius:4px;font-size:11px;margin:1px 2px 1px 0}"
-        ".detail{color:#475569;margin-top:3px}.rem{color:#0f172a}.muted{color:#94a3b8}.empty{text-align:center;padding:24px;color:#16a34a;font-weight:600}"
-        "@media print{body{background:#fff;padding:0}.wrap{border:none;padding:0}}"
+        ".sev-critical{background:#dc2626}.sev-high{background:#ea580c}.sev-medium{background:#ca8a04}.sev-low{background:#2563eb}.sev-info{background:#475569}"
+        ".tag{display:inline-block;background:#1e3a8a;color:#bfdbfe;padding:1px 6px;border-radius:4px;font-size:11px;margin:1px 2px 1px 0}"
+        ".detail{color:#94a3b8;margin-top:3px}.rem{color:#cbd5e1}.muted{color:#64748b}.empty{text-align:center;padding:24px;color:#34d399;font-weight:600}"
+        "@media print{body{background:#fff;color:#0f172a;padding:0}.wrap,.panel,.card{background:#fff;border-color:#cbd5e1;color:#0f172a}th{background:#f1f5f9;color:#0f172a}code{background:#f1f5f9;color:#0f172a}}"
         "</style></head><body><div class='wrap'>"
-        f"<h1>RemMap Security Posture Report</h1>"
+        "<h1>RemMap Security &amp; Optimization Posture Report</h1>"
         f'<div class="meta">Target: <code>{html.escape(result.target, quote=True)}</code> &middot; '
         f'Command: <code>remmap {html.escape(result.subcommand, quote=True)}</code> &middot; '
         f'Version: <code>{html.escape(__version__, quote=True)}</code> &middot; '
         f'Files scanned: {int(result.files_scanned)} &middot; Suppressed: {int(result.suppressed)} &middot; Generated: {ts}</div>'
         '<div class="cards">'
         f'<div class="card"><div class="n">{s["total"]}</div><div class="l">Total</div></div>'
-        f'<div class="card"><div class="n" style="color:#b91c1c">{s["critical"]}</div><div class="l">Critical</div></div>'
-        f'<div class="card"><div class="n" style="color:#ea580c">{s["high"]}</div><div class="l">High</div></div>'
-        f'<div class="card"><div class="n" style="color:#ca8a04">{s["medium"]}</div><div class="l">Medium</div></div>'
-        f'<div class="card"><div class="n" style="color:#2563eb">{s["low"]}</div><div class="l">Low</div></div>'
+        f'<div class="card"><div class="n" style="color:#f87171">{s["critical"]}</div><div class="l">Critical</div></div>'
+        f'<div class="card"><div class="n" style="color:#fb923c">{s["high"]}</div><div class="l">High</div></div>'
+        f'<div class="card"><div class="n" style="color:#facc15">{s["medium"]}</div><div class="l">Medium</div></div>'
+        f'<div class="card"><div class="n" style="color:#60a5fa">{s["low"]}</div><div class="l">Low</div></div>'
+        f'<div class="card"><div class="n" style="color:#34d399">{autofixable}</div><div class="l">Auto-Fixable</div></div>'
         "</div>"
+        f"{opt_panel}"
         "<table><thead><tr><th>Severity</th><th>Rule</th><th>Location</th><th>Finding</th><th>Mappings</th><th>Remediation</th></tr></thead>"
         f"<tbody>{table_body}</tbody></table>"
         "</div></body></html>\n"
     )
+
+
+def format_pr_comment(result: ScanResult, *, max_rows: int = 15) -> str:
+    """Format a compact GitHub/GitLab PR comment summarizing Security, Offload Score, and top fixes."""
+    s = result.summary()
+    ordered = sorted(
+        result.findings,
+        key=lambda f: (-f.severity.rank, f.rule_id, f.target, f.line),
+    )
+    autofixable = _count_autofixable(ordered)
+    opt_sum = _opt_summary_for_result(result)
+    status_label = "Action Required" if (s["critical"] > 0 or s["high"] > 0) else ("Advisory" if s["total"] > 0 else "Clean")
+    bt = chr(96)
+
+    lines: list[str] = [
+        "<!-- remmap-pr-comment -->",
+        f"## RemMap v{__version__} — {status_label}",
+        "",
+        f"Target: {bt}{result.target}{bt} | Command: {bt}remmap {result.subcommand}{bt} | Files scanned: **{result.files_scanned}**",
+        "",
+        "| Total | Critical | High | Medium | Low | Info | Auto-Fixable |",
+        "| :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        f"| **{s['total']}** | {s['critical']} | {s['high']} | {s['medium']} | {s['low']} | {s['info']} | {autofixable} |",
+        "",
+    ]
+
+    if opt_sum is not None:
+        rec = opt_sum.get("routing_recommendation", {})
+        lines.extend([
+            "### AI Optimization & Deterministic Offload",
+            f"- **Deterministic Offload Score:** **{opt_sum.get('offload_score', 0)}/100** "
+            f"({opt_sum.get('estimated_deterministic_offload_pct', 0.0):.1f}% of flagged turns movable to deterministic code)",
+            f"- **Estimated Savings:** ~{int(opt_sum.get('estimated_tokens_saved_per_turn', 0)):,} tokens/turn "
+            f"(~{int(opt_sum.get('tokens_per_10k_turns', 0)):,} tokens / 10k turns)",
+            f"- **3-Tier Routing:** Tier 1 Deterministic={int(rec.get('tier1_deterministic_candidates', 0))} | "
+            f"Tier 2 Small/Local={int(rec.get('tier2_small_model_candidates', 0))} | "
+            f"Tier 3 Frontier={int(rec.get('tier3_keep_frontier_or_optimize', 0))}",
+            "",
+        ])
+
+    if not ordered:
+        lines.append("No security or optimization findings detected.")
+    else:
+        lines.extend([
+            "### Top Actionable Findings",
+            "| Severity | Rule | Location | Action |",
+            "| :--- | :--- | :--- | :--- |",
+        ])
+        for f in ordered[:max_rows]:
+            loc = f"{f.target}:{max(1, int(f.line or 1))}"
+            action = (f.remediation or f.title).replace("|", "\\|").replace("\n", " ")[:120]
+            lines.append(
+                f"| **{f.severity.value.upper()}** | {bt}{f.rule_id}{bt} | {bt}{loc}{bt} | {action} |"
+            )
+        if len(ordered) > max_rows:
+            lines.append("")
+            lines.append(f"_...and {len(ordered) - max_rows} additional finding(s). Run {bt}remmap {result.subcommand} {result.target}{bt} for the full report._")
+
+    if autofixable > 0:
+        lines.extend([
+            "",
+            f"> Tip: **{autofixable}** finding(s) are deterministically auto-fixable. Preview with {bt}remmap fix {result.target} --dry-run{bt}.",
+        ])
+
+    return "\n".join(lines) + "\n"
 
 
 def format_junit(result: ScanResult) -> str:
@@ -931,4 +1051,6 @@ def format_result(result: ScanResult, fmt: str) -> str:
         return format_html(result)
     if fmt == "junit":
         return format_junit(result)
+    if fmt == "pr-comment":
+        return format_pr_comment(result)
     raise ValueError(f"Unsupported output format: {fmt}")

@@ -1260,14 +1260,32 @@ def _scan_python_file(rel: str, text: str) -> list[Finding]:
                         )
                         break
 
+    text_lines = text.splitlines()
+
+    def _slice_src(n: ast.AST) -> str:
+        start = max(0, (getattr(n, "lineno", 1) or 1) - 1)
+        end = getattr(n, "end_lineno", None) or (start + 1)
+        return "\n".join(text_lines[start:end])
+
+    def _iter_scope_nodes(root_n: ast.AST):
+        stack = list(ast.iter_child_nodes(root_n))
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            yield cur
+            stack.extend(ast.iter_child_nodes(cur))
+
     def _check_loops_in_scope(scope_node: ast.AST, scope_has_batch: bool, scope_has_cache: bool) -> None:
-        for node in ast.walk(scope_node):
+        if scope_has_batch and scope_has_cache:
+            return
+        for node in _iter_scope_nodes(scope_node):
             if not isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
                 continue
             for stmt in node.body:
                 if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     continue
-                for sub in ast.walk(stmt):
+                for sub in _iter_scope_nodes(stmt):
                     if not isinstance(sub, ast.Call):
                         continue
                     is_llm, llm_name = _is_llm_api_call(sub)
@@ -1307,9 +1325,65 @@ def _scan_python_file(rel: str, text: str) -> list[Finding]:
                         )
                         break
 
+    # OPT020: Multi-agent orchestration / delegation loops without turn or budget caps
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            chain = _call_chain(node.func)
+            last = chain[-1] if chain else ""
+            if last == "Crew":
+                if not _has_kwarg(node, {"max_rpm", "max_iter", "max_iterations", "max_execution_time", "token_budget", "max_budget_usd"}):
+                    findings.append(
+                        make_finding(
+                            "OPT020",
+                            target=rel,
+                            line=node.lineno,
+                            message="Multi-agent Crew(...) orchestrator omits max_rpm / max_iter / max_execution_time / token_budget cap.",
+                            evidence="Crew(...) without multi-agent turn or budget cap",
+                            metadata=_opt_metadata("multi-agent-governance", 3500, extra={"framework": "crewai"}),
+                        )
+                    )
+            elif last in ("GroupChat", "GroupChatManager"):
+                if not _has_kwarg(node, {"max_round", "max_turns", "max_consecutive_auto_reply", "token_budget"}):
+                    findings.append(
+                        make_finding(
+                            "OPT020",
+                            target=rel,
+                            line=node.lineno,
+                            message=f"Multi-agent {last}(...) omits 'max_round' / 'max_turns' cap, risking runaway cross-agent loops.",
+                            evidence=f"{last}(...) without max_round",
+                            metadata=_opt_metadata("multi-agent-governance", 3500, extra={"framework": "autogen"}),
+                        )
+                    )
+            elif last == "Agent":
+                deleg = _get_kwarg(node, "allow_delegation")
+                if isinstance(deleg, ast.Constant) and deleg.value is True:
+                    if not _has_kwarg(node, {"max_iter", "max_iterations", "max_turns", "max_rpm", "token_budget"}):
+                        findings.append(
+                            make_finding(
+                                "OPT020",
+                                target=rel,
+                                line=node.lineno,
+                                message="Delegating Agent(..., allow_delegation=True) omits max_iter / max_turns / token_budget cap.",
+                                evidence="Agent(allow_delegation=True) without loop/budget cap",
+                                metadata=_opt_metadata("multi-agent-governance", 3000, extra={"framework": "crewai"}),
+                            )
+                        )
+            elif len(chain) >= 2 and "swarm" in chain[-2].lower() and last == "run":
+                if not _has_kwarg(node, {"max_turns", "token_budget"}):
+                    findings.append(
+                        make_finding(
+                            "OPT020",
+                            target=rel,
+                            line=node.lineno,
+                            message=f"Multi-agent {'.'.join(chain)}(...) omits 'max_turns' cap, risking unbounded handoff loops.",
+                            evidence=f"{'.'.join(chain)}(...) without max_turns",
+                            metadata=_opt_metadata("multi-agent-governance", 3000, extra={"framework": "swarm"}),
+                        )
+                    )
+
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            seg = ast.get_source_segment(text, node) or ""
+            seg = _slice_src(node)
             has_batch = bool(re.search(r"\b(?:asyncio\.gather|TaskGroup|ThreadPoolExecutor|ProcessPoolExecutor|abatch|batch)\b", seg))
             has_cache = bool(re.search(r"\b(?:lru_cache|cache|sha256|md5|blake2b|hashlib|CacheBackedEmbeddings)\b", seg))
             _check_loops_in_scope(node, has_batch, has_cache)
@@ -1516,6 +1590,23 @@ def _scan_ts_js_file(rel: str, text: str) -> list[Finding]:
         prompts = _extract_polyglot_prompts(cleaned)
         if prompts:
             findings.extend(_check_prompt_offload_texts(rel, cleaned, prompts, default_line=1))
+
+
+    # OPT020: Multi-agent orchestration in TS/JS without turn/round/budget cap
+    for ma_m in re.finditer(r"\bnew\s+(?:Crew|GroupChat|GroupChatManager|Swarm|MultiAgentOrchestrator)\s*\(", cleaned):
+        paren_idx = cleaned.find("(", ma_m.start())
+        call_args = cleaned[paren_idx : paren_idx + 400]
+        if not re.search(r"\b(?:maxTurns|max_turns|maxIterations|max_iterations|maxIter|max_iter|maxRounds|max_round|recursionLimit|recursion_limit|tokenBudget|token_budget|maxBudget)\b", call_args):
+            findings.append(
+                make_finding(
+                    "OPT020",
+                    target=rel,
+                    line=_line_of_offset(cleaned, ma_m.start()),
+                    message=f"Multi-agent orchestrator '{ma_m.group(0).strip()}' omits maxTurns / maxIterations / tokenBudget cap.",
+                    evidence=ma_m.group(0).strip(),
+                    metadata=_opt_metadata("multi-agent-governance", 3000, extra={"language": "ts/js"}),
+                )
+            )
 
     return findings
 
@@ -2167,4 +2258,258 @@ def format_optimization_summary_text(summary: dict[str, Any]) -> str:
         lines.append(f"  By Category:                 {cat_str}")
     if rec.get("summary"):
         lines.append(f"  Recommendation:              {rec['summary']}")
+    return "\n".join(lines) + "\n"
+
+
+_MCP_BUDGET_CONFIG_NAMES: frozenset[str] = frozenset({
+    ".mcp.json",
+    "mcp.json",
+    "claude_desktop_config.json",
+    "cline_mcp_settings.json",
+    "gemini-extension.json",
+})
+
+
+def _schema_depth(obj: Any, depth: int = 0) -> int:
+    if isinstance(obj, dict):
+        if not obj:
+            return depth
+        return max(_schema_depth(v, depth + 1) for v in obj.values())
+    if isinstance(obj, list):
+        if not obj:
+            return depth
+        return max(_schema_depth(v, depth + 1) for v in obj)
+    return depth
+
+
+def _est_json_tokens(obj: Any) -> int:
+    raw = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+    return max(1, (len(raw) + 3) // 4)
+
+
+def analyze_mcp_token_budget(target_path: str | Path) -> dict[str, Any]:
+    """Deterministically analyze MCP config & tool-schema token footprints and compression savings."""
+    root = Path(target_path)
+    if not root.exists():
+        return {
+            "target": str(target_path),
+            "files_analyzed": 0,
+            "servers": [],
+            "tools": [],
+            "top_token_draining_tools": [],
+            "flagged_oversized_tools": [],
+            "totals": {
+                "server_count": 0,
+                "tool_count": 0,
+                "current_tokens": 0,
+                "optimized_tokens": 0,
+                "reclaimable_tokens": 0,
+                "savings_pct": 0.0,
+            },
+            "recommendations": [],
+        }
+
+    resolved = root.resolve()
+    files = _iter_opt_files(resolved)
+    servers: list[dict[str, Any]] = []
+    tools: list[dict[str, Any]] = []
+    files_analyzed = 0
+
+    for fpath in files:
+        if fpath.suffix.lower() != ".json":
+            continue
+        try:
+            if fpath.stat().st_size > MAX_FILE_BYTES:
+                continue
+            text = fpath.read_text(encoding="utf-8", errors="replace")
+            data = json.loads(text)
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+
+        rel = fpath.name if resolved.is_file() else fpath.relative_to(resolved).as_posix()
+        fname_l = fpath.name.lower()
+        is_mcp_cfg = (
+            fname_l in _MCP_BUDGET_CONFIG_NAMES
+            or rel.endswith((".cursor/mcp.json", ".vscode/mcp.json"))
+            or isinstance(data.get("mcpServers"), dict)
+            or (isinstance(data.get("servers"), dict) and fname_l == "mcp.json")
+        )
+        raw_tools = data.get("tools")
+        has_tool_list = isinstance(raw_tools, list) and any(
+            isinstance(t, dict) and ("inputSchema" in t or "parameters" in t or "description" in t)
+            for t in raw_tools
+        )
+        if not is_mcp_cfg and not has_tool_list:
+            continue
+
+        files_analyzed += 1
+
+        if is_mcp_cfg:
+            srv_map = data.get("mcpServers") if isinstance(data.get("mcpServers"), dict) else data.get("servers")
+            if isinstance(srv_map, dict):
+                for sname, scfg in srv_map.items():
+                    if not isinstance(scfg, dict):
+                        continue
+                    cfg_tokens = _est_json_tokens({sname: scfg})
+                    srv_tools = scfg.get("tools") if isinstance(scfg.get("tools"), list) else []
+                    has_scoping = any(k.lower() in _SCOPING_KEYS for k in scfg.keys())
+                    est_runtime_tokens = sum(_est_json_tokens(t) for t in srv_tools if isinstance(t, dict)) if srv_tools else 450
+                    reclaimable = 0 if has_scoping else int(est_runtime_tokens * 0.45)
+                    servers.append({
+                        "server": str(sname),
+                        "file": rel,
+                        "config_tokens": cfg_tokens,
+                        "estimated_runtime_tokens": est_runtime_tokens,
+                        "tool_count": len(srv_tools),
+                        "scoped": has_scoping,
+                        "reclaimable_tokens": reclaimable,
+                    })
+                    for idx, t in enumerate(srv_tools):
+                        if not isinstance(t, dict):
+                            continue
+                        tname = str(t.get("name") or f"{sname}.tool[{idx}]")
+                        desc = str(t.get("description") or "")
+                        schema = t.get("inputSchema") or t.get("parameters") or {}
+                        total_tok = _est_json_tokens(t)
+                        desc_tok = max(0, (len(desc) + 3) // 4)
+                        schema_tok = _est_json_tokens(schema) if schema else 0
+                        depth = _schema_depth(schema) if isinstance(schema, dict) else 0
+                        oversized_desc = len(desc) > 500
+                        oversized_schema = schema_tok > 800 or depth >= 4
+                        opt_desc_tok = min(desc_tok, 50) if oversized_desc else desc_tok
+                        opt_schema_tok = int(schema_tok * 0.65) if oversized_schema else schema_tok
+                        saved = max(0, (desc_tok - opt_desc_tok) + (schema_tok - opt_schema_tok))
+                        tools.append({
+                            "tool": tname,
+                            "server": str(sname),
+                            "file": rel,
+                            "tokens": total_tok,
+                            "description_chars": len(desc),
+                            "description_tokens": desc_tok,
+                            "schema_tokens": schema_tok,
+                            "schema_depth": depth,
+                            "oversized_description": oversized_desc,
+                            "oversized_schema": oversized_schema,
+                            "reclaimable_tokens": saved,
+                        })
+
+        if has_tool_list and isinstance(raw_tools, list):
+            for idx, t in enumerate(raw_tools):
+                if not isinstance(t, dict):
+                    continue
+                tname = str(t.get("name") or f"tool[{idx}]")
+                desc = str(t.get("description") or "")
+                schema = t.get("inputSchema") or t.get("parameters") or {}
+                total_tok = _est_json_tokens(t)
+                desc_tok = max(0, (len(desc) + 3) // 4)
+                schema_tok = _est_json_tokens(schema) if schema else 0
+                depth = _schema_depth(schema) if isinstance(schema, dict) else 0
+                oversized_desc = len(desc) > 500
+                oversized_schema = schema_tok > 800 or depth >= 4
+                opt_desc_tok = min(desc_tok, 50) if oversized_desc else desc_tok
+                opt_schema_tok = int(schema_tok * 0.65) if oversized_schema else schema_tok
+                saved = max(0, (desc_tok - opt_desc_tok) + (schema_tok - opt_schema_tok))
+                tools.append({
+                    "tool": tname,
+                    "server": str(data.get("name") or fpath.stem),
+                    "file": rel,
+                    "tokens": total_tok,
+                    "description_chars": len(desc),
+                    "description_tokens": desc_tok,
+                    "schema_tokens": schema_tok,
+                    "schema_depth": depth,
+                    "oversized_description": oversized_desc,
+                    "oversized_schema": oversized_schema,
+                    "reclaimable_tokens": saved,
+                })
+
+    tools.sort(key=lambda x: (-x["tokens"], x["tool"]))
+    servers.sort(key=lambda x: (-x["estimated_runtime_tokens"], x["server"]))
+    flagged = [t for t in tools if t["oversized_description"] or t["oversized_schema"]]
+
+    server_only_tokens = sum(s["estimated_runtime_tokens"] for s in servers if s["tool_count"] == 0)
+    tool_tokens = sum(t["tokens"] for t in tools)
+    current_tokens = server_only_tokens + tool_tokens
+
+    reclaimable = sum(s["reclaimable_tokens"] for s in servers if s["tool_count"] == 0) + sum(
+        t["reclaimable_tokens"] for t in tools
+    )
+    if len(tools) > 15:
+        reclaimable += int(tool_tokens * 0.25)
+    reclaimable = min(reclaimable, current_tokens)
+    optimized_tokens = max(0, current_tokens - reclaimable)
+    savings_pct = round((reclaimable / current_tokens) * 100.0, 1) if current_tokens > 0 else 0.0
+
+    recs: list[str] = []
+    if any(t["oversized_description"] for t in flagged):
+        recs.append("Trim verbose tool descriptions (>500 chars) to concise <=200-char action summaries.")
+    if any(t["oversized_schema"] for t in flagged):
+        recs.append("Flatten deeply nested (>=4) or oversized (>800 tokens) inputSchema definitions and strip redundant title/examples.")
+    if any(not s["scoped"] for s in servers):
+        recs.append("Add explicit toolFilter / allowedTools or defer_loading to unscoped MCP servers.")
+    if len(tools) > 15:
+        recs.append(f"Catalog exposes {len(tools)} tools; enable dynamic/lazy tool loading to cut per-turn prompt overhead.")
+
+    return {
+        "target": str(target_path),
+        "files_analyzed": files_analyzed,
+        "servers": servers,
+        "tools": tools,
+        "top_token_draining_tools": tools[:10],
+        "flagged_oversized_tools": flagged,
+        "totals": {
+            "server_count": len(servers),
+            "tool_count": len(tools),
+            "current_tokens": current_tokens,
+            "optimized_tokens": optimized_tokens,
+            "reclaimable_tokens": reclaimable,
+            "savings_pct": savings_pct,
+        },
+        "recommendations": recs,
+    }
+
+
+def format_mcp_budget_text(budget: dict[str, Any]) -> str:
+    """Render a concise human-readable MCP Tool-Schema Token-Budget report."""
+    tot = budget.get("totals", {})
+    lines = [
+        f"MCP Tool-Schema Token-Budget Analysis: {budget.get('target', '.')}",
+        f"  Files analyzed:    {budget.get('files_analyzed', 0)}",
+        f"  MCP Servers:       {tot.get('server_count', 0)} | Tools: {tot.get('tool_count', 0)}",
+        f"  Current footprint: ~{tot.get('current_tokens', 0):,} tokens/turn",
+        f"  Optimized target:  ~{tot.get('optimized_tokens', 0):,} tokens/turn "
+        f"(reclaimable: ~{tot.get('reclaimable_tokens', 0):,} tokens, -{tot.get('savings_pct', 0.0):.1f}%)",
+    ]
+    top_tools = budget.get("top_token_draining_tools") or []
+    if top_tools:
+        lines.append("")
+        lines.append("Top Token-Draining MCP Tools:")
+        for t in top_tools[:10]:
+            flags = []
+            if t.get("oversized_description"):
+                flags.append(f"desc={t['description_chars']}ch")
+            if t.get("oversized_schema"):
+                flags.append(f"depth={t['schema_depth']}")
+            flag_s = f" [{', '.join(flags)}]" if flags else ""
+            lines.append(
+                f"  - {t['tool']} ({t['file']}): ~{t['tokens']:,} tokens "
+                f"(save ~{t['reclaimable_tokens']:,}){flag_s}"
+            )
+    servers = budget.get("servers") or []
+    if servers:
+        lines.append("")
+        lines.append("MCP Servers:")
+        for s in servers[:10]:
+            scope_lbl = "scoped" if s.get("scoped") else "unscoped"
+            lines.append(
+                f"  - {s['server']} ({s['file']}): ~{s['estimated_runtime_tokens']:,} tokens [{scope_lbl}]"
+            )
+    recs = budget.get("recommendations") or []
+    if recs:
+        lines.append("")
+        lines.append("Deterministic Compression Recommendations:")
+        for r in recs:
+            lines.append(f"  * {r}")
     return "\n".join(lines) + "\n"

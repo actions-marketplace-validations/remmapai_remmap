@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.26.0] - 2026-12-30
+
+### Added
+- **A2A & Multi-Agent Governance + Loop/Budget Guardrails (`OPT020`, `A2A023`, `A2A024`)**:
+  - `OPT020`: flags unbounded multi-agent orchestrators and delegating agents (`Crew`, `GroupChat`, `GroupChatManager`, `Swarm`, `Agent(allow_delegation=True)`, and TS/JS multi-agent orchestrators) missing `max_iter`, `max_round`, `max_turns`, `recursion_limit`, or `token_budget` caps.
+  - `A2A023`: detects A2A Agent Cards and A2A server endpoints declaring `authentication: none` / `allowUnauthenticated`, wildcard CORS (`*`), or wildcard agent delegation (`allowedDelegates: ['*']` / `trustAllAgents: true`).
+  - `A2A024`: detects untrusted cross-agent peer outputs passed directly into privileged execution (`subprocess`, `os.system`, `eval`, `exec`, `execSync`) or interpolated directly into system prompts without schema validation or sanitization.
+- **MCP Tool-Schema Token-Budget Analyzer (`remmap optimize --mcp-budget`)**: deterministically parses MCP configs (`.cursor/mcp.json`, `.vscode/mcp.json`, `mcp.json`, `claude_desktop_config.json`) and tool JSON schemas, estimates per-server and per-tool token footprints, ranks top token-draining tools, flags oversized descriptions/schemas, and quantifies deterministic compression savings.
+- **Self-Contained Security + Optimization Reports (`--format html` and `--format pr-comment`)**:
+  - Upgraded `--format html` to a single-file, zero-CDN, zero-JS dark-mode executive report with Security severity breakdown, Deterministic Offload Score, estimated token savings, auto-fixable count, and strict HTML escaping.
+  - Added `--format pr-comment` for compact GitHub/GitLab PR review comments (`<!-- remmap-pr-comment -->`) summarizing Security findings, Offload Score, auto-fixable count, and top actionable fixes.
+- **Rule catalog**: 912 built-in rules across 11 modular scanners, with 1,010 automated tests.
+
+### Fixed
+- **Optimization scanner performance**: eliminated O(N^2) nested AST walks and repeated full-file line splitting in Python optimization scanning (`optimization.py`), delivering 5x-10x faster scans on large multi-thousand-file AI repositories.
+- **Benchmark precision fixes**: prevented `OPT-COST-004` from flagging non-generation endpoints (`embeddings.create`, `files.create`, etc.) for missing `max_tokens`, and prevented `OPT-A2A-002` from matching comment lines or test files.
+
 ## [0.25.0] - 2026-12-30
 
 ### Added
