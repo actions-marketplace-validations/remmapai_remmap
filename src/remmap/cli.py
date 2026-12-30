@@ -524,6 +524,43 @@ def build_parser() -> argparse.ArgumentParser:
     p_hook_ptu.add_argument("--mode", choices=("observe", "enforce"), default=None, help="Override runtime mode (default: observe).")
     p_hook_ptu.add_argument("--log-file", default=None, help="Optional local JSONL audit log path (secrets redacted).")
 
+    # remmap middleware (agent framework guardrail middleware helpers)
+    p_guard = sub.add_parser(
+        "middleware",
+        help="Agent framework guardrail middleware helpers ('remmap middleware init' / 'remmap middleware test').",
+    )
+    guard_sub = p_guard.add_subparsers(dest="guard_action", required=True)
+    p_guard_init = guard_sub.add_parser(
+        "init",
+        help="Print or write a 2-line drop-in guardrail starter snippet for an agent framework.",
+    )
+    p_guard_init.add_argument(
+        "--framework",
+        choices=("generic", "mcp", "langchain", "crewai", "openai", "claude", "all"),
+        default="generic",
+        help="Target framework snippet (default: generic).",
+    )
+    p_guard_init.add_argument(
+        "--mode",
+        choices=("audit", "enforce"),
+        default="audit",
+        help="Policy mode in the generated snippet (default: audit).",
+    )
+    p_guard_init.add_argument("--output", "-o", default=None, help="Optional file path to write the snippet.")
+
+    p_guard_test = guard_sub.add_parser(
+        "test",
+        help="Test a simulated tool call or tool output against GuardPolicy (offline).",
+    )
+    p_guard_test.add_argument("--tool", required=True, help="Tool name to evaluate.")
+    p_guard_test.add_argument("--args", default=None, help="JSON or string tool arguments to inspect.")
+    p_guard_test.add_argument("--output-text", default=None, help="Tool output text to inspect instead of input.")
+    p_guard_test.add_argument("--mode", choices=("audit", "enforce"), default="audit", help="Evaluation mode (default: audit).")
+    p_guard_test.add_argument("--policy", default=None, help="Optional path to .remmap.toml policy file.")
+    p_guard_test.add_argument("--allow-tools", nargs="*", default=None, help="Optional tool allowlist glob patterns.")
+    p_guard_test.add_argument("--deny-tools", nargs="*", default=None, help="Optional tool denylist glob patterns.")
+    p_guard_test.add_argument("-f", "--format", choices=("text", "json", "ocsf"), default="text", help="Output format (default: text).")
+
     p_site = sub.add_parser("site", help="Audit a public URL for agent-readiness, security headers, and (with --deep) TLS/DNS/DNSSEC/RPKI.")
     p_site.add_argument("url", help="Public http(s) URL or domain to check.")
     p_site.add_argument("--deep", action="store_true", help="Run deep TLS cert/protocol, SPF, DMARC, CAA, DNSSEC, and BGP RPKI ROA checks.")
@@ -791,6 +828,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                 mode=args.mode,
                 log_file=args.log_file,
             )
+
+    if args.subcommand == "middleware":
+        from remmap.middleware.cli_cmd import run_guard_init, run_guard_test
+
+        if args.guard_action == "init":
+            code, out = run_guard_init(
+                framework=args.framework,
+                mode=args.mode,
+                output=args.output,
+            )
+            print(out, end="")
+            return code
+        if args.guard_action == "test":
+            code, out = run_guard_test(
+                tool_name=args.tool,
+                args_json=args.args,
+                output_text=args.output_text,
+                mode=args.mode,
+                policy_path=args.policy,
+                allow_tools=args.allow_tools,
+                deny_tools=args.deny_tools,
+                fmt=args.format,
+            )
+            print(out, end="")
+            return code
 
     if args.subcommand == "mcp":
         wants_server = (

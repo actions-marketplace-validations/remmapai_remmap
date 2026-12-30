@@ -110,3 +110,7 @@ See `examples/adapters/` for zero-dependency reference adapters:
 
 - `examples/adapters/openai_agents_guardrail.py` — OpenAI Agents SDK tool input/output guardrail functions.
 - `examples/adapters/langchain_middleware.py` — LangChain-compatible `RemMapToolGuard` wrapper.
+
+## Drop-In Agent Framework Middleware
+
+For full drop-in decorators, SSRF/secret/prompt-injection inspection, OCSF 1.3.0 audit sinks, and framework adapters (MCP, LangChain/LangGraph, CrewAI, OpenAI Agents SDK, Claude Agent SDK), see [docs/MIDDLEWARE.md](MIDDLEWARE.md).
