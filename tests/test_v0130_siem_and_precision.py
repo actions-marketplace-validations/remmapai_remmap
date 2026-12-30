@@ -293,7 +293,7 @@ def test_mcp_siem_config_tool() -> None:
     list_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 98, "method": "tools/list", "params": {}})
     assert list_resp is not None
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    assert len(tool_names) == 27
+    assert len(tool_names) == 28
     assert "siem_config" in tool_names
 
     resp = handle_jsonrpc_message({
