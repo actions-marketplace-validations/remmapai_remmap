@@ -35,6 +35,10 @@ def format_text(result: ScanResult) -> str:
         f"medium={summary['medium']}, low={summary['low']}, info={summary['info']})"
         + (f" | Suppressed: {result.suppressed}" if result.suppressed else "")
     )
+    if getattr(result, "baseline", None):
+        from remmap.baseline import baseline_summary_line
+
+        lines.append(baseline_summary_line(result.baseline))
 
     if result.inventory:
         lines.append("")
@@ -149,6 +153,8 @@ def format_json(result: ScanResult) -> str:
         payload["model_suggestions"] = result.llm_suggestions
     if result.llm_suppressed:
         payload["suppressed_by_model"] = [f.to_dict() for f in result.llm_suppressed]
+    if getattr(result, "baseline", None):
+        payload["baseline"] = dict(result.baseline)
     return json.dumps(payload, indent=2) + "\n"
 
 
@@ -215,6 +221,16 @@ def format_sarif(result: ScanResult) -> str:
                 },
             }
         )
+    for f, sarif_entry in zip(result.findings, sarif_results):
+        if isinstance(f.metadata, dict) and f.metadata.get("baselined"):
+            sarif_entry["suppressions"] = [
+                {
+                    "kind": "external",
+                    "status": "accepted",
+                    "justification": "Present in the RemMap baseline",
+                }
+            ]
+            sarif_entry["baselineState"] = "unchanged"
     for sf in result.llm_suppressed:
         tr = sf.metadata.get("llm_triage", {}) if isinstance(sf.metadata, dict) else {}
         sarif_results.append(
@@ -276,6 +292,8 @@ def format_sarif(result: ScanResult) -> str:
         run_props["llm_summary"] = result.llm_summary
     if result.llm_suggestions:
         run_props["model_suggestions"] = result.llm_suggestions
+    if getattr(result, "baseline", None):
+        run_props["baseline"] = dict(result.baseline)
     if run_props:
         run_obj["properties"] = run_props
     sarif_doc = {
@@ -362,6 +380,7 @@ def finding_to_ocsf(finding: Finding, *, now: datetime | None = None) -> dict[st
         },
         "unmapped": {
             "scanner": finding.scanner,
+            **({"baselined": True} if isinstance(finding.metadata, dict) and finding.metadata.get("baselined") else {}),
             "line": finding.line,
             "evidence": finding.evidence,
             "cwe": list(finding.cwe),
