@@ -1,0 +1,13 @@
+# Organization transport policy: flag plain HTTP endpoints in config files.
+version: 1
+rules:
+  - id: ORG-HTTP-001
+    title: Plain HTTP endpoint in configuration
+    severity: high
+    category: transport
+    message: A configuration value uses plain HTTP instead of HTTPS.
+    remediation: Change the endpoint to HTTPS.
+    file_globs: ["*.json", "*.yaml", "*.yml", "*.toml", "*.env"]
+    exclude_globs: ["**/fixtures/**", "**/*.example.*"]
+    regex: 'http://[A-Za-z0-9.-]+'
+    not_regex: 'localhost|127\.0\.0\.1'

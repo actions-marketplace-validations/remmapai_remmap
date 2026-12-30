@@ -1,0 +1,23 @@
+# Structured checks for JSON and YAML configuration.
+version: 1
+rules:
+  - id: ORG-DEBUG-001
+    title: Debug mode enabled
+    severity: medium
+    category: configuration
+    message: Debug mode is enabled in application configuration.
+    remediation: Set debug to false outside local development.
+    file_globs: ["*.json", "*.yaml", "*.yml"]
+    json_path:
+      path: debug
+      equals: true
+  - id: ORG-PRIV-001
+    title: Privileged container service
+    severity: high
+    category: containers
+    message: A Compose service runs in privileged mode.
+    remediation: Remove privileged: true and grant only the capabilities the service needs.
+    file_globs: ["docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml"]
+    yaml_key:
+      path: services.*.privileged
+      equals: true

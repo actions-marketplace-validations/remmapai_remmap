@@ -144,6 +144,7 @@ class ScanResult:
     llm_summary: dict[str, Any] = field(default_factory=dict)
     llm_suggestions: list[dict[str, Any]] = field(default_factory=list)
     llm_suppressed: list[Finding] = field(default_factory=list)
+    baseline: dict[str, Any] = field(default_factory=dict)
 
     def summary(self) -> dict[str, int]:
         counts = {s.value: 0 for s in Severity}
@@ -161,4 +162,8 @@ class ScanResult:
         if fail_on == "none" or not self.findings:
             return False
         threshold = Severity(fail_on)
-        return any(f.severity.rank >= threshold.rank for f in self.findings)
+        return any(
+            f.severity.rank >= threshold.rank
+            and not (isinstance(f.metadata, dict) and f.metadata.get("baselined"))
+            for f in self.findings
+        )

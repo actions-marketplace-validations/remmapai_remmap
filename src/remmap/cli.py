@@ -25,6 +25,8 @@ from remmap.init_cmd import format_init_text, run_init
 from remmap.mcp_server import run_stdio_server
 from remmap.models import Severity
 from remmap.policy import apply_policy, load_baseline, load_policy, write_baseline
+from remmap.baseline import apply_baseline_to_result, baseline_summary_line, load_baseline_file, save_baseline
+from remmap.baseline_cli import run_baseline_command, run_rules_validate
 from remmap.rules import RULES, list_rules
 from remmap.snippet import scan_snippet
 from remmap.runtime import (
@@ -149,6 +151,12 @@ def _add_common_flags(
         help="Write current findings as a RemMap baseline JSON file at this path.",
     )
     parser.add_argument(
+        "--include-baselined",
+        action="store_true",
+        help="With --baseline, keep baselined findings in the report (marked as baselined) instead of hiding them; they still do not fail --fail-on.",
+    )
+    parser.add_argument("--skip-baseline", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
         "--config",
         default=None,
         help="Path to a .remmap.toml policy file (auto-discovered in target directory by default).",
@@ -234,10 +242,22 @@ def _add_common_flags(
         help="Path to a declarative .remmap-rules.toml custom rules file (auto-discovered in target directory by default).",
     )
     parser.add_argument(
+        "--rules",
+        default=None,
+        help="Custom policy rules: a YAML (.yaml/.yml) or TOML rule file, or a directory of rule files.",
+    )
+    parser.add_argument(
         "--no-custom-rules",
         action="store_true",
         help="Disable loading custom organization rules from .remmap-rules.toml.",
     )
+
+
+def _baseline_root_path(target: str) -> Path:
+    p = Path(target)
+    if p.exists():
+        return p.parent.resolve() if p.is_file() else p.resolve()
+    return Path.cwd().resolve()
 
 
 def _write_output(rendered: str, output_path: str | None) -> None:
@@ -640,6 +660,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_rules.add_argument("--search", default=None, help="Filter rules by keyword, OWASP/ATLAS tag, or CWE.")
     p_rules.add_argument("--rules-file", default=None, help="Optional .remmap-rules.toml to include custom rules.")
     p_rules.add_argument("-f", "--format", choices=("text", "json"), default="text")
+    rules_sub = p_rules.add_subparsers(dest="rules_action")
+    p_rules_validate = rules_sub.add_parser(
+        "validate",
+        help="Validate custom YAML/TOML rule files or directories (schema, duplicate IDs, unsafe or invalid regexes).",
+    )
+    p_rules_validate.add_argument("rules_paths", nargs="+", metavar="file_or_dir", help="Rule file or directory to validate.")
+    p_rules_validate.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    p_baseline = sub.add_parser("baseline", help="Create, update, or diff a findings baseline (.remmap-baseline.json).")
+    baseline_sub = p_baseline.add_subparsers(dest="baseline_action", required=True)
+    for b_name, b_help in (
+        ("create", "Scan the target and write a new baseline file."),
+        ("update", "Scan the target and rewrite the baseline, reporting new, resolved, and unchanged findings."),
+        ("diff", "Compare the current scan with a baseline: new vs resolved vs unchanged findings."),
+    ):
+        bp = baseline_sub.add_parser(b_name, help=b_help)
+        bp.add_argument("target", nargs="?", default=".", help="File or directory to scan (default: .).")
+        bp.add_argument("-o", "--output", default=None, help="Baseline file path (default: .remmap-baseline.json).")
+        bp.add_argument("--rules", default=None, help="Custom YAML/TOML policy rules file or directory to include.")
+        bp.add_argument("--rules-file", default=None, help="Custom .remmap-rules.toml file to include.")
+        bp.add_argument("--config", default=None, help="Path to a .remmap.toml policy file.")
+        bp.add_argument("--no-config", action="store_true", help="Disable auto-loading .remmap.toml and .remmapignore.")
+        bp.add_argument("--ignore-rule", action="append", default=[], help="Suppress a rule ID (repeatable).")
+        bp.add_argument("--exclude", action="append", default=[], help="Exclude file/directory glob pattern (repeatable).")
+        if b_name == "diff":
+            bp.add_argument("-f", "--format", choices=("text", "json"), default="text")
+            bp.add_argument("--fail-on-new", action="store_true", help="Exit with code 1 if any new finding is present.")
 
     p_explain = sub.add_parser("explain", help="Show detailed description, remediation, framework mappings, and suppression syntax for a rule ID.")
     p_explain.add_argument("rule_id", help="Rule ID to explain (e.g. MCP001, SKL002, INF001).")
@@ -792,6 +839,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.subcommand == "serve":
         return run_stdio_server()
+
+    if args.subcommand == "baseline":
+        return run_baseline_command(args)
+
+    if args.subcommand == "rules" and getattr(args, "rules_action", None) == "validate":
+        return run_rules_validate(args)
 
     if args.subcommand == "mcp-guard":
         from remmap.mcp_guard import run_mcp_guard
@@ -1391,26 +1444,85 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.subcommand != "site" and result.subcommand != "scan-agents-list" and not bool(getattr(args, "no_custom_rules", False)):
         try:
             cr_explicit = getattr(args, "rules_file", None) or policy.rules_file
-            cr_path = discover_custom_rules_path(policy_target, cr_explicit)
-            if cr_path is not None:
-                custom_rules = load_custom_rules(cr_path)
-                if getattr(args, "target", None) == "-":
+            rules_opt = getattr(args, "rules", None)
+            if rules_opt and getattr(args, "rules_file", None):
+                raise ValueError("Use either --rules or --rules-file, not both.")
+            yaml_rule_paths: list[str] = []
+            toml_rule_paths: list[str] = []
+            if rules_opt:
+                rp = Path(rules_opt)
+                if not rp.exists():
+                    raise FileNotFoundError(f"Custom rules path not found: {rules_opt}")
+                if rp.is_dir():
+                    for cand in sorted(rp.rglob("*")):
+                        if cand.is_file() and cand.suffix.lower() in (".yaml", ".yml"):
+                            yaml_rule_paths.append(str(cand))
+                        elif cand.is_file() and cand.suffix.lower() == ".toml":
+                            toml_rule_paths.append(str(cand))
+                    if not yaml_rule_paths and not toml_rule_paths:
+                        raise ValueError(f"No .yaml, .yml, or .toml rule files found in {rules_opt}")
+                elif rp.suffix.lower() in (".yaml", ".yml"):
+                    yaml_rule_paths.append(str(rp))
+                else:
+                    toml_rule_paths.append(str(rp))
+            else:
+                cr_path = discover_custom_rules_path(policy_target, cr_explicit)
+                if cr_path is not None:
+                    if cr_path.suffix.lower() in (".yaml", ".yml"):
+                        yaml_rule_paths.append(str(cr_path))
+                    else:
+                        toml_rule_paths.append(str(cr_path))
+            use_stdin = getattr(args, "target", None) == "-"
+            for tp in toml_rule_paths:
+                custom_rules = load_custom_rules(tp)
+                if use_stdin:
                     run_custom_rules_on_text(stdin_text, result.target, custom_rules, result)
                 else:
                     run_custom_rules_on_path(args.target, custom_rules, result)
-                    if changed_ctx is not None:
-                        git_root, changed_files = changed_ctx
-                        filter_result_to_changed_files(result, args.target, git_root, changed_files)
+            if yaml_rule_paths:
+                from remmap.yaml_rules import load_yaml_rules, run_yaml_rules_on_path, run_yaml_rules_on_text
+
+                seen_yaml_ids: dict[str, str] = {}
+                for yp in yaml_rule_paths:
+                    yrules = load_yaml_rules(yp)
+                    for yr in yrules:
+                        prev = seen_yaml_ids.get(yr.metadata.rule_id)
+                        if prev is not None:
+                            raise ValueError(f"{yp}: duplicate rule id {yr.metadata.rule_id!r} (first defined in {prev})")
+                        seen_yaml_ids[yr.metadata.rule_id] = yp
+                    if use_stdin:
+                        run_yaml_rules_on_text(stdin_text, result.target, yrules, result)
+                    else:
+                        run_yaml_rules_on_path(args.target, yrules, result)
+            changed_now = locals().get("changed_ctx")
+            if changed_now is not None:
+                git_root, changed_files = changed_now
+                filter_result_to_changed_files(result, args.target, git_root, changed_files)
         except (OSError, ValueError) as exc:
             sys.stderr.write(f"Custom rules error: {exc}\n")
             return 2
 
+    baseline_root = policy_target
+    if getattr(args, "target", None) == "-":
+        baseline_root = "."
     if getattr(args, "write_baseline", None):
         apply_policy(result, policy, baseline_fps=set(), target_root=policy_target)
-        count = write_baseline(result, args.write_baseline)
+        count = save_baseline(result.findings, args.write_baseline, _baseline_root_path(baseline_root))
         sys.stderr.write(f"Wrote {count} finding(s) to baseline: {args.write_baseline}\n")
     else:
-        apply_policy(result, policy, baseline_fps=baseline_fps, target_root=policy_target)
+        apply_policy(result, policy, baseline_fps=set(), target_root=policy_target)
+        if policy.baseline_path and not getattr(args, "skip_baseline", False):
+            try:
+                loaded_baseline = load_baseline_file(policy.baseline_path)
+            except (OSError, ValueError) as exc:
+                sys.stderr.write(f"Policy/baseline error: {exc}\n")
+                return 2
+            apply_baseline_to_result(
+                result,
+                loaded_baseline,
+                root=_baseline_root_path(baseline_root),
+                include_baselined=bool(getattr(args, "include_baselined", False)),
+            )
 
     llm_modes_raw = getattr(args, "llm", None)
     if llm_modes_raw:
@@ -1450,6 +1562,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     rendered = format_result(result, args.format)
     _write_output(rendered, args.output)
+    if getattr(result, "baseline", None) and args.format != "text":
+        sys.stderr.write(baseline_summary_line(result.baseline) + "\n")
 
     if result.errors and not result.findings and result.files_scanned == 0 and not result.inventory:
         return 2

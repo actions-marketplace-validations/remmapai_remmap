@@ -1,0 +1,21 @@
+# Content checks across agent instruction files.
+version: 1
+rules:
+  - id: ORG-AGENT-001
+    title: Agent instructions allow shell execution without approval
+    severity: medium
+    category: agents
+    message: Instructions enable shell execution and also disable approval.
+    remediation: Require approval before shell commands run.
+    file_globs: ["SKILL.md", "AGENTS.md", "*.md"]
+    contains_all: ["shell", "approval"]
+    ignore_case: true
+  - id: ORG-AGENT-002
+    title: Placeholder credential in documentation
+    severity: low
+    category: agents
+    message: A documentation file contains a credential-like placeholder.
+    remediation: Replace credential-like placeholders with clearly fake values or remove them.
+    file_globs: ["*.md"]
+    contains_any: ["changeme", "password123"]
+    ignore_case: true
