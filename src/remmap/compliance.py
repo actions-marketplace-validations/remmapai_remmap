@@ -8,6 +8,7 @@ from datetime import date
 from typing import Any
 
 from remmap.models import Finding, ScanResult
+from remmap.rules_v022 import EU_AI_ACT_ARTICLES, OWASP_AGENTIC_TOP10
 
 EU_CRA_MILESTONES: tuple[dict[str, str], ...] = (
     {"date": "2024-12-10", "milestone": "EU CRA Entry into Force (Regulation (EU) 2024/2847)"},
@@ -73,6 +74,69 @@ _SCANNER_TO_CONTROLS: dict[str, dict[str, list[str]]] = {
         "eu_ai_act": ["Art. 15 (Cybersecurity)"],
         "eu_cra": ["Annex I Part I (2)(b) Hardened Configuration"],
     },
+    "model": {
+        "nist_ai_rmf": ["MAP-4.1", "MANAGE-2.2", "MANAGE-2.4"],
+        "soc2": ["CC6.6", "CC8.1"],
+        "iso27001": ["A.8.25", "A.8.28", "A.8.30"],
+        "eu_ai_act": ["Art. 15 (Accuracy, Robustness and Cybersecurity)", "Art. 11 (Technical Documentation)"],
+        "eu_cra": ["Annex I Part I (2)(a) No Known Exploitable Vulnerabilities", "Art. 13 (Supply Chain)"],
+    },
+    "bgp": {
+        "nist_ai_rmf": ["MANAGE-4.1"],
+        "soc2": ["CC6.6", "CC6.7"],
+        "iso27001": ["A.8.20", "A.8.21", "A.8.22"],
+        "eu_ai_act": ["Art. 15 (Accuracy, Robustness and Cybersecurity)"],
+        "eu_cra": ["Annex I Part I (2)(e) Network Segmentation & Minimization"],
+    },
+    "rpki": {
+        "nist_ai_rmf": ["MANAGE-4.1"],
+        "soc2": ["CC6.6", "CC6.7"],
+        "iso27001": ["A.8.20", "A.8.21"],
+        "eu_ai_act": ["Art. 15 (Accuracy, Robustness and Cybersecurity)"],
+        "eu_cra": ["Annex I Part I (2)(d) Data Integrity Protection"],
+    },
+    "mcp_auth": {
+        "nist_ai_rmf": ["GOVERN-1.2", "MANAGE-2.4"],
+        "soc2": ["CC6.1", "CC6.6"],
+        "iso27001": ["A.5.15", "A.8.24"],
+        "eu_ai_act": ["Art. 15 (Accuracy, Robustness and Cybersecurity)"],
+        "eu_cra": ["Annex I Part I (2)(c) Access Control"],
+    },
+    "xmcp": {
+        "nist_ai_rmf": ["MANAGE-2.4"],
+        "soc2": ["CC6.6", "CC6.7"],
+        "iso27001": ["A.8.20", "A.8.24"],
+        "eu_ai_act": ["Art. 15 (Accuracy, Robustness and Cybersecurity)"],
+        "eu_cra": ["Annex I Part I (2)(d) Transport Encryption"],
+    },
+    "a2a": {
+        "nist_ai_rmf": ["GOVERN-1.2", "MANAGE-2.4"],
+        "soc2": ["CC6.1", "CC6.7"],
+        "iso27001": ["A.5.15", "A.8.20"],
+        "eu_ai_act": ["Art. 15 (Accuracy, Robustness and Cybersecurity)"],
+        "eu_cra": ["Annex I Part I (1) Secure-by-Default"],
+    },
+    "deps": {
+        "nist_ai_rmf": ["GOVERN-6.1", "MAP-4.1"],
+        "soc2": ["CC8.1"],
+        "iso27001": ["A.5.19", "A.8.30"],
+        "eu_ai_act": ["Art. 15 (Accuracy, Robustness and Cybersecurity)"],
+        "eu_cra": ["Art. 13 (Supply Chain)", "Annex I Part II (1) Machine-Readable SBOM"],
+    },
+    "trace": {
+        "nist_ai_rmf": ["MEASURE-2.6", "MANAGE-4.1"],
+        "soc2": ["CC7.2"],
+        "iso27001": ["A.8.15"],
+        "eu_ai_act": ["Art. 12 (Record-Keeping and Logging)", "Art. 15 (Accuracy, Robustness and Cybersecurity)"],
+        "eu_cra": ["Annex I Part I (2)(f) Security Logging"],
+    },
+    "guardrails": {
+        "nist_ai_rmf": ["MANAGE-2.2", "MANAGE-2.4"],
+        "soc2": ["CC6.6", "CC7.1"],
+        "iso27001": ["A.8.25", "A.8.28"],
+        "eu_ai_act": ["Art. 14 (Human Oversight)", "Art. 15 (Accuracy, Robustness and Cybersecurity)"],
+        "eu_cra": ["Annex I Part I (1) Secure-by-Default"],
+    },
     "site": {
         "nist_ai_rmf": ["MEASURE-2.6"],
         "soc2": ["CC6.6", "CC6.7"],
@@ -101,6 +165,11 @@ FRAMEWORKS = (
 )
 
 
+def _format_eu_article(art: str) -> str:
+    label = EU_AI_ACT_ARTICLES.get(art)
+    return f"{art} ({label})" if label and "(" not in art else art
+
+
 def _controls_for_finding(f: Finding) -> dict[str, list[str]]:
     base = dict(_SCANNER_TO_CONTROLS.get(f.scanner, _DEFAULT_CONTROLS))
     out = {k: list(v) for k, v in base.items()}
@@ -108,6 +177,13 @@ def _controls_for_finding(f: Finding) -> dict[str, list[str]]:
         out["owasp_agentic"] = list(f.owasp_agentic)
     if f.owasp_mcp:
         out["owasp_mcp"] = list(f.owasp_mcp)
+    if f.eu_ai_act:
+        merged = [_format_eu_article(a) for a in f.eu_ai_act]
+        for existing in out.get("eu_ai_act", []):
+            art_key = existing.split("(")[0].strip()
+            if not any(m.startswith(art_key) for m in merged):
+                merged.append(existing)
+        out["eu_ai_act"] = merged
     return out
 
 
@@ -167,6 +243,8 @@ def build_compliance_report(
         "framework_filter": req_fw,
         "summary": summary,
         "frameworks": by_framework,
+        "owasp_agentic_catalog": dict(OWASP_AGENTIC_TOP10),
+        "eu_ai_act_catalog": dict(EU_AI_ACT_ARTICLES),
         "eu_cra_timeline": cra_timeline,
     }
 
@@ -214,6 +292,18 @@ def format_compliance(report: dict[str, Any], fmt: str = "text") -> str:
     ]
     for fw, st in report["summary"].items():
         lines.append(f"    - {fw:15s} {st['status']:18s} controls={st['impacted_controls']} findings={st['mapped_findings']}")
+    owasp_ag = report["frameworks"].get("owasp_agentic", {})
+    if owasp_ag:
+        lines.append("  OWASP Agentic AI Top 10:")
+        for code, items in sorted(owasp_ag.items()):
+            title = OWASP_AGENTIC_TOP10.get(code, "")
+            label = f"{code} ({title})" if title else code
+            lines.append(f"    - {label}: {len(items)} finding(s)")
+    eu_ai = report["frameworks"].get("eu_ai_act", {})
+    if eu_ai:
+        lines.append("  EU AI Act Articles:")
+        for art, items in sorted(eu_ai.items()):
+            lines.append(f"    - {art}: {len(items)} finding(s)")
     lines.append("  EU CRA Milestones:")
     for m in report["eu_cra_timeline"]:
         lines.append(f"    - {m['date']} [{m['status']}] {m['milestone']}")

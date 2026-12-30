@@ -249,6 +249,15 @@ RULES_LIST: List[Rule] = [
         description="'redistribute connected/static/ospf/isis' injects routes into BGP without a 'route-map' filter.",
         remediation="Attach a strict 'route-map' to every 'redistribute' statement or advertise explicit 'network' prefixes instead.",
     ),
+    Rule(
+        id="BGP025",
+        title="Missing BGPsec (RFC 8205) or ASPA path-validation configuration",
+        severity="info",
+        category="rpki",
+        cwe="CWE-345",
+        description="Router has eBGP peers configured without BGPsec (RFC 8205) or ASPA path-validation directives.",
+        remediation="Adopt RPKI ASPA verification or RFC 8205 BGPsec where supported alongside RFC 9234 roles and prefix filters.",
+    ),
 ]
 
 RULES: Dict[str, Rule] = {r.id: r for r in RULES_LIST}

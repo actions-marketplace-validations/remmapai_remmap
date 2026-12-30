@@ -16,6 +16,7 @@ VENDORS = [
     "juniper-junos",
     "paloalto-panos",
     "frr",
+    "bird",
 ]
 VENDOR_CHOICES = ["auto"] + VENDORS
 
@@ -27,6 +28,7 @@ VENDOR_LABELS = {
     "juniper-junos": "Juniper JunOS",
     "paloalto-panos": "Palo Alto PAN-OS",
     "frr": "FRRouting",
+    "bird": "BIRD Internet Routing Daemon",
 }
 
 
@@ -66,7 +68,7 @@ def parse_lines(text: str, vendor: str) -> list[Line]:
             if s.startswith("#"):
                 continue
         else:
-            if s.startswith("!") or (s.startswith("#") and vendor == "frr"):
+            if s.startswith("!") or (s.startswith("#") and vendor in ("frr", "bird")):
                 continue
         indent = len(expanded) - len(expanded.lstrip(" "))
         out.append(Line(i, indent, s))
@@ -156,6 +158,10 @@ def detect_vendor(text: str) -> str:
         scores["cisco-ios"] += 2
     if re.search(r"(?m)^\s*version \d+\.\d+\s*$", t):
         scores["cisco-ios"] += 1
+    if re.search(r"(?m)^\s*protocol\s+(?:bgp|ospf|rpki|kernel|device|static)\b", t):
+        scores["bird"] += 6
+    if re.search(r"(?m)^\s*router\s+id\s+\d+\.\d+\.\d+\.\d+\s*;", t):
+        scores["bird"] += 3
 
     best = max(VENDORS, key=lambda v: (scores[v], -VENDORS.index(v)))
     if scores[best] == 0:

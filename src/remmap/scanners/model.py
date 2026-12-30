@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import pickletools
 import re
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from remmap.models import Finding, ScanResult
 from remmap.rules import make_finding
-from remmap.scanners.common import deduplicate_findings, iter_files, rel_target, safe_read_text
+from remmap.scanners.common import deduplicate_findings, iter_files, line_snippet, rel_target, safe_read_text
 
 MODEL_EXTS = {
     ".pkl",
@@ -27,6 +28,10 @@ MODEL_EXTS = {
     ".keras",
 }
 MODEL_CONFIG_NAMES = {"config.json", "tokenizer_config.json"}
+_ML_CODE_MARKERS = ("trust_remote_code", "from_pretrained", "torch.load", "load_dataset")
+_HF_REPO_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_HF_REMOTE_CODE_FUNCS = {"from_pretrained", "load_dataset", "pipeline", "snapshot_download", "hf_hub_download"}
 
 _DANGEROUS_PICKLE_MODS = {
     "os",
@@ -67,12 +72,130 @@ _META_DANGER_RE = re.compile(
 _MAX_SAFETENSORS_HEADER = 100 * 1024 * 1024
 
 
-def is_model_file(path: Path) -> bool:
+def is_model_file(path: Path, text: str | None = None) -> bool:
     if path.suffix.lower() in MODEL_EXTS:
         return True
     if path.name.lower() in MODEL_CONFIG_NAMES:
         return True
+    if path.suffix.lower() == ".py":
+        body = text if text is not None else (safe_read_text(path, max_bytes=65536) or "")
+        return any(m in body for m in _ML_CODE_MARKERS)
     return False
+
+
+def _audit_python_ml_code(text: str, rel: str) -> list[Finding]:
+    """Static AST audit of Python ML model-loading calls (MDL038-MDL040)."""
+    if not any(m in text for m in _ML_CODE_MARKERS):
+        return []
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+
+    torch_aliases: set[str] = {"torch"}
+    direct_torch_load_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "torch":
+                    torch_aliases.add(alias.asname or "torch")
+        elif isinstance(node, ast.ImportFrom) and node.module == "torch":
+            for alias in node.names:
+                if alias.name == "load":
+                    direct_torch_load_names.add(alias.asname or "load")
+
+    findings: list[Finding] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        lineno = getattr(node, "lineno", 1) or 1
+        kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg is not None}
+
+        func_name = ""
+        receiver_name = ""
+        if isinstance(node.func, ast.Attribute):
+            func_name = node.func.attr
+            if isinstance(node.func.value, ast.Name):
+                receiver_name = node.func.value.id
+        elif isinstance(node.func, ast.Name):
+            func_name = node.func.id
+
+        # MDL038: trust_remote_code=True
+        if func_name in _HF_REMOTE_CODE_FUNCS and "trust_remote_code" in kw_map:
+            trc_val = kw_map["trust_remote_code"]
+            if isinstance(trc_val, ast.Constant) and trc_val.value is True:
+                findings.append(
+                    make_finding(
+                        "MDL038",
+                        rel,
+                        f"{func_name}() enables trust_remote_code=True, allowing remote Python execution at model load time.",
+                        line=lineno,
+                        evidence=line_snippet(text, lineno),
+                    )
+                )
+
+        # MDL039: Unpinned remote Hugging Face from_pretrained() without 40-char commit SHA revision=
+        if func_name == "from_pretrained":
+            repo_node = node.args[0] if node.args else kw_map.get("pretrained_model_name_or_path")
+            if isinstance(repo_node, ast.Constant) and isinstance(repo_node.value, str):
+                repo_id = repo_node.value.strip()
+                is_local = (
+                    repo_id.startswith(("/", "./", "../", "~"))
+                    or repo_id.endswith((".pt", ".pth", ".bin", ".safetensors", ".json", ".gguf", ".onnx"))
+                )
+                if not is_local and _HF_REPO_ID_RE.match(repo_id):
+                    rev_node = kw_map.get("revision")
+                    if rev_node is None:
+                        findings.append(
+                            make_finding(
+                                "MDL039",
+                                rel,
+                                f"Remote Hugging Face model '{repo_id}' loaded via from_pretrained() without pinning revision= to a 40-char commit SHA.",
+                                line=lineno,
+                                evidence=line_snippet(text, lineno),
+                            )
+                        )
+                    elif isinstance(rev_node, ast.Constant) and isinstance(rev_node.value, str):
+                        if not _COMMIT_SHA_RE.match(rev_node.value.strip()):
+                            findings.append(
+                                make_finding(
+                                    "MDL039",
+                                    rel,
+                                    f"Remote Hugging Face model '{repo_id}' uses mutable revision='{rev_node.value}' instead of a 40-char commit SHA.",
+                                    line=lineno,
+                                    evidence=line_snippet(text, lineno),
+                                )
+                            )
+
+        # MDL040: Insecure torch.load() with weights_only=False or missing weights_only=True
+        is_torch_load = (
+            (func_name == "load" and receiver_name in torch_aliases)
+            or (not receiver_name and func_name in direct_torch_load_names)
+        )
+        if is_torch_load:
+            wo_node = kw_map.get("weights_only")
+            if wo_node is None:
+                findings.append(
+                    make_finding(
+                        "MDL040",
+                        rel,
+                        "torch.load() called without explicit weights_only=True, risking arbitrary pickle deserialization.",
+                        line=lineno,
+                        evidence=line_snippet(text, lineno),
+                    )
+                )
+            elif isinstance(wo_node, ast.Constant) and wo_node.value is False:
+                findings.append(
+                    make_finding(
+                        "MDL040",
+                        rel,
+                        "torch.load() explicitly sets weights_only=False, permitting arbitrary pickle code execution.",
+                        line=lineno,
+                        evidence=line_snippet(text, lineno),
+                    )
+                )
+
+    return findings
 
 
 def _scan_pickle_bytes(data: bytes, rel: str) -> list[Finding]:
@@ -240,6 +363,13 @@ def scan_model(target: str | Path) -> ScanResult:
                         )
             continue
 
+        if ext == ".py":
+            text = safe_read_text(path)
+            if text and any(m in text for m in _ML_CODE_MARKERS):
+                result.files_scanned += 1
+                result.findings.extend(_audit_python_ml_code(text, rel))
+            continue
+
         if ext not in MODEL_EXTS:
             continue
 
@@ -283,7 +413,7 @@ def scan_model(target: str | Path) -> ScanResult:
         from remmap.rules_wave3 import MODEL_STANDALONE_TO_FLAGSHIP
         from remmap.scanners._model_scan.engine import scan_paths as _deep_model_scan
 
-        deep_results = _deep_model_scan([root])
+        deep_results = [] if (root.is_file() and root.suffix.lower() == '.py') else _deep_model_scan([root])
         for fr in deep_results:
             fr_p = str(getattr(fr, 'file_path', '') or getattr(fr, 'path', '') or str(target))
             rel_m = rel_target(Path(fr_p), root) if Path(fr_p).exists() else fr_p

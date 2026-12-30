@@ -333,6 +333,13 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "scan":
             p.add_argument("--modules", default=None, help="Comma-separated modules to enable (see: remmap modules).")
             p.add_argument("--disable-modules", default=None, help="Comma-separated modules to disable.")
+            p.add_argument(
+                "--compliance",
+                nargs="?",
+                const="all",
+                default=None,
+                help="Include OWASP Agentic / EU AI Act / 7-framework compliance summary (default: all).",
+            )
             p.add_argument("--profile", default=None, choices=("agent", "enterprise", "network", "full"), help="Named module preset profile.")
             p.add_argument("--agents", action="store_true", help="Auto-discover AI agent, MCP, and skill configs across user home and target repo and audit them in one pass.")
             p.add_argument("--list", dest="list_agents", action="store_true", help="With --agents, list discovered agent/MCP/skill paths without running scanners.")
@@ -1407,6 +1414,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         effective_fail_on = policy.fail_on
 
     rendered = format_result(result, args.format)
+    comp_fw = getattr(args, "compliance", None)
+    if args.subcommand == "scan" and comp_fw:
+        try:
+            comp_rep = build_compliance_report(result, framework=comp_fw)
+        except ValueError as exc:
+            sys.stderr.write(f"Error: {exc}\n")
+            return 2
+        if args.format == "json":
+            payload = json.loads(rendered)
+            payload["compliance"] = comp_rep
+            rendered = json.dumps(payload, indent=2) + "\n"
+        elif args.format in ("text", "markdown", "html"):
+            rendered = rendered.rstrip() + "\n\n" + format_compliance(comp_rep, args.format)
     _write_output(rendered, args.output)
 
     if result.errors and not result.findings and result.files_scanned == 0 and not result.inventory:
