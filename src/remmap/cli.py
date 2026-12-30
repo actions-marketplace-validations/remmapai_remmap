@@ -372,6 +372,7 @@ def build_parser() -> argparse.ArgumentParser:
         _add_common_flags(p)
         if name == "scan":
             p.add_argument("--modules", default=None, help="Comma-separated modules to enable (see: remmap modules).")
+            p.add_argument("--only", default=None, help="Comma-separated scanner or module names to run exclusively (e.g. --only optimization).")
             p.add_argument("--disable-modules", default=None, help="Comma-separated modules to disable.")
             p.add_argument(
                 "--compliance",
@@ -403,6 +404,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_opt.add_argument("--ai-model", default="qwen2.5-coder:7b", help="Local model name for --ai (default: qwen2.5-coder:7b).")
     p_opt.add_argument("--ai-endpoint", default="http://127.0.0.1:11434", help="Localhost model endpoint for --ai.")
     p_opt.add_argument("--allow-remote-ai", action="store_true", help="Explicitly allow a non-localhost --ai-endpoint.")
+    p_opt.add_argument("--fix", action="store_true", help="Apply safe deterministic optimization auto-fixes (OPT005, OPT009, OPT010).")
+    p_opt.add_argument("--dry-run", action="store_true", help="Preview deterministic optimization auto-fixes without writing.")
 
     # remmap doctor
     p_doc = sub.add_parser(
@@ -1458,6 +1461,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.subcommand == "optimize":
+        if getattr(args, "fix", False) or getattr(args, "dry_run", False):
+            fix_rep = run_fix(
+                args.target,
+                apply=bool(getattr(args, "fix", False)) and not bool(getattr(args, "dry_run", False)),
+                rules=["OPT005", "OPT009", "OPT010"],
+                verify=bool(getattr(args, "fix", False)) and not bool(getattr(args, "dry_run", False)),
+            )
+            if args.format == "json":
+                _write_output(json.dumps(fix_rep.to_dict(), indent=2) + "\n", args.output)
+            else:
+                _write_output(format_fix_text(fix_rep), args.output)
+            return 0
         result = scan_optimize(args.target)
         if args.ai:
             ai_rep = run_ai_optimize(
@@ -1555,6 +1570,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 2
         if args.subcommand == "scan":
             cli_mods = [m.strip() for m in args.modules.split(",") if m.strip()] if getattr(args, "modules", None) else None
+            cli_only = [m.strip().lower() for m in args.only.split(",") if m.strip()] if getattr(args, "only", None) else None
             cli_dis = [m.strip() for m in args.disable_modules.split(",") if m.strip()] if getattr(args, "disable_modules", None) else None
             cli_prof = getattr(args, "profile", None)
             pre_pol = load_policy(args.target, config_path=getattr(args, "config", None), no_config=bool(getattr(args, "no_config", False)))
@@ -1562,7 +1578,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             eff_dis = cli_dis if cli_dis is not None else pre_pol.disable_modules
             eff_prof = cli_prof if cli_prof is not None else pre_pol.profile
             allowed_scanners_eff: set[str] | None = None
-            if eff_mods or eff_dis or eff_prof:
+            if cli_only:
+                allowed_scanners_eff = set()
+                for item in cli_only:
+                    try:
+                        _, sc = resolve_modules(modules=[item])
+                        allowed_scanners_eff.update(sc)
+                    except ValueError:
+                        allowed_scanners_eff.add(item)
+            elif eff_mods or eff_dis or eff_prof:
                 try:
                     _, allowed_scanners_eff = resolve_modules(modules=eff_mods, disable_modules=eff_dis, profile=eff_prof)
                 except ValueError as exc:

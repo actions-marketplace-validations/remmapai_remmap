@@ -97,6 +97,9 @@ FIX_REGISTRY: tuple[FixRuleSpec, ...] = (
     FixRuleSpec("FIX-MCP-DESC-TRIM", (), "Normalize whitespace and filler phrases in verbose MCP tool descriptions", "MCP / tool JSON schemas"),
     FixRuleSpec("FIX-PROMPT-DEDUP", (), "Remove exact duplicate instruction paragraphs in prompt files", "Prompt / instruction markdown"),
     FixRuleSpec("FIX-PROMPT-WHITESPACE", (), "Normalize trailing whitespace and excessive blank lines in prompt files", "Prompt / instruction markdown"),
+    FixRuleSpec("FIX-OPT-MDC-ALWAYS-APPLY", ("OPT005",), "Flip overbroad alwaysApply: true to alwaysApply: false in glob-scoped Cursor .mdc rules", "Cursor .mdc rules"),
+    FixRuleSpec("FIX-OPT-MAX-TOKENS", ("OPT009",), "Insert max_tokens / max_completion_tokens / max_output_tokens cap into uncapped Python LLM API calls (AST-verified)", "Python LLM source"),
+    FixRuleSpec("FIX-OPT-AGENT-LOOP-CAP", ("OPT010",), "Insert max_iter / max_iterations / max_turns cap into unbounded Python agent framework calls (AST-verified)", "Python agent source"),
     FixRuleSpec("FIX-MCP-MINIFY", (), "Minify verbose MCP/agent tool JSON schemas to reclaim context tokens (--optimize-mcp)", "MCP / tool JSON schemas", opt_in=True),
 )
 
@@ -1157,6 +1160,134 @@ def _redact_preview_text(text: str) -> str:
 
 
 
+def _ast_insert_kwarg_in_calls(text: str, insertions: list[tuple[int, str]]) -> str | None:
+    """Insert keyword arguments right before the closing ')' of AST call nodes and verify syntax."""
+    import ast as _ast
+
+    if not insertions:
+        return None
+    # Sort descending by offset so earlier offsets stay valid
+    cur = text
+    for close_idx, kw_str in sorted(insertions, key=lambda item: item[0], reverse=True):
+        if close_idx <= 0 or close_idx >= len(cur) or cur[close_idx] != ")":
+            continue
+        prefix = cur[:close_idx].rstrip()
+        if prefix.endswith("(") or prefix.endswith(","):
+            ins = kw_str
+        else:
+            ins = f", {kw_str}"
+        cur = cur[:close_idx] + ins + cur[close_idx:]
+    try:
+        _ast.parse(cur)
+    except SyntaxError:
+        return None
+    return cur
+
+
+def _line_col_to_offset(lines: list[str], lineno: int, col: int) -> int:
+    return sum(len(lines[i]) for i in range(lineno - 1)) + col
+
+
+def _fix_opt_cursor_mdc(
+    path: Path, text: str, allowed: set[str] | None
+) -> tuple[str, list[tuple[str, str]]]:
+    """OPT005: Flip alwaysApply: true -> false in .cursor/rules/*.mdc when globs: is defined."""
+    if allowed is not None and "FIX-OPT-MDC-ALWAYS-APPLY" not in allowed:
+        return text, []
+    if path.suffix.lower() != ".mdc":
+        return text, []
+    fm_match = re.match(r"\A---\s*\r?\n(.*?)\r?\n---\s*(?:\r?\n|\Z)", text, re.DOTALL)
+    if not fm_match:
+        return text, []
+    fm = fm_match.group(1)
+    globs_m = re.search(r"(?im)^[ \t]*globs\s*:\s*(.+)$", fm)
+    if not globs_m or globs_m.group(1).strip() in ("", "[]", "''", '""', "null", "~"):
+        return text, []
+    aa_m = re.search(r"(?im)^([ \t]*alwaysApply\s*:\s*)true\b", fm)
+    if not aa_m:
+        return text, []
+    start = fm_match.start(1) + aa_m.start()
+    end = fm_match.start(1) + aa_m.end()
+    new_text = text[:start] + aa_m.group(1) + "false" + text[end:]
+    return new_text, [("FIX-OPT-MDC-ALWAYS-APPLY", "Set alwaysApply: false in glob-scoped Cursor .mdc rule (OPT005)")]
+
+
+def _fix_opt_python_caps(
+    path: Path, text: str, allowed: set[str] | None
+) -> tuple[str, list[tuple[str, str]]]:
+    """OPT009 & OPT010: Insert max_tokens and agent loop caps in Python source (AST-verified)."""
+    import ast as _ast
+    from remmap.scanners.optimization import _MAX_TOKEN_KWARGS, _call_chain, _has_kwarg, _is_llm_api_call
+
+    do_opt009 = allowed is None or "FIX-OPT-MAX-TOKENS" in allowed
+    do_opt010 = allowed is None or "FIX-OPT-AGENT-LOOP-CAP" in allowed
+    if (not do_opt009 and not do_opt010) or path.suffix.lower() != ".py":
+        return text, []
+    try:
+        tree = _ast.parse(text)
+    except SyntaxError:
+        return text, []
+
+    imported_modules: set[str] = set()
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Import):
+            for alias in node.names:
+                imported_modules.add(alias.name.split(".")[0].lower())
+        elif isinstance(node, _ast.ImportFrom) and node.module:
+            imported_modules.add(node.module.split(".")[0].lower())
+
+    lines = text.splitlines(keepends=True)
+    insertions: list[tuple[int, str]] = []
+    fixes: list[tuple[str, str]] = []
+
+    for node in _ast.walk(tree):
+        if not isinstance(node, _ast.Call):
+            continue
+        if node.end_lineno is None or node.end_col_offset is None:
+            continue
+        close_idx = _line_col_to_offset(lines, node.end_lineno, node.end_col_offset) - 1
+        chain = _call_chain(node.func)
+
+        if do_opt009:
+            is_llm, llm_name = _is_llm_api_call(node)
+            if is_llm and not _has_kwarg(node, _MAX_TOKEN_KWARGS):
+                if llm_name == "chat.completions.create":
+                    kw = "max_completion_tokens=4096"
+                elif llm_name == "responses.create":
+                    kw = "max_output_tokens=4096"
+                else:
+                    kw = "max_tokens=4096"
+                insertions.append((close_idx, kw))
+                fixes.append(("FIX-OPT-MAX-TOKENS", f"Added {kw} cap to {llm_name}(...) (OPT009)"))
+                continue
+
+        if do_opt010 and chain:
+            last = chain[-1]
+            if last == "Agent" and ("crewai" in imported_modules or _has_kwarg(node, {"role", "goal"})):
+                if not _has_kwarg(node, {"max_iter", "max_iterations"}):
+                    insertions.append((close_idx, "max_iter=15"))
+                    fixes.append(("FIX-OPT-AGENT-LOOP-CAP", "Added max_iter=15 cap to CrewAI Agent(...) (OPT010)"))
+            elif last == "AgentExecutor":
+                if not _has_kwarg(node, {"max_iterations"}):
+                    insertions.append((close_idx, "max_iterations=15"))
+                    fixes.append(("FIX-OPT-AGENT-LOOP-CAP", "Added max_iterations=15 cap to AgentExecutor(...) (OPT010)"))
+            elif len(chain) >= 2 and chain[-2] == "Runner" and last in ("run", "run_sync", "run_streamed"):
+                if not _has_kwarg(node, {"max_turns"}):
+                    insertions.append((close_idx, "max_turns=15"))
+                    fixes.append(("FIX-OPT-AGENT-LOOP-CAP", f"Added max_turns=15 cap to Runner.{last}(...) (OPT010)"))
+            elif last in ("initiate_chat", "a_initiate_chat"):
+                if not _has_kwarg(node, {"max_turns"}):
+                    insertions.append((close_idx, "max_turns=15"))
+                    fixes.append(("FIX-OPT-AGENT-LOOP-CAP", f"Added max_turns=15 cap to {last}(...) (OPT010)"))
+
+    if not insertions:
+        return text, []
+    new_text = _ast_insert_kwarg_in_calls(text, insertions)
+    if new_text is None or new_text == text:
+        return text, []
+    return new_text, fixes
+
+
 def run_fix(
     target: str | Path = ".",
     *,
@@ -1187,9 +1318,13 @@ def run_fix(
     if verify:
         from remmap.scanners.auto import scan_auto
 
+        from remmap.scanners.optimization import scan_optimization
+
         pre_scan = scan_auto(root)
-        report.findings_before = len(pre_scan.findings)
-        for f in pre_scan.findings:
+        pre_opt = scan_optimization(root)
+        pre_all = list(pre_scan.findings) + list(pre_opt.findings)
+        report.findings_before = len(pre_all)
+        for f in pre_all:
             before_rule_counts[f.rule_id] = before_rule_counts.get(f.rule_id, 0) + 1
 
     files = iter_files(root)
@@ -1203,6 +1338,8 @@ def run_fix(
         _fix_dockerfile,
         _fix_terraform_iac,
         _fix_helm_values,
+        _fix_opt_cursor_mdc,
+        _fix_opt_python_caps,
     ]
     if optimize_mcp or (allowed is not None and "FIX-MCP-MINIFY" in allowed):
         fix_fns.append(_fix_optimize_mcp_schema)
@@ -1280,11 +1417,15 @@ def run_fix(
     if verify and apply:
         from remmap.scanners.auto import scan_auto
 
+        from remmap.scanners.optimization import scan_optimization
+
         post_scan = scan_auto(root)
+        post_opt = scan_optimization(root)
+        post_all = list(post_scan.findings) + list(post_opt.findings)
         report.verified = True
-        report.findings_after = len(post_scan.findings)
+        report.findings_after = len(post_all)
         after_rule_counts: dict[str, int] = {}
-        for f in post_scan.findings:
+        for f in post_all:
             after_rule_counts[f.rule_id] = after_rule_counts.get(f.rule_id, 0) + 1
         for rid in sorted(targeted_rule_ids):
             if before_rule_counts.get(rid, 0) > 0 and after_rule_counts.get(rid, 0) == 0:

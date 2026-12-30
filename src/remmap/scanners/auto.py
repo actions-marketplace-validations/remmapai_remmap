@@ -179,6 +179,13 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
         combined.findings.extend(sub.findings)
         combined.errors.extend(sub.errors)
 
+    if allowed_scanners is not None and 'optimization' in allowed_scanners:
+        from remmap.scanners.optimization import scan_optimization
+        opt_res = scan_optimization(root)
+        combined.scanners_run.append('optimization')
+        combined.files_scanned += opt_res.files_scanned
+        combined.findings.extend(opt_res.findings)
+        combined.errors.extend(opt_res.errors)
     if allowed_scanners is not None and 'redteam' in allowed_scanners:
         from remmap.redteam import scan_redteam
         rt = scan_redteam(root)

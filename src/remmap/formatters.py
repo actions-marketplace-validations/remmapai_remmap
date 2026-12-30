@@ -124,6 +124,14 @@ def format_text(result: ScanResult) -> str:
                 lines.append(f"      Detail:   {sug['detail']}")
             if sug.get("evidence"):
                 lines.append(f"      Evidence: {sug['evidence']}")
+    has_opt = result.subcommand == "optimize" or "optimization" in result.scanners_run or any(
+        f.scanner in ("optimization", "optimize") or f.rule_id.startswith("OPT")
+        for f in result.findings
+    )
+    if has_opt:
+        from remmap.scanners.optimization import format_optimization_summary_text, summarize_optimization_impact
+
+        lines.append(format_optimization_summary_text(summarize_optimization_impact(result.findings)).rstrip("\n"))
     lines.append("")
     lines.append("Tip: run 'remmap explain <RULE-ID>' for remediation details and framework mappings.")
     return "\n".join(lines) + "\n"
@@ -155,6 +163,14 @@ def format_json(result: ScanResult) -> str:
         payload["suppressed_by_model"] = [f.to_dict() for f in result.llm_suppressed]
     if getattr(result, "baseline", None):
         payload["baseline"] = dict(result.baseline)
+    has_opt = result.subcommand == "optimize" or "optimization" in result.scanners_run or any(
+        f.scanner in ("optimization", "optimize") or f.rule_id.startswith("OPT")
+        for f in result.findings
+    )
+    if has_opt:
+        from remmap.scanners.optimization import summarize_optimization_impact
+
+        payload["optimization_summary"] = summarize_optimization_impact(result.findings)
     return json.dumps(payload, indent=2) + "\n"
 
 

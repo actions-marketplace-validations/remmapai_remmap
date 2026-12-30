@@ -10,6 +10,7 @@ from remmap.scanners.infra import scan_infra
 from remmap.scanners.mcp import scan_mcp
 from remmap.scanners.model import scan_model
 from remmap.scanners.optimize import scan_optimize
+from remmap.scanners.optimization import scan_optimization, summarize_optimization_impact
 from remmap.scanners.site import scan_site
 from remmap.scanners.skill import scan_skill
 from remmap.scanners.snowflake import scan_snowflake
@@ -39,6 +40,8 @@ __all__ = [
     "scan_mcp",
     "scan_model",
     "scan_optimize",
+    "scan_optimization",
+    "summarize_optimization_impact",
     "scan_site",
     "scan_skill",
     "scan_snowflake",

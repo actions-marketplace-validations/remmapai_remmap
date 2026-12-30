@@ -1,0 +1,1700 @@
+"""First-class RemMap AI Optimization Pillar scanner (OPT001-OPT019).
+
+Deterministic, zero-dependency static analysis covering:
+- MCP tool/config bloat (OPT001-OPT003)
+- Agent instruction & context bloat (OPT004-OPT007, OPT016)
+- Prompt caching gaps (OPT008)
+- Runtime caps & unbounded agent loops (OPT009-OPT010, OPT012)
+- Model routing & structured outputs (OPT011, OPT013)
+- RAG & embedding efficiency (OPT014-OPT015)
+- Deterministic workload offloading & 3-tier routing (OPT017-OPT019)
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+from collections import Counter, defaultdict
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from remmap.models import Finding, ScanResult
+from remmap.rules import make_finding
+from remmap.scanners.common import SKIP_DIRS, deduplicate_findings, is_fixture_path
+
+MAX_FILE_BYTES = 2 * 1024 * 1024
+_FENCE = chr(96) * 3
+
+_SCANNABLE_SUFFIXES: frozenset[str] = frozenset({
+    ".py", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
+    ".json", ".jsonl", ".yaml", ".yml", ".md", ".mdc", ".txt",
+})
+
+_INSTRUCTION_FILENAMES: frozenset[str] = frozenset({
+    "claude.md",
+    "agents.md",
+    ".cursorrules",
+    "skill.md",
+    "copilot-instructions.md",
+})
+
+_MCP_CONFIG_NAMES: frozenset[str] = frozenset({
+    ".mcp.json",
+    "mcp.json",
+    "claude_desktop_config.json",
+    "cline_mcp_settings.json",
+})
+
+_SCOPING_KEYS: frozenset[str] = frozenset({
+    "toolfilter", "tool_filter", "allowedtools", "allowed_tools",
+    "lazyload", "lazy_load", "defer_loading", "deferloading",
+    "dynamic", "enabledtools", "enabled_tools", "include_tools",
+    "includetools", "scoped", "scopes",
+})
+
+_LLM_CALL_SUFFIXES: tuple[tuple[str, ...], ...] = (
+    ("messages", "create"),
+    ("messages", "stream"),
+    ("chat", "completions", "create"),
+    ("responses", "create"),
+    ("litellm", "completion"),
+    ("litellm", "acompletion"),
+)
+
+_LLM_DIRECT_FUNCS: frozenset[str] = frozenset({
+    "completion",
+    "acompletion",
+    "generate_content",
+    "generate_content_async",
+})
+
+_MAX_TOKEN_KWARGS: frozenset[str] = frozenset({
+    "max_tokens",
+    "max_completion_tokens",
+    "max_output_tokens",
+    "max_new_tokens",
+    "max_tokens_to_sample",
+    "generation_config",
+    "config",
+})
+
+_STRUCTURED_OUTPUT_KWARGS: frozenset[str] = frozenset({
+    "response_format",
+    "output_schema",
+    "response_schema",
+    "response_mime_type",
+    "tools",
+    "tool_choice",
+    "functions",
+    "function_call",
+    "text_format",
+})
+
+_FRONTIER_MODEL_RE = re.compile(
+    r"(?:claude-(?:opus-4|3-opus|3\.5-opus)|(?:^|[/\-_])opus(?:[/\-_0-9.]|$)|"
+    r"\bo1(?:-preview|-pro|-202\d)?\b|\bo3(?:-pro|-202\d)?\b|\bgpt-5-pro\b)",
+    re.IGNORECASE,
+)
+
+_LIGHTWEIGHT_FUNC_RE = re.compile(
+    r"(?:^|_)(?:route|router|classify|classifier|triage|summarize|summary|"
+    r"extract|extractor|tag|tagger|title|titler|commit_msg|commit_message)(?:$|_)",
+    re.IGNORECASE,
+)
+
+_RERANK_SIGNAL_RE = re.compile(
+    r"\b(?:rerank|reranker|cross_?encoder|coherererank|flashrank|contextualcompressionretriever|"
+    r"bge[-_]reranker|rank_bm25)\b",
+    re.IGNORECASE,
+)
+
+_TS_LLM_CALL_RE = re.compile(
+    r"\b(?:messages\.create|chat\.completions\.create|responses\.create|generateContent)\s*\(\s*\{",
+)
+
+_TS_MAX_TOKENS_RE = re.compile(
+    r"\b(?:max_tokens|maxTokens|max_completion_tokens|maxCompletionTokens|"
+    r"max_output_tokens|maxOutputTokens|generationConfig)\b|\.\.\.",
+)
+
+_TS_DESC_RE = re.compile(
+    r"""\bdescription\s*:\s*(?P<q>["'\x60])(?P<body>(?:\\.|(?!(?P=q)).)*)(?P=q)""",
+    re.DOTALL,
+)
+
+_FRONTMATTER_RE = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*(?:\r?\n|\Z)", re.DOTALL)
+
+# Deterministic offload patterns (OPT017, OPT018, OPT019)
+_OPT017_RE = re.compile(
+    r"(?:"
+    r"\b(?:validate|check|verify)\s+(?:whether\s+)?(?:the\s+|this\s+|an?\s+)?(?:email(?:\s+address)?|url|uri|uuid|ipv[46]|ip\s+address|date|timestamp|iso[- ]?8601|json(?:\s+syntax)?|regex|regular\s+expression|phone\s+number)\b"
+    r"|\bconvert\s+(?:the\s+|this\s+)?(?:csv|json|yaml|yml|xml|toml)\s+(?:to|into)\s+(?:csv|json|yaml|yml|xml|toml)\b"
+    r"|\b(?:parse|transform)\s+(?:this\s+|the\s+)?(?:csv|xml|yaml|toml)\s+(?:to|into)\s+(?:json|csv|yaml|xml)\b"
+    r"|\b(?:sort|dedupe|deduplicate|remove\s+duplicates?\s+from|filter)\s+(?:this\s+|the\s+)?(?:list|array|rows|items|records|json)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_OPT018_RE = re.compile(
+    r"(?:"
+    r"\b(?:calculate|compute|sum|average|total)\s+(?:the\s+|these\s+)?(?:sum|average|mean|median|total|subtotal|tax|discount|percentage|numbers|values|prices|costs)\b"
+    r"|\bconvert\s+(?:the\s+|this\s+)?(?:temperature|celsius|fahrenheit|kilometers?|miles?|pounds?|kilograms?|units?|timezone|utc\s+to|est\s+to|pst\s+to|currency\s+at\s+(?:a\s+)?fixed\s+rate)\b"
+    r"|\bif\s+(?:the\s+)?(?:input|text|message|query)\s+(?:contains|starts\s+with|equals|matches)\s+['\"]?[a-z0-9_-]+['\"]?\s*(?:,|then)?\s*(?:return|output|route\s+to|respond\s+with)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_OPT019_TEMPLATE_RE = re.compile(
+    r"(?:"
+    r"\b(?:format|render|convert)\s+(?:this\s+|the\s+)?(?:json|dict|object|data|rows|records)\s+(?:into|as)\s+(?:a\s+)?(?:markdown\s+table|html\s+table|csv\s+row|bullet\s+list|fixed\s+template)\b"
+    r"|\bfill\s+in\s+(?:this\s+|the\s+)?(?:template|placeholders?)\s+with\s+(?:the\s+|these\s+)?(?:fields|values|variables)\b"
+    r"|\b(?:capitalize|uppercase|lowercase|title[- ]case|trim\s+whitespace)\s+(?:and\s+format\s+)?(?:this\s+|the\s+)?(?:string|text|address|name|fields)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_DATA_FENCE_LANGS: frozenset[str] = frozenset({
+    "json", "jsonc", "jsonl", "yaml", "yml", "csv", "tsv", "log", "logs", "txt", "text", "",
+})
+
+
+def _opt_metadata(
+    category: str,
+    tokens_saved: int,
+    *,
+    offload_tier: str = "tier3_optimize_frontier",
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    saved = max(1, int(tokens_saved))
+    per_10k = saved * 10_000
+    if per_10k >= 1_000_000:
+        per_10k_str = f"~{per_10k / 1_000_000:.1f}M tokens per 10k turns"
+    elif per_10k >= 1_000:
+        per_10k_str = f"~{per_10k // 1_000}k tokens per 10k turns"
+    else:
+        per_10k_str = f"~{per_10k:,} tokens per 10k turns"
+    md: dict[str, Any] = {
+        "pillar": "optimization",
+        "optimization_category": category,
+        "estimated_tokens_saved_per_turn": saved,
+        "estimated_monthly_savings_note": f"~{saved:,} tokens/turn ({per_10k_str})",
+        "offload_tier": offload_tier,
+    }
+    if extra:
+        md.update(extra)
+    return md
+
+
+def is_instruction_file(path: Path) -> bool:
+    """Return True if path is an always-loaded or skill agent instruction file."""
+    name = path.name.lower()
+    if name in _INSTRUCTION_FILENAMES:
+        return True
+    parts = [p.lower() for p in path.parts]
+    if ".github" in parts and name == "copilot-instructions.md":
+        return True
+    return False
+
+
+def is_cursor_mdc(path: Path) -> bool:
+    parts = [p.lower() for p in path.parts]
+    return path.suffix.lower() == ".mdc" and (
+        (".cursor" in parts and "rules" in parts) or "rules" in parts
+    )
+
+
+def is_prompt_markdown(path: Path) -> bool:
+    if is_instruction_file(path) or is_cursor_mdc(path):
+        return True
+    if path.suffix.lower() == ".md":
+        parts = [p.lower() for p in path.parts]
+        if any(p in ("prompts", "skills", "agents") for p in parts):
+            return True
+    return False
+
+
+def is_mcp_config_path(path: Path) -> bool:
+    if path.suffix.lower() != ".json":
+        return False
+    name = path.name.lower()
+    if name in _MCP_CONFIG_NAMES:
+        return True
+    parts = [p.lower() for p in path.parts]
+    if name == "mcp.json" and any(p in (".cursor", ".vscode", ".claude", ".windsurf") for p in parts):
+        return True
+    return "mcp" in name
+
+
+def is_optimization_file(path: Path) -> bool:
+    return path.suffix.lower() in _SCANNABLE_SUFFIXES or is_instruction_file(path)
+
+
+def _iter_opt_files(root: Path) -> list[Path]:
+    if root.is_file():
+        return [root] if is_optimization_file(root) else []
+    files: list[Path] = []
+    is_project_with_src = (root / "src").is_dir() and (root / "tests").is_dir()
+    for item in sorted(root.rglob("*")):
+        if not item.is_file():
+            continue
+        rel_parts = item.relative_to(root).parts
+        if any(part in SKIP_DIRS for part in rel_parts):
+            continue
+        if is_fixture_path(item, root):
+            continue
+        if is_project_with_src and rel_parts and rel_parts[0] == "tests":
+            continue
+        if is_optimization_file(item):
+            files.append(item)
+    return files
+
+
+def _line_of_offset(text: str, offset: int) -> int:
+    return text.count("\n", 0, max(0, offset)) + 1
+
+
+def _find_key_line(text: str, key: str) -> int:
+    m = re.search(rf'"{re.escape(key)}"\s*:', text)
+    return _line_of_offset(text, m.start()) if m else 1
+
+
+def _call_chain(node: ast.expr) -> tuple[str, ...]:
+    parts: list[str] = []
+    cur: ast.expr = node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+    parts.reverse()
+    return tuple(parts)
+
+
+def _is_llm_api_call(call: ast.Call) -> tuple[bool, str]:
+    chain = _call_chain(call.func)
+    if not chain:
+        return False, ""
+    for suffix in _LLM_CALL_SUFFIXES:
+        if len(chain) >= len(suffix) and chain[-len(suffix):] == suffix:
+            return True, ".".join(suffix)
+    if chain[-1] in _LLM_DIRECT_FUNCS:
+        if chain[-1] in ("completion", "acompletion"):
+            if len(chain) >= 2 and chain[-2] in ("litellm", "llm", "client"):
+                return True, ".".join(chain[-2:])
+            return False, ""
+        return True, chain[-1]
+    return False, ""
+
+
+def _has_kwarg(call: ast.Call, names: frozenset[str] | set[str]) -> bool:
+    for kw in call.keywords:
+        if kw.arg is None:
+            return True
+        if kw.arg in names:
+            return True
+    return False
+
+
+def _get_kwarg(call: ast.Call, name: str) -> ast.expr | None:
+    for kw in call.keywords:
+        if kw.arg == name:
+            return kw.value
+    return None
+
+
+def _const_str(node: ast.expr | None, str_vars: dict[str, str] | None = None) -> str | None:
+    if node is None:
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name) and str_vars and node.id in str_vars:
+        return str_vars[node.id]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _const_str(node.left, str_vars)
+        right = _const_str(node.right, str_vars)
+        if left is not None and right is not None:
+            return left + right
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for v in node.values:
+            if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                parts.append(v.value)
+            else:
+                parts.append("{var}")
+        return "".join(parts)
+    return None
+
+
+def _collect_strings_from_expr(node: ast.expr | None, str_vars: dict[str, str]) -> list[str]:
+    out: list[str] = []
+    if node is None:
+        return out
+    direct = _const_str(node, str_vars)
+    if direct is not None:
+        out.append(direct)
+        return out
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+            out.append(sub.value)
+        elif isinstance(sub, ast.Name) and sub.id in str_vars:
+            out.append(str_vars[sub.id])
+    return out
+
+
+def _expr_contains_key(node: ast.expr | None, key_name: str, dict_vars: dict[str, ast.expr]) -> bool:
+    if node is None:
+        return False
+    seen: set[int] = set()
+    stack: list[ast.AST] = [node]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, ast.Constant) and cur.value == key_name:
+            return True
+        if isinstance(cur, ast.keyword) and cur.arg == key_name:
+            return True
+        if isinstance(cur, ast.Name) and cur.id in dict_vars:
+            stack.append(dict_vars[cur.id])
+        stack.extend(ast.iter_child_nodes(cur))
+    return False
+
+
+def _has_scoping_config(obj: Any) -> bool:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k).lower() in _SCOPING_KEYS and v not in (None, False, "", [], {}):
+                return True
+            if isinstance(v, dict) and _has_scoping_config(v):
+                return True
+    return False
+
+
+def _scan_json_file(
+    fpath: Path,
+    rel: str,
+    text: str,
+    mcp_server_locations: dict[str, list[tuple[str, int]]],
+    mcp_tool_locations: dict[str, list[tuple[str, int]]],
+) -> list[Finding]:
+    findings: list[Finding] = []
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return findings
+
+    if not isinstance(data, dict):
+        return findings
+
+    servers_obj = data.get("mcpServers") or data.get("mcp_servers")
+    if servers_obj is None and is_mcp_config_path(fpath) and isinstance(data.get("servers"), dict):
+        servers_obj = data.get("servers")
+
+    if isinstance(servers_obj, dict):
+        active_servers: list[str] = []
+        for sname, scfg in servers_obj.items():
+            if isinstance(scfg, dict) and (scfg.get("disabled") is True or scfg.get("enabled") is False):
+                continue
+            active_servers.append(str(sname))
+            mcp_server_locations[str(sname)].append((rel, _find_key_line(text, str(sname))))
+
+        if len(active_servers) > 8 and not _has_scoping_config(data):
+            excess = len(active_servers) - 8
+            findings.append(
+                make_finding(
+                    "OPT002",
+                    target=rel,
+                    line=_find_key_line(text, "mcpServers") if "mcpServers" in data else 1,
+                    message=(
+                        f"MCP config enables {len(active_servers)} always-on servers without tool filtering "
+                        f"or lazy loading (threshold: 8)."
+                    ),
+                    evidence=f"{len(active_servers)} active MCP servers configured",
+                    metadata=_opt_metadata(
+                        "mcp-bloat",
+                        excess * 350,
+                        extra={"active_servers": len(active_servers), "threshold": 8},
+                    ),
+                )
+            )
+
+    tools = data.get("tools")
+    if isinstance(tools, list) and tools and all(isinstance(t, dict) for t in tools[:5]):
+        looks_like_mcp_tools = any(
+            isinstance(t, dict) and ("inputSchema" in t or "parameters" in t or ("name" in t and "description" in t))
+            for t in tools
+        )
+        if looks_like_mcp_tools:
+            if len(tools) > 30 and not _has_scoping_config(data):
+                excess = len(tools) - 30
+                findings.append(
+                    make_finding(
+                        "OPT002",
+                        target=rel,
+                        line=_find_key_line(text, "tools"),
+                        message=(
+                            f"MCP tool manifest exposes {len(tools)} static tools simultaneously "
+                            f"without scoping or lazy loading (threshold: 30)."
+                        ),
+                        evidence=f"{len(tools)} static tools in manifest",
+                        metadata=_opt_metadata(
+                            "mcp-bloat",
+                            excess * 180,
+                            extra={"tool_count": len(tools), "threshold": 30},
+                        ),
+                    )
+                )
+
+            local_tool_counts: Counter[str] = Counter()
+            for t in tools:
+                if not isinstance(t, dict):
+                    continue
+                tname = str(t.get("name", "") or "")
+                desc = t.get("description")
+                if tname:
+                    local_tool_counts[tname] += 1
+                    mcp_tool_locations[tname].append((rel, _find_key_line(text, tname)))
+                if isinstance(desc, str) and len(desc) > 500:
+                    saved = max(1, (len(desc) - 250) // 4)
+                    findings.append(
+                        make_finding(
+                            "OPT001",
+                            target=rel,
+                            line=_find_key_line(text, tname) if tname else 1,
+                            message=(
+                                f"MCP tool '{tname or 'unnamed'}' description is {len(desc)} chars "
+                                f"(exceeds 500-char budget; inflates every turn)."
+                            ),
+                            evidence=f"description length={len(desc)} chars",
+                            metadata=_opt_metadata(
+                                "mcp-bloat",
+                                saved,
+                                extra={"tool_name": tname, "description_chars": len(desc)},
+                            ),
+                        )
+                    )
+            for tname, cnt in local_tool_counts.items():
+                if cnt > 1:
+                    findings.append(
+                        make_finding(
+                            "OPT003",
+                            target=rel,
+                            line=_find_key_line(text, tname),
+                            message=f"Duplicate MCP tool definition '{tname}' appears {cnt} times in {rel}.",
+                            evidence=f"duplicate tool: {tname} ({cnt}x)",
+                            metadata=_opt_metadata("mcp-bloat", 180 * (cnt - 1), extra={"duplicate_tool": tname}),
+                        )
+                    )
+
+    has_rerank = bool(_RERANK_SIGNAL_RE.search(text))
+    if not has_rerank:
+        for k_key in ("top_k", "topK"):
+            val = data.get(k_key)
+            if isinstance(val, int) and val > 20:
+                findings.append(
+                    make_finding(
+                        "OPT014",
+                        target=rel,
+                        line=_find_key_line(text, k_key),
+                        message=f"RAG config sets {k_key}={val} (>20) without a reranker, flooding context with low-relevance chunks.",
+                        evidence=f"{k_key}={val}",
+                        metadata=_opt_metadata("rag-efficiency", (val - 10) * 250, extra={k_key: val}),
+                    )
+                )
+        cs = data.get("chunk_size") or data.get("chunkSize")
+        if isinstance(cs, int) and cs > 2000:
+            findings.append(
+                make_finding(
+                    "OPT014",
+                    target=rel,
+                    line=_find_key_line(text, "chunk_size" if "chunk_size" in data else "chunkSize"),
+                    message=f"RAG config sets chunk_size={cs} (>2000) without reranking, inflating retrieved context.",
+                    evidence=f"chunk_size={cs}",
+                    metadata=_opt_metadata("rag-efficiency", max(100, (cs - 1000) // 4), extra={"chunk_size": cs}),
+                )
+            )
+
+    prompt_texts: list[str] = []
+    for pkey in ("system_prompt", "systemPrompt", "system", "prompt"):
+        pv = data.get(pkey)
+        if isinstance(pv, str) and len(pv) >= 15:
+            prompt_texts.append(pv)
+    msgs = data.get("messages")
+    if isinstance(msgs, list):
+        for m in msgs:
+            if isinstance(m, dict) and m.get("role") in ("system", "user") and isinstance(m.get("content"), str):
+                prompt_texts.append(m["content"])
+    if prompt_texts:
+        findings.extend(_check_prompt_offload_texts(rel, text, prompt_texts, default_line=1))
+
+    return findings
+
+
+def _scan_yaml_file(fpath: Path, rel: str, text: str) -> list[Finding]:
+    findings: list[Finding] = []
+    if "inputSchema" in text or "mcpServers" in text or "tools:" in text:
+        for m in re.finditer(r'(?m)^[ \t]*description\s*:\s*["\']?([^"\'\n]{501,})["\']?\s*$', text):
+            desc = m.group(1)
+            findings.append(
+                make_finding(
+                    "OPT001",
+                    target=rel,
+                    line=_line_of_offset(text, m.start()),
+                    message=f"MCP/tool YAML description is {len(desc)} chars (exceeds 500-char budget).",
+                    evidence=f"description length={len(desc)} chars",
+                    metadata=_opt_metadata("mcp-bloat", max(1, (len(desc) - 250) // 4)),
+                )
+            )
+
+    if not _RERANK_SIGNAL_RE.search(text):
+        for m in re.finditer(r"(?m)^[ \t]*(top_k|topK)\s*:\s*(\d+)\b", text):
+            val = int(m.group(2))
+            if val > 20:
+                findings.append(
+                    make_finding(
+                        "OPT014",
+                        target=rel,
+                        line=_line_of_offset(text, m.start()),
+                        message=f"RAG YAML config sets {m.group(1)}={val} (>20) without reranking.",
+                        evidence=f"{m.group(1)}: {val}",
+                        metadata=_opt_metadata("rag-efficiency", (val - 10) * 250),
+                    )
+                )
+        for m in re.finditer(r"(?m)^[ \t]*(chunk_size|chunkSize)\s*:\s*(\d+)\b", text):
+            val = int(m.group(2))
+            if val > 2000:
+                findings.append(
+                    make_finding(
+                        "OPT014",
+                        target=rel,
+                        line=_line_of_offset(text, m.start()),
+                        message=f"RAG YAML config sets {m.group(1)}={val} (>2000) without reranking.",
+                        evidence=f"{m.group(1)}: {val}",
+                        metadata=_opt_metadata("rag-efficiency", max(100, (val - 1000) // 4)),
+                    )
+                )
+
+    if re.search(r"(?m)^[ \t]*(?:system_prompt|system|prompt|instructions)\s*:", text):
+        findings.extend(_check_prompt_offload_texts(rel, text, [text], default_line=1))
+
+    return findings
+
+
+def _scan_instruction_file(
+    fpath: Path,
+    rel: str,
+    text: str,
+    paragraph_index: dict[str, list[tuple[str, int, str]]],
+) -> list[Finding]:
+    findings: list[Finding] = []
+
+    if is_instruction_file(fpath):
+        est_tokens = len(text) // 4
+        if est_tokens > 3500:
+            excess = est_tokens - 3500
+            findings.append(
+                make_finding(
+                    "OPT004",
+                    target=rel,
+                    line=1,
+                    message=(
+                        f"Agent instruction file '{fpath.name}' is ~{est_tokens:,} estimated tokens "
+                        f"(exceeds 3,500-token budget by ~{excess:,} tokens/turn)."
+                    ),
+                    evidence=f"estimated_tokens={est_tokens} ({len(text):,} chars)",
+                    metadata=_opt_metadata(
+                        "context-bloat",
+                        excess,
+                        extra={"estimated_tokens": est_tokens, "excess_tokens": excess, "budget": 3500},
+                    ),
+                )
+            )
+
+        in_fence = False
+        cur_para_lines: list[str] = []
+        para_start = 1
+        for idx, raw_line in enumerate(text.splitlines(), start=1):
+            stripped = raw_line.strip()
+            if stripped.startswith(_FENCE):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            if not stripped:
+                if cur_para_lines:
+                    joined = " ".join(cur_para_lines)
+                    norm = re.sub(r"\s+", " ", joined).strip()
+                    if len(norm) > 200:
+                        paragraph_index[norm.lower()].append((rel, para_start, norm[:120]))
+                    cur_para_lines = []
+            else:
+                if not cur_para_lines:
+                    para_start = idx
+                cur_para_lines.append(stripped)
+        if cur_para_lines:
+            joined = " ".join(cur_para_lines)
+            norm = re.sub(r"\s+", " ", joined).strip()
+            if len(norm) > 200:
+                paragraph_index[norm.lower()].append((rel, para_start, norm[:120]))
+
+    if is_cursor_mdc(fpath):
+        fm_match = _FRONTMATTER_RE.match(text)
+        if fm_match:
+            fm = fm_match.group(1)
+            aa_match = re.search(r"(?im)^[ \t]*alwaysApply\s*:\s*true\b", fm)
+            if aa_match:
+                globs_match = re.search(r"(?im)^[ \t]*globs\s*:\s*(.+)$", fm)
+                has_globs = bool(
+                    globs_match
+                    and globs_match.group(1).strip() not in ("", "[]", "''", '""', "null", "~")
+                )
+                est_tokens = len(text) // 4
+                if has_globs or est_tokens > 800:
+                    aa_line = _line_of_offset(text, fm_match.start(1) + aa_match.start())
+                    reason = (
+                        "globs: is already defined so alwaysApply: true overrides file scoping"
+                        if has_globs
+                        else f"rule file is ~{est_tokens:,} tokens (>800) with no file scoping"
+                    )
+                    findings.append(
+                        make_finding(
+                            "OPT005",
+                            target=rel,
+                            line=aa_line,
+                            message=f"Overbroad 'alwaysApply: true' in {rel}: {reason}.",
+                            evidence="alwaysApply: true",
+                            metadata=_opt_metadata(
+                                "context-bloat",
+                                max(100, est_tokens),
+                                extra={"has_globs": has_globs, "estimated_tokens": est_tokens},
+                            ),
+                        )
+                    )
+
+    if is_prompt_markdown(fpath):
+        lines = text.splitlines()
+        i = 0
+        while i < len(lines):
+            stripped = lines[i].strip()
+            if stripped.startswith(_FENCE):
+                lang = stripped[3:].strip().lower().split()[0] if len(stripped) > 3 else ""
+                start_line = i + 1
+                block_lines: list[str] = []
+                i += 1
+                while i < len(lines) and not lines[i].strip().startswith(_FENCE):
+                    block_lines.append(lines[i])
+                    i += 1
+                if len(block_lines) > 40 and lang in _DATA_FENCE_LANGS:
+                    is_data_block = lang in ("json", "jsonc", "jsonl", "yaml", "yml", "csv", "tsv", "log", "logs")
+                    if not is_data_block:
+                        sample = block_lines[:20]
+                        data_like = sum(
+                            1
+                            for ln in sample
+                            if (
+                                ln.strip().startswith(("{", "}", "[", "]", '"', "- "))
+                                or ln.count(",") >= 2
+                                or re.match(r"^\s*[\w.-]+\s*:", ln)
+                                or re.match(r"^\d{4}-\d{2}-\d{2}", ln.strip())
+                            )
+                        )
+                        is_data_block = data_like >= 12
+                    if is_data_block:
+                        block_chars = sum(len(ln) + 1 for ln in block_lines)
+                        findings.append(
+                            make_finding(
+                                "OPT007",
+                                target=rel,
+                                line=start_line,
+                                message=(
+                                    f"Bloated inline data block ({len(block_lines)} lines, ~{block_chars // 4:,} tokens) "
+                                    f"inside prompt/skill file {rel}; reference an external helper file instead."
+                                ),
+                                evidence=f"{_FENCE}{lang} ({len(block_lines)} lines)",
+                                metadata=_opt_metadata(
+                                    "context-bloat",
+                                    max(100, block_chars // 4),
+                                    extra={"block_lines": len(block_lines), "lang": lang or "data"},
+                                ),
+                            )
+                        )
+            i += 1
+
+    return findings
+
+
+def _check_prompt_offload_texts(
+    rel: str,
+    full_text: str,
+    prompt_texts: Sequence[str],
+    *,
+    default_line: int = 1,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    emitted: set[str] = set()
+    for ptxt in prompt_texts:
+        if "OPT017" not in emitted:
+            m17 = _OPT017_RE.search(ptxt)
+            if m17:
+                emitted.add("OPT017")
+                findings.append(
+                    make_finding(
+                        "OPT017",
+                        target=rel,
+                        line=default_line,
+                        message=(
+                            f"LLM invoked for deterministic validation, parsing, or format conversion "
+                            f"('{m17.group(0)}'); replace with pure deterministic code (100% accurate, $0)."
+                        ),
+                        evidence=m17.group(0)[:180],
+                        metadata=_opt_metadata(
+                            "deterministic-offload",
+                            1200,
+                            offload_tier="tier1_deterministic",
+                            extra={"matched_task": m17.group(0)},
+                        ),
+                    )
+                )
+        if "OPT018" not in emitted:
+            m18 = _OPT018_RE.search(ptxt)
+            if m18:
+                emitted.add("OPT018")
+                findings.append(
+                    make_finding(
+                        "OPT018",
+                        target=rel,
+                        line=default_line,
+                        message=(
+                            f"LLM used for deterministic math, aggregation, or static lookup routing "
+                            f"('{m18.group(0)}'); offload to deterministic code."
+                        ),
+                        evidence=m18.group(0)[:180],
+                        metadata=_opt_metadata(
+                            "deterministic-offload",
+                            900,
+                            offload_tier="tier1_deterministic",
+                            extra={"matched_task": m18.group(0)},
+                        ),
+                    )
+                )
+        if "OPT019" not in emitted:
+            m19 = _OPT019_TEMPLATE_RE.search(ptxt)
+            if m19:
+                emitted.add("OPT019")
+                findings.append(
+                    make_finding(
+                        "OPT019",
+                        target=rel,
+                        line=default_line,
+                        message=(
+                            f"LLM invoked for static deterministic formatting/templating "
+                            f"('{m19.group(0)}'); use a deterministic formatter/template or cache."
+                        ),
+                        evidence=m19.group(0)[:180],
+                        metadata=_opt_metadata(
+                            "deterministic-offload",
+                            1000,
+                            offload_tier="tier1_deterministic",
+                            extra={"matched_task": m19.group(0)},
+                        ),
+                    )
+                )
+    return findings
+
+
+def _scan_jsonl_trace(rel: str, text: str) -> list[Finding]:
+    """OPT019: Detect repeated identical normalized agent/LLM turns in JSONL traces."""
+    findings: list[Finding] = []
+    turn_counts: Counter[str] = Counter()
+    first_line: dict[str, int] = {}
+    sample_text: dict[str, str] = {}
+    llm_record_count = 0
+
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        s = raw.strip()
+        if not s or not s.startswith("{"):
+            continue
+        try:
+            obj = json.loads(s)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if not any(k in obj for k in ("prompt", "messages", "input", "tool_calls", "model", "completion", "response")):
+            continue
+        llm_record_count += 1
+        key_val = obj.get("prompt") or obj.get("input")
+        if key_val is None and isinstance(obj.get("messages"), list):
+            key_val = json.dumps(obj["messages"], sort_keys=True)
+        if not isinstance(key_val, str):
+            continue
+        norm = re.sub(r"\s+", " ", key_val).strip()
+        if len(norm) < 20:
+            continue
+        norm_key = norm.lower()
+        turn_counts[norm_key] += 1
+        if norm_key not in first_line:
+            first_line[norm_key] = lineno
+            sample_text[norm_key] = norm[:140]
+
+    if llm_record_count < 3:
+        return findings
+
+    for norm_key, count in turn_counts.items():
+        if count >= 3:
+            findings.append(
+                make_finding(
+                    "OPT019",
+                    target=rel,
+                    line=first_line[norm_key],
+                    message=(
+                        f"Trace repeats an identical LLM/agent turn {count} times without caching "
+                        f"or a deterministic pre-processor."
+                    ),
+                    evidence=f"{count}x identical turn: {sample_text[norm_key]}",
+                    metadata=_opt_metadata(
+                        "deterministic-offload",
+                        (count - 1) * 400,
+                        offload_tier="tier1_deterministic",
+                        extra={"repeat_count": count},
+                    ),
+                )
+            )
+            break
+    return findings
+
+
+def _is_tool_decorator(dec: ast.expr) -> bool:
+    target = dec.func if isinstance(dec, ast.Call) else dec
+    chain = _call_chain(target)
+    return bool(chain) and chain[-1] == "tool"
+
+
+def _has_slice_or_truncation(node: ast.AST, func_body: list[ast.stmt]) -> bool:
+    if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
+        return True
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Subscript) and isinstance(sub.slice, ast.Slice):
+            return True
+        if isinstance(sub, ast.Call):
+            chain = _call_chain(sub.func)
+            if chain and chain[-1] in ("truncate", "splitlines", "head", "tail", "islice"):
+                return True
+    if isinstance(node, ast.Name):
+        vname = node.id
+        for stmt in func_body:
+            for sub in ast.walk(stmt):
+                if isinstance(sub, ast.Subscript) and isinstance(sub.slice, ast.Slice):
+                    if isinstance(sub.value, ast.Name) and sub.value.id == vname:
+                        return True
+                if isinstance(sub, ast.Assign):
+                    for t in sub.targets:
+                        if isinstance(t, ast.Name) and t.id == vname:
+                            if isinstance(sub.value, ast.Subscript) and isinstance(sub.value.slice, ast.Slice):
+                                return True
+                            if isinstance(sub.value, ast.Call):
+                                chain = _call_chain(sub.value.func)
+                                if chain and chain[-1] in ("truncate",):
+                                    return True
+    return False
+
+
+def _is_unbounded_io_expr(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Attribute) and node.attr in ("stdout", "stderr"):
+        if isinstance(node.value, ast.Call):
+            chain = _call_chain(node.value.func)
+            if chain[-2:] == ("subprocess", "run") or chain[-1] == "run":
+                return "subprocess.run(...).stdout"
+    if isinstance(node, ast.Call):
+        chain = _call_chain(node.func)
+        if chain[-2:] == ("subprocess", "check_output"):
+            return "subprocess.check_output(...)"
+        if chain and chain[-1] == "read_text":
+            return "Path(...).read_text()"
+        if chain and chain[-1] == "read" and not node.args:
+            return "file.read()"
+    return None
+
+
+def _scan_python_file(rel: str, text: str) -> list[Finding]:
+    findings: list[Finding] = []
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return findings
+
+    imported_modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported_modules.add(alias.name.split(".")[0].lower())
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported_modules.add(node.module.split(".")[0].lower())
+
+    str_vars: dict[str, str] = {}
+    list_lens: dict[str, int] = {}
+    expr_vars: dict[str, ast.expr] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            vname = node.targets[0].id
+            expr_vars[vname] = node.value
+            s = _const_str(node.value, str_vars)
+            if s is not None:
+                str_vars[vname] = s
+            elif isinstance(node.value, (ast.List, ast.Tuple)):
+                list_lens[vname] = len(node.value.elts)
+
+    has_rerank = bool(_RERANK_SIGNAL_RE.search(text))
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            is_tool = any(_is_tool_decorator(d) for d in node.decorator_list)
+            if is_tool:
+                for d in node.decorator_list:
+                    if isinstance(d, ast.Call):
+                        desc_val = _const_str(_get_kwarg(d, "description"), str_vars)
+                        if desc_val and len(desc_val) > 500:
+                            findings.append(
+                                make_finding(
+                                    "OPT001",
+                                    target=rel,
+                                    line=d.lineno,
+                                    message=(
+                                        f"MCP tool '{node.name}' description is {len(desc_val)} chars "
+                                        f"(exceeds 500-char budget)."
+                                    ),
+                                    evidence=f"@tool description length={len(desc_val)} chars",
+                                    metadata=_opt_metadata("mcp-bloat", max(1, (len(desc_val) - 250) // 4)),
+                                )
+                            )
+                doc = ast.get_docstring(node) or ""
+                if len(doc) > 500:
+                    findings.append(
+                        make_finding(
+                            "OPT001",
+                            target=rel,
+                            line=node.lineno,
+                            message=(
+                                f"MCP tool '{node.name}' docstring description is {len(doc)} chars "
+                                f"(exceeds 500-char budget)."
+                            ),
+                            evidence=f"docstring length={len(doc)} chars",
+                            metadata=_opt_metadata("mcp-bloat", max(1, (len(doc) - 250) // 4)),
+                        )
+                    )
+
+                unbounded_vars: dict[str, str] = {}
+                for stmt in node.body:
+                    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                        io_kind = _is_unbounded_io_expr(stmt.value)
+                        if io_kind:
+                            unbounded_vars[stmt.targets[0].id] = io_kind
+                    for sub in ast.walk(stmt):
+                        if isinstance(sub, ast.Return) and sub.value is not None:
+                            if _has_slice_or_truncation(sub.value, node.body):
+                                continue
+                            io_kind = _is_unbounded_io_expr(sub.value)
+                            if io_kind is None and isinstance(sub.value, ast.Name) and sub.value.id in unbounded_vars:
+                                io_kind = unbounded_vars[sub.value.id]
+                            if io_kind:
+                                findings.append(
+                                    make_finding(
+                                        "OPT016",
+                                        target=rel,
+                                        line=sub.lineno,
+                                        message=(
+                                            f"Tool handler '{node.name}' returns unbounded {io_kind} "
+                                            f"directly into agent context without truncation/slicing."
+                                        ),
+                                        evidence=f"return {io_kind}",
+                                        metadata=_opt_metadata("context-bloat", 2500, extra={"tool_name": node.name}),
+                                    )
+                                )
+        elif isinstance(node, ast.Call):
+            chain = _call_chain(node.func)
+            if chain and chain[-1] == "Tool":
+                desc_val = _const_str(_get_kwarg(node, "description"), str_vars)
+                if desc_val and len(desc_val) > 500:
+                    findings.append(
+                        make_finding(
+                            "OPT001",
+                            target=rel,
+                            line=node.lineno,
+                            message=f"Tool(...) description is {len(desc_val)} chars (exceeds 500-char budget).",
+                            evidence=f"Tool description length={len(desc_val)} chars",
+                            metadata=_opt_metadata("mcp-bloat", max(1, (len(desc_val) - 250) // 4)),
+                        )
+                    )
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        chain = _call_chain(node.func)
+        is_llm, llm_name = _is_llm_api_call(node)
+
+        if is_llm:
+            sys_arg = _get_kwarg(node, "system")
+            tools_arg = _get_kwarg(node, "tools")
+            sys_str = _const_str(sys_arg, str_vars) if sys_arg is not None else None
+            if sys_str is None:
+                msgs_arg = _get_kwarg(node, "messages")
+                if isinstance(msgs_arg, ast.List):
+                    for elt in msgs_arg.elts:
+                        if isinstance(elt, ast.Dict):
+                            kv = {
+                                _const_str(k, str_vars): v
+                                for k, v in zip(elt.keys, elt.values)
+                                if k is not None
+                            }
+                            if _const_str(kv.get("role"), str_vars) == "system":
+                                c_str = _const_str(kv.get("content"), str_vars)
+                                if c_str and len(c_str) > 2000:
+                                    sys_str = c_str
+                                    break
+
+            large_sys = sys_str is not None and len(sys_str) > 2000
+            multi_tools = False
+            tool_count = 0
+            if isinstance(tools_arg, (ast.List, ast.Tuple)) and len(tools_arg.elts) >= 3:
+                multi_tools = True
+                tool_count = len(tools_arg.elts)
+            elif isinstance(tools_arg, ast.Name) and list_lens.get(tools_arg.id, 0) >= 3:
+                multi_tools = True
+                tool_count = list_lens[tools_arg.id]
+
+            if (large_sys or multi_tools) and not _expr_contains_key(node, "cache_control", expr_vars):
+                prompt_chars = len(sys_str) if sys_str else tool_count * 400
+                saved = max(300, int((prompt_chars // 4) * 0.8))
+                reason = (
+                    f"static system prompt ({len(sys_str):,} chars)"
+                    if large_sys and sys_str
+                    else f"multi-tool array ({tool_count} tools)"
+                )
+                findings.append(
+                    make_finding(
+                        "OPT008",
+                        target=rel,
+                        line=node.lineno,
+                        message=(
+                            f"LLM call '{llm_name}' passes a large {reason} without 'cache_control' "
+                            f"prompt caching."
+                        ),
+                        evidence=f"{llm_name}(...) missing cache_control",
+                        metadata=_opt_metadata("prompt-caching", saved),
+                    )
+                )
+
+            if not _has_kwarg(node, _MAX_TOKEN_KWARGS):
+                findings.append(
+                    make_finding(
+                        "OPT009",
+                        target=rel,
+                        line=node.lineno,
+                        message=(
+                            f"LLM API call '{llm_name}' omits max_tokens / max_completion_tokens / "
+                            f"max_output_tokens cap, risking unbounded output token burn."
+                        ),
+                        evidence=f"{llm_name}(...) without max_tokens",
+                        metadata=_opt_metadata("runtime-caps", 1024, extra={"call": llm_name}),
+                    )
+                )
+
+            prompt_strs: list[str] = []
+            for pkw in ("system", "messages", "prompt", "contents", "input"):
+                arg = _get_kwarg(node, pkw)
+                if arg is not None:
+                    prompt_strs.extend(_collect_strings_from_expr(arg, str_vars))
+            for pos in node.args:
+                prompt_strs.extend(_collect_strings_from_expr(pos, str_vars))
+            if prompt_strs:
+                findings.extend(
+                    _check_prompt_offload_texts(rel, text, prompt_strs, default_line=node.lineno)
+                )
+
+        if chain:
+            last = chain[-1]
+            if last == "Agent" and ("crewai" in imported_modules or _has_kwarg(node, {"role", "goal"})):
+                if not _has_kwarg(node, {"max_iter", "max_iterations"}):
+                    findings.append(
+                        make_finding(
+                            "OPT010",
+                            target=rel,
+                            line=node.lineno,
+                            message="CrewAI Agent(...) omits 'max_iter' cap, risking unbounded agent loops.",
+                            evidence="Agent(...) without max_iter",
+                            metadata=_opt_metadata("runtime-caps", 2000, extra={"framework": "crewai"}),
+                        )
+                    )
+            elif last == "AgentExecutor":
+                if not _has_kwarg(node, {"max_iterations"}):
+                    findings.append(
+                        make_finding(
+                            "OPT010",
+                            target=rel,
+                            line=node.lineno,
+                            message="AgentExecutor(...) omits 'max_iterations' cap, risking unbounded agent loops.",
+                            evidence="AgentExecutor(...) without max_iterations",
+                            metadata=_opt_metadata("runtime-caps", 2000, extra={"framework": "langchain"}),
+                        )
+                    )
+            elif len(chain) >= 2 and chain[-2] == "Runner" and last in ("run", "run_sync", "run_streamed"):
+                if not _has_kwarg(node, {"max_turns"}):
+                    findings.append(
+                        make_finding(
+                            "OPT010",
+                            target=rel,
+                            line=node.lineno,
+                            message=f"Runner.{last}(...) omits 'max_turns' cap, risking unbounded agent loops.",
+                            evidence=f"Runner.{last}(...) without max_turns",
+                            metadata=_opt_metadata("runtime-caps", 2000, extra={"framework": "openai-agents"}),
+                        )
+                    )
+            elif last in ("initiate_chat", "a_initiate_chat"):
+                if not _has_kwarg(node, {"max_turns"}):
+                    findings.append(
+                        make_finding(
+                            "OPT010",
+                            target=rel,
+                            line=node.lineno,
+                            message=f"{last}(...) omits 'max_turns' cap, risking unbounded multi-agent turns.",
+                            evidence=f"{last}(...) without max_turns",
+                            metadata=_opt_metadata("runtime-caps", 2000, extra={"framework": "autogen"}),
+                        )
+                    )
+            elif last in ("invoke", "ainvoke", "stream", "astream") and (
+                "langgraph" in imported_modules
+                or (len(chain) >= 2 and any(tok in chain[-2].lower() for tok in ("graph", "workflow", "langgraph")))
+            ):
+                if not _expr_contains_key(node, "recursion_limit", expr_vars) and not any(
+                    kw.arg is None for kw in node.keywords
+                ):
+                    findings.append(
+                        make_finding(
+                            "OPT010",
+                            target=rel,
+                            line=node.lineno,
+                            message=(
+                                f"LangGraph '{'.'.join(chain)}(...)' omits 'recursion_limit' in config, "
+                                f"risking runaway graph loops."
+                            ),
+                            evidence=f"{'.'.join(chain)}(...) without recursion_limit",
+                            metadata=_opt_metadata("runtime-caps", 2000, extra={"framework": "langgraph"}),
+                        )
+                    )
+
+        if not has_rerank:
+            top_k_arg = _get_kwarg(node, "top_k")
+            if isinstance(top_k_arg, ast.Constant) and isinstance(top_k_arg.value, int) and top_k_arg.value > 20:
+                findings.append(
+                    make_finding(
+                        "OPT014",
+                        target=rel,
+                        line=node.lineno,
+                        message=f"RAG retrieval sets top_k={top_k_arg.value} (>20) without reranking.",
+                        evidence=f"top_k={top_k_arg.value}",
+                        metadata=_opt_metadata("rag-efficiency", (top_k_arg.value - 10) * 250),
+                    )
+                )
+            sk_arg = _get_kwarg(node, "search_kwargs")
+            if isinstance(sk_arg, ast.Dict):
+                for k_node, v_node in zip(sk_arg.keys, sk_arg.values):
+                    if (
+                        isinstance(k_node, ast.Constant)
+                        and k_node.value == "k"
+                        and isinstance(v_node, ast.Constant)
+                        and isinstance(v_node.value, int)
+                        and v_node.value > 20
+                    ):
+                        findings.append(
+                            make_finding(
+                                "OPT014",
+                                target=rel,
+                                line=node.lineno,
+                                message=f"RAG retriever sets search_kwargs={{'k': {v_node.value}}} (>20) without reranking.",
+                                evidence=f"search_kwargs={{'k': {v_node.value}}}",
+                                metadata=_opt_metadata("rag-efficiency", (v_node.value - 10) * 250),
+                            )
+                        )
+            cs_arg = _get_kwarg(node, "chunk_size")
+            if isinstance(cs_arg, ast.Constant) and isinstance(cs_arg.value, int) and cs_arg.value > 2000:
+                findings.append(
+                    make_finding(
+                        "OPT014",
+                        target=rel,
+                        line=node.lineno,
+                        message=f"RAG splitter sets chunk_size={cs_arg.value} (>2000) without reranking.",
+                        evidence=f"chunk_size={cs_arg.value}",
+                        metadata=_opt_metadata("rag-efficiency", max(100, (cs_arg.value - 1000) // 4)),
+                    )
+                )
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not _LIGHTWEIGHT_FUNC_RE.search(node.name):
+                continue
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call):
+                    m_arg = _get_kwarg(sub, "model")
+                    m_str = _const_str(m_arg, str_vars)
+                    if m_str and _FRONTIER_MODEL_RE.search(m_str):
+                        findings.append(
+                            make_finding(
+                                "OPT011",
+                                target=rel,
+                                line=sub.lineno,
+                                message=(
+                                    f"Lightweight utility function '{node.name}' hardcodes frontier/reasoning "
+                                    f"model '{m_str}'; downgrade to a fast small/local model."
+                                ),
+                                evidence=f"def {node.name}: model={m_str!r}",
+                                metadata=_opt_metadata(
+                                    "model-routing",
+                                    1500,
+                                    offload_tier="tier2_small_model",
+                                    extra={"function": node.name, "model": m_str},
+                                ),
+                            )
+                        )
+                        break
+
+    def _check_loops_in_scope(scope_node: ast.AST, scope_has_batch: bool, scope_has_cache: bool) -> None:
+        for node in ast.walk(scope_node):
+            if not isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+                continue
+            for stmt in node.body:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                for sub in ast.walk(stmt):
+                    if not isinstance(sub, ast.Call):
+                        continue
+                    is_llm, llm_name = _is_llm_api_call(sub)
+                    if is_llm and not scope_has_batch:
+                        findings.append(
+                            make_finding(
+                                "OPT012",
+                                target=rel,
+                                line=sub.lineno,
+                                message=(
+                                    f"Sequential LLM API call '{llm_name}' inside a loop without "
+                                    f"async/parallel batching (asyncio.gather, ThreadPoolExecutor, or batch API)."
+                                ),
+                                evidence=f"loop -> {llm_name}(...)",
+                                metadata=_opt_metadata("runtime-caps", 600),
+                            )
+                        )
+                        break
+                    chain = _call_chain(sub.func)
+                    is_embed = (
+                        (len(chain) >= 2 and chain[-2:] == ("embeddings", "create"))
+                        or (bool(chain) and chain[-1] in ("embed_documents", "embed_query", "aembed_documents", "aembed_query"))
+                    )
+                    if is_embed and not scope_has_cache:
+                        findings.append(
+                            make_finding(
+                                "OPT015",
+                                target=rel,
+                                line=sub.lineno,
+                                message=(
+                                    f"Uncached embedding call '{'.'.join(chain)}' inside a loop without "
+                                    f"batching or content-hash caching."
+                                ),
+                                evidence=f"loop -> {'.'.join(chain)}(...)",
+                                metadata=_opt_metadata("rag-efficiency", 500),
+                            )
+                        )
+                        break
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            seg = ast.get_source_segment(text, node) or ""
+            has_batch = bool(re.search(r"\b(?:asyncio\.gather|TaskGroup|ThreadPoolExecutor|ProcessPoolExecutor|abatch|batch)\b", seg))
+            has_cache = bool(re.search(r"\b(?:lru_cache|cache|sha256|md5|blake2b|hashlib|CacheBackedEmbeddings)\b", seg))
+            _check_loops_in_scope(node, has_batch, has_cache)
+
+    top_loops = [s for s in tree.body if isinstance(s, (ast.For, ast.AsyncFor, ast.While))]
+    if top_loops:
+        mod_has_batch = bool(re.search(r"\b(?:asyncio\.gather|TaskGroup|ThreadPoolExecutor|ProcessPoolExecutor|abatch|batch)\b", text))
+        mod_has_cache = bool(re.search(r"\b(?:lru_cache|cache|sha256|md5|blake2b|hashlib|CacheBackedEmbeddings)\b", text))
+        for lp in top_loops:
+            _check_loops_in_scope(ast.Module(body=[lp], type_ignores=[]), mod_has_batch, mod_has_cache)
+
+    def _check_block_for_opt013(stmts: list[ast.stmt]) -> None:
+        unstructured_vars: dict[str, int] = {}
+        derived_vars: dict[str, int] = {}
+        for stmt in stmts:
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                val = stmt.value
+                if isinstance(val, ast.Await):
+                    val = val.value
+                if isinstance(val, ast.Call):
+                    is_llm, _ = _is_llm_api_call(val)
+                    if is_llm and not _has_kwarg(val, _STRUCTURED_OUTPUT_KWARGS):
+                        unstructured_vars[stmt.targets[0].id] = val.lineno
+                        continue
+                for sub in ast.walk(stmt.value):
+                    if isinstance(sub, ast.Name) and (sub.id in unstructured_vars or sub.id in derived_vars):
+                        derived_vars[stmt.targets[0].id] = unstructured_vars.get(sub.id, derived_vars.get(sub.id, stmt.lineno))
+                        break
+
+            if unstructured_vars or derived_vars:
+                tracked = set(unstructured_vars) | set(derived_vars)
+                for sub in ast.walk(stmt):
+                    if isinstance(sub, ast.Call):
+                        chain = _call_chain(sub.func)
+                        is_scrape = chain[-2:] == ("json", "loads") or (
+                            len(chain) >= 2 and chain[-2] == "re" and chain[-1] in ("search", "findall", "match")
+                        )
+                        if is_scrape:
+                            refs = {n.id for n in ast.walk(sub) if isinstance(n, ast.Name)}
+                            hit = refs & tracked
+                            if hit:
+                                v = next(iter(hit))
+                                findings.append(
+                                    make_finding(
+                                        "OPT013",
+                                        target=rel,
+                                        line=sub.lineno,
+                                        message=(
+                                            f"Raw prose JSON scraping ('{'.'.join(chain)}') on LLM response '{v}' "
+                                            f"without structured output (response_format / with_structured_output / tools)."
+                                        ),
+                                        evidence=f"{'.'.join(chain)}({v})",
+                                        metadata=_opt_metadata("model-routing", 250),
+                                    )
+                                )
+                                unstructured_vars.pop(v, None)
+                                derived_vars.pop(v, None)
+                                break
+
+    _check_block_for_opt013(tree.body)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _check_block_for_opt013(node.body)
+
+    return findings
+
+
+def _strip_js_comments(text: str) -> str:
+    out = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.DOTALL)
+    out = re.sub(r"(?m)//[^\n]*", "", out)
+    return out
+
+
+def _extract_balanced_braces(text: str, open_idx: int) -> str:
+    depth = 0
+    in_str: str | None = None
+    esc = False
+    for idx in range(open_idx, min(len(text), open_idx + 8000)):
+        ch = text[idx]
+        if esc:
+            esc = False
+            continue
+        if in_str:
+            if ch == "\\":
+                esc = True
+            elif ch == in_str:
+                in_str = None
+            continue
+        if ch in ('"', "'", chr(96)):
+            in_str = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_idx:idx + 1]
+    return text[open_idx:open_idx + 2000]
+
+
+def _scan_ts_js_file(rel: str, text: str) -> list[Finding]:
+    findings: list[Finding] = []
+    cleaned = _strip_js_comments(text)
+
+    if any(tok in cleaned for tok in ("@modelcontextprotocol", "McpServer", "server.tool", "mcp.tool", "inputSchema")):
+        for m in _TS_DESC_RE.finditer(cleaned):
+            body = m.group("body")
+            if len(body) > 500:
+                findings.append(
+                    make_finding(
+                        "OPT001",
+                        target=rel,
+                        line=_line_of_offset(cleaned, m.start()),
+                        message=f"MCP tool description in {rel} is {len(body)} chars (exceeds 500-char budget).",
+                        evidence=f"description length={len(body)} chars",
+                        metadata=_opt_metadata("mcp-bloat", max(1, (len(body) - 250) // 4)),
+                    )
+                )
+
+    for m in _TS_LLM_CALL_RE.finditer(cleaned):
+        brace_idx = cleaned.find("{", m.start())
+        if brace_idx == -1:
+            continue
+        block = _extract_balanced_braces(cleaned, brace_idx)
+        lineno = _line_of_offset(cleaned, m.start())
+        if not _TS_MAX_TOKENS_RE.search(block):
+            findings.append(
+                make_finding(
+                    "OPT009",
+                    target=rel,
+                    line=lineno,
+                    message="TS/JS LLM API call omits max_tokens / max_completion_tokens / max_output_tokens cap.",
+                    evidence=m.group(0).strip(),
+                    metadata=_opt_metadata("runtime-caps", 1024),
+                )
+            )
+        sys_m = re.search(r"""\bsystem\s*:\s*(?P<q>["'\x60])(?P<body>(?:\\.|(?!(?P=q)).){2001,})(?P=q)""", block, re.DOTALL)
+        if sys_m and "cache_control" not in block:
+            saved = max(300, int((len(sys_m.group("body")) // 4) * 0.8))
+            findings.append(
+                make_finding(
+                    "OPT008",
+                    target=rel,
+                    line=lineno,
+                    message="TS/JS LLM API call passes a large static system prompt (>2,000 chars) without 'cache_control'.",
+                    evidence="messages.create(...) missing cache_control",
+                    metadata=_opt_metadata("prompt-caching", saved),
+                )
+            )
+
+    for fm in re.finditer(r"\b(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^)]*\)\s*\{", cleaned):
+        fname = fm.group(1)
+        if not _LIGHTWEIGHT_FUNC_RE.search(fname):
+            continue
+        body = _extract_balanced_braces(cleaned, cleaned.find("{", fm.start()))
+        mm = re.search(r"""\bmodel\s*:\s*["']([^"']+)["']""", body)
+        if mm and _FRONTIER_MODEL_RE.search(mm.group(1)):
+            findings.append(
+                make_finding(
+                    "OPT011",
+                    target=rel,
+                    line=_line_of_offset(cleaned, fm.start()),
+                    message=(
+                        f"Lightweight utility function '{fname}' hardcodes frontier/reasoning model "
+                        f"'{mm.group(1)}'; downgrade to a fast small/local model."
+                    ),
+                    evidence=f"function {fname}: model='{mm.group(1)}'",
+                    metadata=_opt_metadata(
+                        "model-routing",
+                        1500,
+                        offload_tier="tier2_small_model",
+                        extra={"function": fname, "model": mm.group(1)},
+                    ),
+                )
+            )
+
+    return findings
+
+
+def scan_optimization(target_path: str | Path) -> ScanResult:
+    """Run RemMap's first-class AI Optimization scanner (OPT001-OPT019)."""
+    root = Path(target_path)
+    result = ScanResult(subcommand="optimize", target=str(target_path), scanners_run=["optimization"])
+    if not root.exists():
+        result.errors.append(f"Target does not exist: {target_path}")
+        return result
+
+    resolved = root.resolve()
+    files = _iter_opt_files(resolved)
+    findings: list[Finding] = []
+
+    mcp_server_locations: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    mcp_tool_locations: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    paragraph_index: dict[str, list[tuple[str, int, str]]] = defaultdict(list)
+
+    for fpath in files:
+        try:
+            if fpath.stat().st_size > MAX_FILE_BYTES:
+                continue
+            text = fpath.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+
+        result.files_scanned += 1
+        rel = fpath.name if resolved.is_file() else fpath.relative_to(resolved).as_posix()
+        suffix = fpath.suffix.lower()
+
+        if suffix == ".json":
+            findings.extend(_scan_json_file(fpath, rel, text, mcp_server_locations, mcp_tool_locations))
+        elif suffix in (".yaml", ".yml"):
+            findings.extend(_scan_yaml_file(fpath, rel, text))
+        elif suffix == ".py":
+            findings.extend(_scan_python_file(rel, text))
+        elif suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
+            findings.extend(_scan_ts_js_file(rel, text))
+        elif suffix == ".jsonl":
+            findings.extend(_scan_jsonl_trace(rel, text))
+
+        if is_instruction_file(fpath) or is_cursor_mdc(fpath) or is_prompt_markdown(fpath):
+            findings.extend(_scan_instruction_file(fpath, rel, text, paragraph_index))
+
+    for sname, locs in sorted(mcp_server_locations.items()):
+        distinct_files = sorted({loc[0] for loc in locs})
+        if len(distinct_files) > 1:
+            for loc_file, loc_line in locs[1:]:
+                findings.append(
+                    make_finding(
+                        "OPT003",
+                        target=loc_file,
+                        line=loc_line,
+                        message=(
+                            f"MCP server '{sname}' is duplicated across multiple agent configs "
+                            f"({', '.join(distinct_files)}), inflating tool context."
+                        ),
+                        evidence=f"duplicate MCP server '{sname}' across {len(distinct_files)} configs",
+                        metadata=_opt_metadata("mcp-bloat", 350, extra={"server": sname, "configs": distinct_files}),
+                    )
+                )
+
+    for tname, locs in sorted(mcp_tool_locations.items()):
+        distinct_files = sorted({loc[0] for loc in locs})
+        if len(distinct_files) > 1:
+            for loc_file, loc_line in locs[1:]:
+                findings.append(
+                    make_finding(
+                        "OPT003",
+                        target=loc_file,
+                        line=loc_line,
+                        message=(
+                            f"MCP tool '{tname}' is defined across multiple manifests "
+                            f"({', '.join(distinct_files)})."
+                        ),
+                        evidence=f"duplicate MCP tool '{tname}' across {len(distinct_files)} files",
+                        metadata=_opt_metadata("mcp-bloat", 180, extra={"tool": tname, "files": distinct_files}),
+                    )
+                )
+
+    emitted_opt006: set[tuple[str, int]] = set()
+    for norm_para, locs in paragraph_index.items():
+        distinct_files = sorted({loc[0] for loc in locs})
+        if len(distinct_files) < 2:
+            continue
+        primary = locs[0][0]
+        for dup_file, dup_line, excerpt in locs[1:]:
+            if dup_file == primary or (dup_file, dup_line) in emitted_opt006:
+                continue
+            emitted_opt006.add((dup_file, dup_line))
+            findings.append(
+                make_finding(
+                    "OPT006",
+                    target=dup_file,
+                    line=dup_line,
+                    message=(
+                        f"Duplicate instruction paragraph ({len(norm_para)} chars) repeated from "
+                        f"'{primary}' in '{dup_file}'; consolidate into one canonical file."
+                    ),
+                    evidence=f"{excerpt}...",
+                    metadata=_opt_metadata(
+                        "context-bloat",
+                        max(50, len(norm_para) // 4),
+                        extra={"duplicated_from": primary, "paragraph_chars": len(norm_para)},
+                    ),
+                )
+            )
+
+    findings = deduplicate_findings(findings)
+    findings.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.target, f.line))
+    result.findings = findings
+    return result
+
+
+def summarize_optimization_impact(findings: Sequence[Finding]) -> dict[str, Any]:
+    """Quantify token savings, deterministic offload score (0-100), and 3-tier routing recommendations."""
+    opt_findings = [
+        f
+        for f in findings
+        if f.scanner in ("optimization", "optimize")
+        or f.rule_id.startswith("OPT")
+        or (isinstance(f.metadata, dict) and f.metadata.get("pillar") == "optimization")
+    ]
+    total = len(opt_findings)
+    total_tokens_per_turn = 0
+    by_category: dict[str, int] = {}
+    tier1 = 0
+    tier2 = 0
+    tier3 = 0
+
+    for f in opt_findings:
+        md = f.metadata if isinstance(f.metadata, dict) else {}
+        tokens = int(md.get("estimated_tokens_saved_per_turn") or md.get("estimated_reclaimable_tokens") or 0)
+        total_tokens_per_turn += max(0, tokens)
+        cat = str(md.get("optimization_category") or md.get("pillar") or "general")
+        by_category[cat] = by_category.get(cat, 0) + 1
+
+        tier = str(md.get("offload_tier") or "")
+        if tier == "tier1_deterministic" or f.rule_id in ("OPT017", "OPT018", "OPT019"):
+            tier1 += 1
+        elif tier == "tier2_small_model" or f.rule_id in ("OPT011", "OPT-COST-006"):
+            tier2 += 1
+        else:
+            tier3 += 1
+
+    if total == 0:
+        offload_score = 0
+        det_pct = 0.0
+        rec_summary = "Workload is already lean — no deterministic offload or optimization gaps detected."
+    else:
+        det_pct = round((tier1 / total) * 100.0, 1)
+        if tier1 == 0 and tier2 == 0:
+            offload_score = min(35, round((tier3 / max(1, total)) * 20) + min(15, tier3 * 3))
+        else:
+            weighted = (1.0 * tier1) + (0.65 * tier2) + (0.20 * tier3)
+            offload_score = min(100, max(1, round((weighted / total) * 100.0)))
+
+        parts: list[str] = []
+        if tier1:
+            parts.append(f"move {tier1} finding(s) to Tier 1 deterministic code ($0, 100% accurate)")
+        if tier2:
+            parts.append(f"downgrade {tier2} finding(s) to Tier 2 fast/small/local models")
+        if tier3:
+            parts.append(f"optimize {tier3} Tier 3 frontier/context finding(s) via caching, caps, or trimming")
+        rec_summary = "3-Tier Routing: " + "; ".join(parts) + "."
+
+    return {
+        "total_findings": total,
+        "estimated_tokens_saved_per_turn": total_tokens_per_turn,
+        "tokens_per_10k_turns": total_tokens_per_turn * 10_000,
+        "by_category": dict(sorted(by_category.items())),
+        "offload_score": offload_score,
+        "estimated_deterministic_offload_pct": det_pct,
+        "routing_recommendation": {
+            "tier1_deterministic_candidates": tier1,
+            "tier2_small_model_candidates": tier2,
+            "tier3_keep_frontier_or_optimize": tier3,
+            "summary": rec_summary,
+        },
+    }
+
+
+def format_optimization_summary_text(summary: dict[str, Any]) -> str:
+    """Format a crisp human-readable Optimization Impact Summary block."""
+    per_10k = int(summary.get("tokens_per_10k_turns", 0))
+    if per_10k >= 1_000_000:
+        per_10k_str = f"~{per_10k / 1_000_000:.1f}M tokens / 10k turns"
+    elif per_10k >= 1_000:
+        per_10k_str = f"~{per_10k // 1_000:,}k tokens / 10k turns"
+    else:
+        per_10k_str = f"{per_10k:,} tokens / 10k turns"
+
+    rec = summary.get("routing_recommendation", {})
+    lines = [
+        "",
+        "Optimization Impact Summary:",
+        f"  Total Optimization Findings: {summary.get('total_findings', 0)}",
+        f"  Estimated Savings:           ~{summary.get('estimated_tokens_saved_per_turn', 0):,} tokens/turn ({per_10k_str})",
+        f"  Deterministic Offload Score: {summary.get('offload_score', 0)}/100 "
+        f"({summary.get('estimated_deterministic_offload_pct', 0.0):.1f}% of flagged turns movable to deterministic code)",
+        f"  3-Tier Routing Breakdown:    "
+        f"Tier 1 Deterministic={rec.get('tier1_deterministic_candidates', 0)} | "
+        f"Tier 2 Small/Local Model={rec.get('tier2_small_model_candidates', 0)} | "
+        f"Tier 3 Optimize Frontier={rec.get('tier3_keep_frontier_or_optimize', 0)}",
+    ]
+    by_cat = summary.get("by_category") or {}
+    if by_cat:
+        cat_str = ", ".join(f"{k}={v}" for k, v in by_cat.items())
+        lines.append(f"  By Category:                 {cat_str}")
+    if rec.get("summary"):
+        lines.append(f"  Recommendation:              {rec['summary']}")
+    return "\n".join(lines) + "\n"

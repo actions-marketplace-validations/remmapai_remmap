@@ -23,10 +23,16 @@ MODULES: dict[str, RemMapModule] = {
         scanners=("mcp", "skill", "hooks", "a2a", "gateway", "guardrails", "model", "trace", "mcp_auth", "xmcp", "mcp_conformance", "mcp_monitor", "telemetry"),
         category="AI Security",
     ),
+    "optimization": RemMapModule(
+        name="optimization",
+        description="First-class AI Optimization pillar: MCP bloat, context budgets, prompt caching, runtime caps, RAG efficiency, and deterministic workload offloading (OPT001-OPT019).",
+        scanners=("optimization", "optimize"),
+        category="AI Optimization",
+    ),
     "finops": RemMapModule(
         name="finops",
         description="LLM FinOps, prompt-cache analysis, context budgets, agent optimization, and MCP schema minification.",
-        scanners=("optimize",),
+        scanners=("optimize", "optimization"),
         category="AI Optimization",
     ),
     "redteam": RemMapModule(

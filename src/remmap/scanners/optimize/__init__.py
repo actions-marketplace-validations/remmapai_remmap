@@ -119,6 +119,16 @@ def scan_optimize_with_metrics(target_path: str | Path) -> tuple[ScanResult, Opt
     except Exception:
         pass
 
+    try:
+        from remmap.scanners.optimization import scan_optimization
+
+        pillar_res = scan_optimization(resolved)
+        findings.extend(pillar_res.findings)
+        if "optimization" not in result.scanners_run:
+            result.scanners_run.append("optimization")
+    except Exception:
+        pass
+
     findings = deduplicate_findings(findings)
     findings.sort(key=lambda f: (-f.severity.rank, f.target, f.line, f.rule_id))
     result.findings = findings
