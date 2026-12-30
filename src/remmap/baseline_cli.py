@@ -194,8 +194,24 @@ def run_rules_validate(args: Any) -> int:
     if not paths:
         sys.stderr.write("Usage: remmap rules validate <file_or_dir> [...]\n")
         return 2
+    from remmap.rulepacks import RulepackValidationError, find_pack_manifest, load_rulepack
+
     missing = [p for p in paths if not Path(p).exists()]
-    report = validate_rule_paths(paths)
+    expanded_paths: list[str] = []
+    pack_errors: list[str] = []
+    for p in paths:
+        mp = find_pack_manifest(p) if Path(p).exists() else None
+        if mp is not None:
+            try:
+                pack = load_rulepack(mp)
+                expanded_paths.extend(str(f) for f in pack.rule_files)
+            except RulepackValidationError as exc:
+                pack_errors.extend(exc.diagnostics)
+        else:
+            expanded_paths.append(p)
+    report = validate_rule_paths(expanded_paths) if expanded_paths else validate_rule_paths([])
+    if pack_errors:
+        report.errors.extend(pack_errors)
     as_json = getattr(args, "format", "text") == "json"
     total = len(report.rules) + report.toml_rules
     if as_json:

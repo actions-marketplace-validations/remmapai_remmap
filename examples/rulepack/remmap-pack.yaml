@@ -1,0 +1,13 @@
+name: agent-org-policy
+version: 1.0.0
+description: Example modular RemMap rulepack for internal agent and webhook hygiene
+min_remmap_version: 0.23.0
+license: MIT
+tags:
+  - example
+  - agent-policy
+  - mcp
+rules:
+  - rules/*.yaml
+tests:
+  - tests/*

@@ -1,0 +1,29 @@
+test_cases:
+  - name: flags plain HTTP webhook URL
+    filename: config.yaml
+    content: |
+      webhook_url: http://alerts.example.com/hook
+    expect_rules:
+      - ORG-AGENT-001
+    expect_absent:
+      - ORG-AGENT-002
+
+  - name: flags wildcard gateway CORS origin
+    filename: gateway.yaml
+    content: |
+      gateway:
+        allow_origins: "*"
+    expect_rules:
+      - ORG-AGENT-002
+    expect_absent:
+      - ORG-AGENT-001
+
+  - name: passes hardened gateway and webhook config
+    filename: gateway.yaml
+    content: |
+      webhook_url: https://alerts.example.com/hook
+      gateway:
+        allow_origins: "https://app.example.com"
+    expect_absent:
+      - ORG-AGENT-001
+      - ORG-AGENT-002

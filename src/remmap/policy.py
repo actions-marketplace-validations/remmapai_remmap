@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from remmap import __version__
-from remmap.models import Finding, ScanResult
+from remmap.models import Finding, ScanResult, Severity
 
 BASELINE_SCHEMA = "remmap-baseline-v1"
 DEFAULT_CONFIG_NAMES = (".remmap.toml", "remmap.toml")
@@ -153,6 +153,12 @@ class RemMapPolicy:
     profile: str | None = None
     runtime: RuntimePolicy = field(default_factory=RuntimePolicy)
     llm: Any = None
+    rulepacks: list[str] = field(default_factory=list)
+    enable_rules: set[str] = field(default_factory=set)
+    disable_rules: set[str] = field(default_factory=set)
+    severity_overrides: dict[str, Severity] = field(default_factory=dict)
+    suppress_paths: dict[str, list[str]] = field(default_factory=dict)
+    plugins: list[str] = field(default_factory=list)
 
 
 def finding_fingerprint(finding: Finding) -> str:
@@ -261,6 +267,63 @@ def load_policy(
             if isinstance(raw_llm, dict):
                 from remmap.llm.provider import parse_llm_section
                 policy.llm = parse_llm_section(raw_llm)
+            raw_rules_sec = data.get("rules")
+            if isinstance(raw_rules_sec, dict):
+                raw_packs = raw_rules_sec.get("packs") or []
+                if isinstance(raw_packs, list):
+                    for item in raw_packs:
+                        s = str(item).strip()
+                        if not s:
+                            continue
+                        if s.startswith(("./", "../", "/")) or (cfg_file.parent / s).exists():
+                            pp = Path(s)
+                            policy.rulepacks.append(str(pp if pp.is_absolute() else (cfg_file.parent / pp).resolve()))
+                        else:
+                            policy.rulepacks.append(s)
+                raw_enable = raw_rules_sec.get("enable") or []
+                if isinstance(raw_enable, list):
+                    for item in raw_enable:
+                        s = str(item).strip().upper()
+                        if s:
+                            policy.enable_rules.add(s)
+                raw_disable = raw_rules_sec.get("disable") or []
+                if isinstance(raw_disable, list):
+                    for item in raw_disable:
+                        s = str(item).strip().upper()
+                        if s:
+                            policy.disable_rules.add(s)
+                raw_sev_ov = raw_rules_sec.get("severity_overrides") or raw_rules_sec.get("severity-overrides") or {}
+                if isinstance(raw_sev_ov, dict):
+                    for rid, sev_val in raw_sev_ov.items():
+                        rid_u = str(rid).strip().upper()
+                        sev_s = str(sev_val).strip().lower()
+                        if not rid_u:
+                            continue
+                        try:
+                            policy.severity_overrides[rid_u] = Severity(sev_s)
+                        except ValueError as exc:
+                            raise ValueError(
+                                f"Invalid severity override for {rid_u!r}: {sev_val!r} "
+                                f"(expected critical, high, medium, low, or info)"
+                            ) from exc
+                raw_sp = raw_rules_sec.get("suppress_paths") or raw_rules_sec.get("suppress-paths") or {}
+                if isinstance(raw_sp, dict):
+                    for rid, pats in raw_sp.items():
+                        rid_u = str(rid).strip().upper()
+                        if not rid_u:
+                            continue
+                        if isinstance(pats, str):
+                            pats = [pats]
+                        if isinstance(pats, list):
+                            cleaned = [str(x).strip() for x in pats if str(x).strip()]
+                            if cleaned:
+                                policy.suppress_paths.setdefault(rid_u, []).extend(cleaned)
+                raw_plugins = raw_rules_sec.get("plugins") or []
+                if isinstance(raw_plugins, list):
+                    for item in raw_plugins:
+                        s = str(item).strip()
+                        if s and s not in policy.plugins:
+                            policy.plugins.append(s)
 
         ignore_file = root / DEFAULT_IGNORE_NAME
         if ignore_file.is_file():
@@ -428,7 +491,15 @@ def apply_policy(
 ) -> ScanResult:
     """Filter findings by ignore_rules, exclude_patterns, baseline, and inline remmap-ignore comments."""
     fps = baseline_fps or set()
-    if not policy.ignore_rules and not policy.exclude_patterns and not fps and not policy.inline_ignore:
+    effective_disabled = (policy.ignore_rules | policy.disable_rules) - policy.enable_rules
+    if (
+        not effective_disabled
+        and not policy.exclude_patterns
+        and not policy.suppress_paths
+        and not policy.severity_overrides
+        and not fps
+        and not policy.inline_ignore
+    ):
         return result
 
     scan_root = _resolve_root(str(target_root if target_root is not None else result.target))
@@ -437,10 +508,15 @@ def apply_policy(
     kept: list[Finding] = []
     suppressed = 0
     for f in result.findings:
-        if f.rule_id.upper() in policy.ignore_rules:
+        rid_u = f.rule_id.upper()
+        if rid_u in effective_disabled:
             suppressed += 1
             continue
         if _matches_exclude(f.target, policy.exclude_patterns):
+            suppressed += 1
+            continue
+        rule_sup_pats = policy.suppress_paths.get(rid_u)
+        if rule_sup_pats and _matches_exclude(f.target, rule_sup_pats):
             suppressed += 1
             continue
         if fps and finding_fingerprint(f) in fps:
@@ -449,6 +525,10 @@ def apply_policy(
         if policy.inline_ignore and _is_inline_suppressed(f, scan_root, file_cache):
             suppressed += 1
             continue
+        ov_sev = policy.severity_overrides.get(rid_u)
+        if ov_sev is not None and f.severity != ov_sev:
+            f.metadata.setdefault("original_severity", f.severity.value)
+            f.severity = ov_sev
         kept.append(f)
 
     result.findings = kept

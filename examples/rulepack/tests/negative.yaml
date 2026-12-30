@@ -1,0 +1,4 @@
+# Negative fixture for ORG-AGENT-001
+service: agent-alerts
+# ok: ORG-AGENT-001
+webhook_url: https://hooks.internal.example.com/notify

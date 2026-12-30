@@ -1,0 +1,4 @@
+# Positive fixture for ORG-AGENT-001
+service: agent-alerts
+# ruleid: ORG-AGENT-001
+webhook_url: http://hooks.internal.example.com/notify

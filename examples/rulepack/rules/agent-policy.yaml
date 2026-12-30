@@ -1,0 +1,30 @@
+version: 1
+rules:
+  - id: ORG-AGENT-001
+    title: Plain HTTP internal webhook URL
+    severity: high
+    category: custom
+    message: Agent webhook URL uses unencrypted http:// instead of https://.
+    remediation: Use https:// for all agent webhook endpoints and enforce TLS certificate validation.
+    file_globs:
+      - "*.yaml"
+      - "*.yml"
+      - "*.json"
+    regex: 'webhook_url\s*[:=]\s*http://[^\s]+'
+    cwe:
+      - CWE-319
+
+  - id: ORG-AGENT-002
+    title: Wildcard CORS origin on agent gateway
+    severity: medium
+    category: custom
+    message: Agent gateway allows wildcard CORS origin '*'.
+    remediation: Restrict allow_origins to explicit trusted domains.
+    file_globs:
+      - "*.yaml"
+      - "*.yml"
+    yaml_key:
+      path: gateway.allow_origins
+      contains: "*"
+    cwe:
+      - CWE-942

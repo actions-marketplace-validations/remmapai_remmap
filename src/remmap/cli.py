@@ -172,6 +172,26 @@ def _add_common_flags(
         help="Disable inline 'remmap-ignore: <RULE-ID>' comment suppressions.",
     )
     parser.add_argument(
+        "--rulepack",
+        action="append",
+        default=[],
+        help="Load a modular rulepack by local directory path or synced cache name (repeatable).",
+    )
+    parser.add_argument(
+        "--offline",
+        "--no-network",
+        dest="offline",
+        action="store_true",
+        help="Guarantee zero outbound network calls during rulepack resolution or sync.",
+    )
+    parser.add_argument(
+        "--enable-plugins",
+        nargs="?",
+        const="*",
+        default=None,
+        help="Explicitly opt in to Python 'remmap.scanners' plugins (all if no names given, or comma-separated names).",
+    )
+    parser.add_argument(
         "--llm",
         default=None,
         help="Opt-in BYOM mode(s): triage, explain, expand, comma-separated (e.g. triage,explain), or all. Off by default.",
@@ -707,10 +727,60 @@ def build_parser() -> argparse.ArgumentParser:
     rules_sub = p_rules.add_subparsers(dest="rules_action")
     p_rules_validate = rules_sub.add_parser(
         "validate",
-        help="Validate custom YAML/TOML rule files or directories (schema, duplicate IDs, unsafe or invalid regexes).",
+        help="Validate custom YAML/TOML rule files, directories, or remmap-pack.yaml rulepacks.",
     )
-    p_rules_validate.add_argument("rules_paths", nargs="+", metavar="file_or_dir", help="Rule file or directory to validate.")
+    p_rules_validate.add_argument("rules_paths", nargs="+", metavar="file_or_dir", help="Rule file, directory, or rulepack to validate.")
     p_rules_validate.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    p_rules_init = rules_sub.add_parser(
+        "init",
+        help="Scaffold a modular custom rulepack (remmap-pack.yaml, rules/, tests/, README.md).",
+    )
+    p_rules_init.add_argument("dest", help="Directory to create the rulepack in.")
+    p_rules_init.add_argument("--name", default=None, help="Override pack name (defaults to directory name).")
+    p_rules_init.add_argument("--force", action="store_true", help="Overwrite files if destination is non-empty.")
+    p_rules_init.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    p_rules_test = rules_sub.add_parser(
+        "test",
+        help="Run positive/negative fixture tests (# ruleid: / # ok: and test_cases YAML) for a rulepack.",
+    )
+    p_rules_test.add_argument("pack_or_dir", help="Rulepack directory or rules directory to test.")
+    p_rules_test.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    p_rules_sync = rules_sub.add_parser(
+        "sync",
+        help="Sync SHA-256 verified declarative rulepacks from a remote HTTPS manifest into the local cache.",
+    )
+    p_rules_sync.add_argument("--source", default=None, help="Manifest JSON URL (default: https://remmap.com/rules/manifest.json).")
+    p_rules_sync.add_argument("--cache-dir", default=None, help="Override local rulepack cache directory.")
+    p_rules_sync.add_argument("--offline", "--no-network", dest="offline", action="store_true", help="Use cached verified packs without network access.")
+    p_rules_sync.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    p_rules_pull = rules_sub.add_parser(
+        "pull",
+        help="Pull a single named rulepack from a manifest or a direct HTTPS pack URL with SHA-256 verification.",
+    )
+    p_rules_pull.add_argument("pack_or_url", help="Pack name in manifest or direct HTTPS URL to a YAML/tar.gz/zip pack.")
+    p_rules_pull.add_argument("--sha256", default=None, help="Expected SHA-256 hex digest (required for direct URL pulls).")
+    p_rules_pull.add_argument("--source", default=None, help="Manifest JSON URL for named pack lookup.")
+    p_rules_pull.add_argument("--cache-dir", default=None, help="Override local rulepack cache directory.")
+    p_rules_pull.add_argument("--offline", "--no-network", dest="offline", action="store_true", help="Check local cache only without network access.")
+    p_rules_pull.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    p_rules_list_packs = rules_sub.add_parser(
+        "list-packs",
+        help="List bundled security packs, cached synced rulepacks, local configured packs, and optional plugins.",
+    )
+    p_rules_list_packs.add_argument("--cache-dir", default=None, help="Override local rulepack cache directory.")
+    p_rules_list_packs.add_argument("--config", default=None, help="Optional .remmap.toml path.")
+    p_rules_list_packs.add_argument("--plugins", action="store_true", help="Also list discovered Python 'remmap.scanners' plugins.")
+    p_rules_list_packs.add_argument("-f", "--format", choices=("text", "json"), default="text")
+
+    p_plugins = sub.add_parser("plugins", help="Inspect installed Python 'remmap.scanners' scanner plugins.")
+    plugins_sub = p_plugins.add_subparsers(dest="plugins_action")
+    p_plugins_list = plugins_sub.add_parser("list", help="List installed Python scanner plugins (explicit opt-in required to run).")
+    p_plugins_list.add_argument("-f", "--format", choices=("text", "json"), default="text")
 
     p_baseline = sub.add_parser("baseline", help="Create, update, or diff a findings baseline (.remmap-baseline.json).")
     baseline_sub = p_baseline.add_subparsers(dest="baseline_action", required=True)
@@ -889,6 +959,36 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.subcommand == "rules" and getattr(args, "rules_action", None) == "validate":
         return run_rules_validate(args)
+    if args.subcommand == "rules" and getattr(args, "rules_action", None) in (
+        "init",
+        "test",
+        "sync",
+        "pull",
+        "list-packs",
+    ):
+        from remmap.rules_cli import (
+            run_rules_init,
+            run_rules_list_packs,
+            run_rules_pull,
+            run_rules_sync,
+            run_rules_test,
+        )
+
+        action = args.rules_action
+        if action == "init":
+            return run_rules_init(args)
+        if action == "test":
+            return run_rules_test(args)
+        if action == "sync":
+            return run_rules_sync(args)
+        if action == "pull":
+            return run_rules_pull(args)
+        return run_rules_list_packs(args)
+
+    if args.subcommand == "plugins":
+        from remmap.rules_cli import run_plugins_list
+
+        return run_plugins_list(args)
 
     if args.subcommand == "mcp-guard":
         from remmap.mcp_guard import run_mcp_guard
@@ -1563,6 +1663,65 @@ def main(argv: Sequence[str] | None = None) -> int:
                         run_yaml_rules_on_text(stdin_text, result.target, yrules, result)
                     else:
                         run_yaml_rules_on_path(args.target, yrules, result)
+            # Modular rulepacks from .remmap.toml [rules].packs and --rulepack
+            pack_refs: list[str] = []
+            for pref in policy.rulepacks:
+                if pref not in pack_refs:
+                    pack_refs.append(pref)
+            for pref in getattr(args, "rulepack", None) or []:
+                if pref not in pack_refs:
+                    pack_refs.append(pref)
+            if pack_refs:
+                from remmap.rules_sync import resolve_rulepack_ref
+                from remmap.yaml_rules import run_yaml_rules_on_path, run_yaml_rules_on_text
+
+                pack_base = Path(policy.config_source).parent if policy.config_source else Path(policy_target).resolve()
+                seen_pack_ids: dict[str, str] = {}
+                for pref in pack_refs:
+                    rp = resolve_rulepack_ref(pref, base_dir=pack_base)
+                    for yr in rp.rules:
+                        prev = seen_pack_ids.get(yr.metadata.rule_id)
+                        if prev is not None:
+                            raise ValueError(
+                                f"Rulepack {rp.name!r}: duplicate rule id {yr.metadata.rule_id!r} (first defined in {prev})"
+                            )
+                        seen_pack_ids[yr.metadata.rule_id] = rp.name
+                    if use_stdin:
+                        run_yaml_rules_on_text(stdin_text, result.target, rp.rules, result)
+                    else:
+                        run_yaml_rules_on_path(args.target, rp.rules, result)
+                    tag = f"rulepack:{rp.name}"
+                    if tag not in result.scanners_run:
+                        result.scanners_run.append(tag)
+
+            # Explicit opt-in Python scanner plugins (remmap.scanners entry points)
+            cli_plugins_raw = getattr(args, "enable_plugins", None)
+            enabled_plugins: list[str] | bool = False
+            if cli_plugins_raw == "*":
+                enabled_plugins = True
+            else:
+                merged_plugins: list[str] = list(policy.plugins)
+                if isinstance(cli_plugins_raw, str) and cli_plugins_raw.strip():
+                    for part in cli_plugins_raw.split(","):
+                        s = part.strip()
+                        if s and s not in merged_plugins:
+                            merged_plugins.append(s)
+                if merged_plugins:
+                    enabled_plugins = merged_plugins
+            if enabled_plugins:
+                from remmap.plugins import run_plugins
+
+                plugin_reports = run_plugins(
+                    args.target,
+                    result,
+                    enabled_plugins=enabled_plugins,
+                    stdin_text=stdin_text if use_stdin else None,
+                    stdin_filename=result.target if use_stdin else None,
+                )
+                for prep in plugin_reports:
+                    if prep["status"] != "ok":
+                        sys.stderr.write(f"Plugin warning ({prep['name']}): {prep['error']}\n")
+
             changed_now = locals().get("changed_ctx")
             if changed_now is not None:
                 git_root, changed_files = changed_now
