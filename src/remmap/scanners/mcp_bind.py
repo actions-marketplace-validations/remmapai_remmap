@@ -436,6 +436,47 @@ def _is_static_literal(expr: str) -> bool:
     return False
 
 
+def _js_fixed_url_prefix(code: str, expr: str) -> bool:
+    """An argument beginning with a literal URL scheme cannot be parsed as an option."""
+    expr = expr.strip()
+    bt = chr(96)
+
+    def prefixed(value: str) -> bool:
+        value = value.strip()
+        return bool(re.match(r"""(?:["']https?://[^"']*["']|""" + bt + "https?://" + r""")""", value))
+
+    if prefixed(expr):
+        return True
+    if re.fullmatch(r"[A-Za-z_$][\w$]*", expr):
+        values = re.findall(r"\bconst\s+" + re.escape(expr) + r"\s*=\s*([^\n;]+)", code)
+        if len(values) == 1:
+            return prefixed(values[0])
+    return False
+
+
+_GENERATED_SEGMENT = (
+    r"(?:Date\.now\(\)|new\s+Date\(\)\.(?:toISOString\(\)|getTime\(\))"
+    r"(?:\.replace(?:All)?\(\s*/(?:\\.|[^/\n])+/[a-z]*\s*,\s*['\"][A-Za-z0-9_-]*['\"]\s*\))*"
+    r"|(?:crypto\.)?randomUUID\(\)|uuid(?:v4)?\(\)"
+    r"|time\.time(?:_ns)?\(\)|int\(\s*time\.time(?:_ns)?\(\)\s*\)"
+    r"|(?:str\(\s*)?uuid\.uuid4\(\)\)?)"
+)
+
+
+def _generated_path_segment(code: str, expr: str) -> bool:
+    expr = expr.strip()
+    if re.fullmatch(_GENERATED_SEGMENT, expr):
+        return True
+    if re.fullmatch(r"[A-Za-z_$][\w$]*", expr):
+        js = re.findall(r"\bconst\s+" + re.escape(expr) + r"\s*=\s*([^;\n]+)", code)
+        if len(js) == 1:
+            return bool(re.fullmatch(_GENERATED_SEGMENT, js[0].strip()))
+        py = re.findall(r"(?m)^\s*" + re.escape(expr) + r"\s*=\s*([^\n#]+)", code)
+        if len(py) == 1:
+            return bool(re.fullmatch(_GENERATED_SEGMENT, py[0].strip()))
+    return False
+
+
 def _find_spawn_option_injection(code: str, text: str, suffix: str, rel: str) -> list[Finding]:
     """MCP030: Detect dynamic tool input passed to spawn/execFile/subprocess without '--'."""
     findings: list[Finding] = []
@@ -465,6 +506,7 @@ def _find_spawn_option_injection(code: str, text: str, suffix: str, rel: str) ->
                     continue
                 if not _is_static_literal(el):
                     dynamic_elems.append(el.strip())
+            dynamic_elems = [el for el in dynamic_elems if not _js_fixed_url_prefix(code, el)]
             if not dynamic_elems:
                 continue
             ctx_start = max(0, m.start() - 600)
@@ -541,7 +583,7 @@ def _find_file_write_path_traversal(code: str, text: str, suffix: str, rel: str)
             args = _split_args(code[open_idx + 1 : close_idx])
             if len(args) < 2:
                 continue
-            dyn_segs = [a.strip() for a in args[1:] if not _is_static_literal(a)]
+            dyn_segs = [a.strip() for a in args[1:] if not _is_static_literal(a) and not _generated_path_segment(code, a)]
             if not dyn_segs:
                 continue
             if all(re.search(r"\bbasename\s*\(|\.replace\s*\(\s*/\[\^a-zA-Z0-9", seg) for seg in dyn_segs):
@@ -574,7 +616,7 @@ def _find_file_write_path_traversal(code: str, text: str, suffix: str, rel: str)
                 args = _split_args(code[open_idx + 1 : close_idx])
                 if len(args) < 2:
                     continue
-                dyn_segs = [a.strip() for a in args[1:] if not _is_static_literal(a)]
+                dyn_segs = [a.strip() for a in args[1:] if not _is_static_literal(a) and not _generated_path_segment(code, a)]
                 if not dyn_segs:
                     continue
                 if all("basename(" in seg for seg in dyn_segs):
@@ -606,6 +648,20 @@ def _find_file_write_path_traversal(code: str, text: str, suffix: str, rel: str)
             break
 
     return findings
+
+
+def _mentions_only_mcp_packages(text: str) -> bool:
+    """A maintenance script may list SDK package names without defining an MCP server."""
+    if re.search(
+        r"""(?:import|from|require\s*\(|import\s*\()\s*[^\n;]{0,120}(?:@modelcontextprotocol/|modelcontextprotocol)"""
+        r"""|\b(?:McpServer|FastMCP|CallToolRequestSchema|registerTool)\b|\b(?:server|mcp)\.tool\s*\(|mcp\.server""",
+        text,
+    ):
+        return False
+    matches = list(_MCP_TOOL_MARKER_RE.finditer(text))
+    return bool(matches) and all(
+        "modelcontextprotocol" in m.group(0).lower() for m in matches
+    )
 
 
 def analyze_source(path: Path, text: str, rel: str) -> list[Finding]:
@@ -645,6 +701,8 @@ def analyze_source(path: Path, text: str, rel: str) -> list[Finding]:
                     )
                 )
 
+    if _mentions_only_mcp_packages(text):
+        return findings
     findings.extend(_find_spawn_option_injection(code, text, suffix, rel))
     findings.extend(_find_file_write_path_traversal(code, text, suffix, rel))
     return findings

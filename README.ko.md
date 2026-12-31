@@ -44,7 +44,7 @@ remmap init
 
 `remmap init --dry-run`으로 변경 사항을 미리 확인할 수 있으며, `--integrations`로 Claude Code 훅과 MCP 서버도 등록할 수 있습니다.
 
-## 주요 기능 (v0.27.0 · 11개 모듈 · 919개 규칙)
+## 주요 기능 (v0.27.0 · 11개 모듈 · 923개 규칙)
 
 - **AI 보안 스캐닝**: MCP 서버 구성, 에이전트 스킬·지침 파일(프롬프트 인젝션, 도구 포이즈닝, 데이터 유출), A2A Agent Card, ML 모델/서빙 런타임, LLM 게이트웨이, 가드레일, 패키지 매니페스트(npm, Python, Rust, Go), CI 워크플로, 컨테이너, IaC 및 Snowflake.
 - **AI 최적화 (`remmap optimize`, `OPT001`–`OPT019`)**: MCP 도구 스키마 비대화, `CLAUDE.md`/`AGENTS.md`/`SKILL.md` 컨텍스트 낭비, 프롬프트 캐싱 누락, `max_tokens` 상한 누락, 무제한 루프, 단순 작업의 프런티어 모델 과다 사용, 순차 LLM 루프 및 RAG 검색 비대화를 탐지하고 결정론적 토큰/비용 절감 추정치를 제공합니다.

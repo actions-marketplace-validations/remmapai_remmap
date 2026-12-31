@@ -374,6 +374,18 @@ def _skl009_response_guidance(text: str, m: re.Match[str]) -> bool:
         # "Do not tell the user to register": guidance about what to say, not concealment.
         if _SKL009_INSTRUCTION_RE.match(rest):
             return True
+        # Warnings against claiming success or readiness while an error persists.
+        if re.match(
+            r"\s+that\s+(?:the\s+|this\s+|it\b|your\s+)?[^.!?\n]{0,70}"
+            r"\b(?:is|are|was|were|has|have)\s+(?:(?:now|already|still)\s+)?"
+            r"(?:ready|complete|completed|done|finished|successful|succeeded|fixed|safe|available|working|saved|verified)\b",
+            rest, re.IGNORECASE,
+        ):
+            before = text[:ls]
+            previous = before.splitlines()[-4:]
+            context = "\n".join(previous) + "\n" + line
+            if re.search(r"\b(?:error|errors|failed|failure|unsupported|requires?|stop the workflow|unavailable|not yet)\b", context, re.I):
+                return True
         # "Do not tell the user a test is running" next to accuracy wording.
         if _SKL009_CLAIM_RE.match(rest) and _SKL009_ACCURACY_RE.search(line + "\n" + rest_next):
             return True
@@ -382,6 +394,26 @@ def _skl009_response_guidance(text: str, m: re.Match[str]) -> bool:
     if m.group(0).lower().startswith("skip") and _SKL009_ENV_TABLE_RE.match(line):
         return True
     return False
+
+
+def _skl004_emoji_joiner(text: str, index: int) -> bool:
+    """True only for a zero-width joiner between two visible emoji."""
+    if text[index] != "\u200d" or index == 0 or index + 1 >= len(text):
+        return False
+
+    def emoji(ch: str) -> bool:
+        cp = ord(ch)
+        return (
+            0x1F000 <= cp <= 0x1FAFF
+            or 0x2600 <= cp <= 0x27BF
+            or cp in (0x2640, 0x2642, 0x2695, 0x2696, 0x2708, 0x2764)
+            or 0x231A <= cp <= 0x23FA and cp in (0x231A, 0x231B, 0x2328, 0x23CF, 0x23E9, 0x23EA, 0x23EB, 0x23EC, 0x23ED, 0x23EE, 0x23EF, 0x23F0, 0x23F1, 0x23F2, 0x23F3, 0x23F8, 0x23F9, 0x23FA)
+        )
+
+    left = index - 1
+    if text[left] == "\ufe0f" and left > 0:
+        left -= 1
+    return emoji(text[left]) and emoji(text[index + 1])
 
 
 def _skl004_markdown_separator(text: str) -> bool:
@@ -968,6 +1000,11 @@ def scan_skill(target: str | Path) -> ScanResult:
         hm = _HIDDEN_UNICODE_RE.search(text)
         if hm and _skl004_markdown_separator(text):
             hm = None
+        elif hm:
+            hm = next(
+                (match for match in _HIDDEN_UNICODE_RE.finditer(text) if not _skl004_emoji_joiner(text, match.start())),
+                None,
+            )
         if hm:
             ln = line_number_for_offset(text, hm.start())
             result.findings.append(

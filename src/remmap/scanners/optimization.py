@@ -2199,13 +2199,37 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
         elif suffix == ".jsonl":
             findings.extend(_scan_jsonl_trace(rel, text))
 
+        if suffix in (".py", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
+            from remmap.scanners.additional_optimization import scan_additional_optimization
+            findings.extend(scan_additional_optimization(rel, text, suffix))
+
         if is_instruction_file(fpath) or is_cursor_mdc(fpath) or is_prompt_markdown(fpath):
             findings.extend(_scan_instruction_file(fpath, rel, text, paragraph_index))
 
     for sname, locs in sorted(mcp_server_locations.items()):
         distinct_files = sorted({loc[0] for loc in locs})
         if len(distinct_files) > 1:
-            for loc_file, loc_line in locs[1:]:
+            from remmap.scanners.distribution_bundles import distribution, alternative_distributions
+            bundles = {f: distribution(resolved, f) for f in distinct_files}
+
+            def separate_bundles(a: str, b: str) -> bool:
+                da, db = bundles[a], bundles[b]
+                # A portable plugin bundle and a repository-level active config are
+                # separate distributions, but two active workspace configs still overlap.
+                if (da is None) != (db is None):
+                    return True
+                return alternative_distributions(da, db)
+
+            for index, (loc_file, loc_line) in enumerate(locs[1:], start=1):
+                previous = {prev[0] for prev in locs[:index]} - {loc_file}
+                overlapping = {f for f in previous if not separate_bundles(f, loc_file)}
+                if previous and not overlapping:
+                    continue
+                reported_files = sorted({loc_file} | {
+                    f for f in distinct_files if f != loc_file and not separate_bundles(f, loc_file)
+                })
+                if len(reported_files) < 2:
+                    continue
                 findings.append(
                     make_finding(
                         "OPT003",
@@ -2213,10 +2237,10 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
                         line=loc_line,
                         message=(
                             f"MCP server '{sname}' is duplicated across multiple agent configs "
-                            f"({', '.join(distinct_files)}), inflating tool context."
+                            f"({', '.join(reported_files)}), inflating tool context."
                         ),
-                        evidence=f"duplicate MCP server '{sname}' across {len(distinct_files)} configs",
-                        metadata=_opt_metadata("mcp-bloat", 350, extra={"server": sname, "configs": distinct_files}),
+                        evidence=f"duplicate MCP server '{sname}' across {len(reported_files)} configs",
+                        metadata=_opt_metadata("mcp-bloat", 350, extra={"server": sname, "configs": reported_files}),
                     )
                 )
 
@@ -2247,6 +2271,28 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
         for dup_file, dup_line, excerpt in locs[1:]:
             if dup_file == primary or (dup_file, dup_line) in emitted_opt006:
                 continue
+            from remmap.scanners.distribution_bundles import distribution, alternative_distributions
+            dup_bundle = distribution(resolved, dup_file)
+            source_file = primary
+            primary_bundle = distribution(resolved, primary)
+            copied_from_primary = (
+                (dup_bundle is None) != (primary_bundle is None)
+                or alternative_distributions(dup_bundle, primary_bundle)
+            )
+            if copied_from_primary:
+                earlier = [loc[0] for loc in locs[:locs.index((dup_file, dup_line, excerpt))]]
+                compatible = []
+                for candidate in earlier:
+                    if candidate == dup_file:
+                        continue
+                    cb = distribution(resolved, candidate)
+                    if (cb is None) != (dup_bundle is None):
+                        continue
+                    if not alternative_distributions(cb, dup_bundle):
+                        compatible.append(candidate)
+                if not compatible:
+                    continue
+                source_file = compatible[0]
             emitted_opt006.add((dup_file, dup_line))
             findings.append(
                 make_finding(
@@ -2255,13 +2301,13 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
                     line=dup_line,
                     message=(
                         f"Duplicate instruction paragraph ({len(norm_para)} chars) repeated from "
-                        f"'{primary}' in '{dup_file}'; consolidate into one canonical file."
+                        f"'{source_file}' in '{dup_file}'; consolidate into one canonical file."
                     ),
                     evidence=f"{excerpt}...",
                     metadata=_opt_metadata(
                         "context-bloat",
                         max(50, len(norm_para) // 4),
-                        extra={"duplicated_from": primary, "paragraph_chars": len(norm_para)},
+                        extra={"duplicated_from": source_file, "paragraph_chars": len(norm_para)},
                     ),
                 )
             )

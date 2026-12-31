@@ -219,6 +219,13 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
     from remmap.scanners.mcp_bind import append_mcp_bind_findings
 
     append_mcp_bind_findings(combined, root)
+    from remmap.scanners.security_context import append_additional_security
+    for security_scanner in ("mcp", "model"):
+        if security_scanner not in needed and (allowed_scanners is None or security_scanner in allowed_scanners):
+            before = len(combined.findings)
+            append_additional_security(combined, root, security_scanner)
+            if len(combined.findings) > before:
+                combined.scanners_run.append(security_scanner)
     combined.findings = deduplicate_findings(combined.findings)
     # Cross-scanner dedupe: avoid reporting the same missing manifest license under both SBM005 and LIC009.
     sbm005_targets = {

@@ -293,7 +293,7 @@ def extract_referenced_files(skill_text: str) -> list[tuple[int, str]]:
                 target = m_var.group(1)
             if target.startswith("./"):
                 target = target[2:]
-            if _is_placeholder_reference(target):
+            if _is_placeholder_reference(target) or target in {"URL", "URI", "LINK", "HREF"}:
                 continue
             if not target or target in seen:
                 continue
@@ -429,6 +429,54 @@ def _reference_is_optional(text_lines: list[str], line_no: int) -> bool:
     return any(_REMOTE_NOTE_RE.search(prev) for prev in window)
 
 
+_INLINE_BUNDLE_QUOTE = chr(96)
+
+
+def _reference_is_external_or_output(lines: list[str], line_no: int, rel: str, skill_dir: Path, bases: list[Path]) -> bool:
+    if not (0 < line_no <= len(lines)):
+        return False
+    line = lines[line_no - 1]
+    q = re.escape(rel)
+    quoted = _INLINE_BUNDLE_QUOTE + q + _INLINE_BUNDLE_QUOTE
+
+    # Optional alternative: run X when it is on disk, else run Y.
+    if re.search(quoted + r"\s+(?:when|if)\s+(?:it\s+(?:is|exists)|available|present|exists)", line, re.I):
+        return True
+
+    # Files explicitly described as removed.
+    if re.search(quoted + r"\s+(?:is|was|has been)\s+(?:gone|removed|deleted|no longer present)\b", line, re.I):
+        return True
+
+    # Search locations in the consuming user's workspace.
+    if re.search(r"\b(?:search|look|locate|find)\b[^\n]*\b(?:user(?:'s|’s)?|your|current|target)\s+(?:workspace|project|repository)\b", line, re.I):
+        if _INLINE_BUNDLE_QUOTE + rel + _INLINE_BUNDLE_QUOTE in line:
+            return True
+
+    # Output files the agent is instructed to create.
+    if re.search(
+        r"\b(?:save|write|store|create|export|output|generate)\b[^.\n]{0,100}?" + quoted
+        + r"|" + quoted + r"\s+(?:will be|is)\s+(?:created|written|generated)",
+        line, re.I,
+    ):
+        return True
+
+    # A monorepo skill may describe paths relative to one named workspace package.
+    if "/" in rel and not rel.startswith("../"):
+        repo = bases[-1]
+        workspace = repo / "src"
+        if workspace.is_dir():
+            nearby = "\n".join(lines[max(0, line_no - 16):line_no])
+            packages: set[str] = set()
+            for m in re.finditer(r"(?<![\w/.-])src/([A-Za-z0-9_.-]+)(?:/|\b)", nearby):
+                packages.add(m.group(1))
+            for m in re.finditer(r"\x60([A-Za-z0-9_-]+)\x60", line):
+                packages.add(m.group(1))
+            for name in packages:
+                if (workspace / name / rel).exists():
+                    return True
+    return False
+
+
 def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_text: str) -> list[Finding]:
     """Verify SKILL.md local references exist (SKL036) and flag unreferenced/hidden scripts (SKL037)."""
     findings: list[Finding] = []
@@ -453,6 +501,8 @@ def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_
         if not found and _reference_is_optional(text_lines, line_no):
             found = True
         if not found and _reference_is_runtime_state(text_lines, line_no, rel):
+            found = True
+        if not found and _reference_is_external_or_output(text_lines, line_no, rel, skill_dir, bases):
             found = True
         if not found:
             findings.append(
@@ -505,9 +555,91 @@ def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_
             or child.name in skill_text
         )
 
+    documentation: list[str] = [skill_text]
+    if not project_root_skill:
+        docs: dict[Path, str] = {}
+        for doc in sorted(skill_dir.rglob("*.md")):
+            try:
+                relative = doc.relative_to(skill_dir)
+                if doc == skill_md_path or doc.is_symlink():
+                    continue
+                if any(part in _SKIP_INTEGRITY_DIRS for part in relative.parts):
+                    continue
+                if any(parent in nested_skill_dirs for parent in doc.parents):
+                    continue
+                if doc.stat().st_size <= 2_000_000:
+                    docs[doc] = doc.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+        pending_docs = [skill_text]
+        visited_docs: set[Path] = set()
+        while pending_docs:
+            current_doc = pending_docs.pop()
+            for doc, content in docs.items():
+                if doc in visited_docs:
+                    continue
+                if any(part.startswith(".") for part in doc.relative_to(skill_dir).parts):
+                    continue
+                doc_rel = doc.relative_to(skill_dir).as_posix()
+                # Require a path or filename token, not an arbitrary substring.
+                names = {doc_rel, doc.name}
+                if any(re.search(r"(?<![\w.-])" + re.escape(n) + r"(?![\w.-])", current_doc) for n in names):
+                    visited_docs.add(doc)
+                    documentation.append(content)
+                    pending_docs.append(content)
+
+    def documented_module(script: Path, content: str) -> bool:
+        if script.suffix.lower() != ".py":
+            return False
+        relative = script.relative_to(skill_dir).with_suffix("")
+        parts = relative.parts
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        if not parts:
+            return False
+        candidates = {".".join(parts)}
+        if len(parts) > 1:
+            candidates.add(".".join(parts[1:]))
+        for module in candidates:
+            esc = re.escape(module)
+            if ("." in module or script.name == "__init__.py") and re.search(
+                r"(?:-m\s+|\bfrom\s+|\bimport\s+|" + _INLINE_BUNDLE_QUOTE + r")" + esc + r"(?!\w|\.\w)",
+                content,
+            ):
+                return True
+        # python -m module, when the module lives in the scripts directory.
+        if re.search(r"-m\s+" + re.escape(script.stem) + r"(?!\w|\.\w)", content):
+            return True
+        return False
+
+    def package_import(script: Path, content: str) -> bool:
+        if script.name != "__init__.py":
+            return False
+        package = script.parent
+        package_parts = package.relative_to(skill_dir).parts
+        names = {package.name, ".".join(package_parts)}
+        for name in names:
+            if not name:
+                continue
+            esc = re.escape(name)
+            if re.search(r"(?m)^\s*(?:from\s+\.*(?:[\w]+\.)*?" + esc + r"\s+import\b|import\s+" + esc + r"\b)", content):
+                return True
+            if re.search(r"(?m)^\s*from\s+\.*[\w]*\s+import\s+[^\n]*\b" + esc + r"\b", content):
+                # Relative imports of a subpackage are intentionally limited to sibling packages.
+                return True
+        return False
+
+    def documented(script: Path) -> bool:
+        return any(
+            script.relative_to(skill_dir).as_posix() in content
+            or script.name in content
+            or documented_module(script, content)
+            for content in documentation
+        )
+
     # Follow references only from scripts that SKILL.md itself names. Orphaned
     # scripts that mention each other do not become referenced.
-    reachable: set[Path] = {child for child in scripts if directly_referenced(child)}
+    reachable: set[Path] = {child for child in scripts if directly_referenced(child) or documented(child)}
     queue = [] if project_root_skill else sorted(reachable)
     while queue:
         current = queue.pop()
@@ -515,7 +647,7 @@ def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_
         if text is None:
             continue
         for candidate in scripts:
-            if candidate not in reachable and _script_refers_to(candidate, text):
+            if candidate not in reachable and (_script_refers_to(candidate, text) or package_import(candidate, text)):
                 reachable.add(candidate)
                 queue.append(candidate)
 
@@ -544,6 +676,7 @@ def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_
             not project_root_skill
             and not _is_test_script(child.relative_to(skill_dir))
             and child not in reachable
+            and not (child.name == "__init__.py" and child in texts and not texts[child].strip())
         ):
             findings.append(
                 make_finding(

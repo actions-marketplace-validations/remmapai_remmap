@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Added
+- **MCP form elicitation rule (MCP034)**: flags MCP servers that collect passwords, API keys, tokens, or payment credentials through form-mode elicitation; URL-mode elicitation is allowed.
+- **Model serving runtime rule (MDL041)**: flags vLLM configurations that enable runtime LoRA updates, development endpoints, or insecure serialization.
+- **Deterministic encoding offload rule (OPT021)**: flags LLM calls that compute hashes or checksums, encode or decode text, or generate identifiers that standard libraries can produce deterministically or securely.
+- **Unused LLM completions rule (OPT022)**: flags completion requests that generate multiple choices when the code uses only the first choice.
+- **Rule catalog**: 923 built-in rules across 11 modular scanners.
+
+### Fixed
+- **OPT003 and OPT006 on client-specific plugin bundles**: alternative packaging for different agent clients is no longer reported as duplicate context loaded by the same agent.
+- **SKL004 on emoji**: zero-width joiners between emoji are no longer reported as hidden Unicode characters.
+- **SKL009 on accuracy guidance**: instructions not to tell the user that something is ready while handling an error are no longer reported as concealment.
+- **SKL036 on output and workspace files**: link placeholders, optional files, files described as removed, output files, user-workspace files, and paths relative to a referenced workspace package are resolved according to their context.
+- **SKL037 on bundled modules**: follows documentation linked from SKILL.md, recognizes Python module imports and package initializers, and ignores empty package initializer files.
+- **MCP030 and MCP031**: maintenance scripts that only mention MCP package names are no longer treated as MCP tools; URL arguments with a fixed scheme and file paths generated from clocks or random identifiers are recognized as safe for these checks.
+- **OPT-PROMPT-005 on TypeScript imports**: JavaScript module specifiers used in TypeScript imports are no longer reported as missing instruction files.
+
 ## [0.27.0] - 2026-12-31
 
 ### Added

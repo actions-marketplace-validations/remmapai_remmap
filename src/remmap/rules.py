@@ -2389,3 +2389,45 @@ _register(
         owasp_mcp=("MCP02",),
     ),
 )
+
+_register(
+    RuleMetadata(
+        rule_id='MCP034',
+        scanner='mcp',
+        title='MCP Form Elicitation Requests Credentials or Other Secrets',
+        description='An MCP server uses form-mode elicitation to collect passwords, API keys, access tokens, private keys, or payment credentials. The MCP specification requires such sensitive information to be collected out of band using URL-mode elicitation.',
+        severity=Severity.HIGH,
+        remediation='Use URL-mode elicitation so the user enters credentials directly with the external service, or use the MCP authorization flow.',
+        cwe=('CWE-522',),
+        owasp_agentic=('ASI03',),
+        owasp_mcp=('MCP01',),
+    ),
+    RuleMetadata(
+        rule_id='MDL041',
+        scanner='model',
+        title='Model Serving Runtime Enables Privileged Development or Adapter-Update Mode',
+        description='A deployment or source configuration enables privileged vLLM runtime features: VLLM_ALLOW_RUNTIME_LORA_UPDATING, VLLM_SERVER_DEV_MODE, or VLLM_ALLOW_INSECURE_SERIALIZATION. These settings expose administrative operations, allow runtime model changes, or permit unsafe deserialization.',
+        severity=Severity.HIGH,
+        remediation='Disable privileged serving modes in deployed environments. Load approved adapters at startup and restrict any required administrative endpoints to a trusted network.',
+        cwe=('CWE-489', 'CWE-284'),
+        owasp_agentic=('ASI02',),
+    ),
+    RuleMetadata(
+        rule_id='OPT021',
+        scanner='optimization',
+        title='LLM used for deterministic hashing, encoding, or identifier generation',
+        description='An LLM request directly asks the model to compute a hash or checksum, encode or decode text, or generate a UUID. Standard libraries perform these operations exactly without token cost.',
+        severity=Severity.MEDIUM,
+        remediation='Replace the model call with a standard hashing, encoding, or identifier library.',
+    ),
+    RuleMetadata(
+        rule_id='OPT022',
+        scanner='optimization',
+        title='Multiple LLM completions requested but only the first is used',
+        description='A completion request sets n greater than one, while the code consumes only the first choice and discards the remaining generated completions.',
+        severity=Severity.MEDIUM,
+        remediation='Set n to 1, or use all generated completions if the application needs multiple candidates.',
+    ),
+)
+
+enrich_compliance_metadata(RULES)

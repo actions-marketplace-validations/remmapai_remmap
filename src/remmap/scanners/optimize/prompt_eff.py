@@ -155,6 +155,16 @@ def _is_candidate_local_path(raw: str) -> bool:
     return clean.lower().endswith(_PATH_EXTENSIONS)
 
 
+def _compiled_import_reference(text: str, position: int, ref: str) -> bool:
+    """A TypeScript document may mention an import specifier ending in .js."""
+    if not ref.startswith(("./", "../")) or not ref.endswith((".js", ".jsx", ".mjs", ".cjs")):
+        return False
+    line_start = text.rfind("\n", 0, position)
+    end = text.find("\n", position)
+    window = text[max(0, line_start - 180):len(text) if end < 0 else end]
+    return bool(re.search(r"\b(?:import|imports|importing|export|exports|require)\b", window, re.I))
+
+
 def scan_prompt_file(
     path: Path,
     rel_path: str,
@@ -338,6 +348,8 @@ def scan_prompt_file(
             checked_paths.add(clean_ref)
             rel_to_file = (path.parent / clean_ref).resolve()
             rel_to_root = (scan_root / clean_ref).resolve()
+            if _compiled_import_reference(text, _pos, clean_ref):
+                continue
             if not rel_to_file.exists() and not rel_to_root.exists():
                 broken_count += 1
                 rule = RULES["OPT-PROMPT-005"]

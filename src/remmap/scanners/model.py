@@ -438,5 +438,7 @@ def scan_model(target: str | Path) -> ScanResult:
     except Exception:
         pass
 
+    from remmap.scanners.security_context import append_additional_security
+    append_additional_security(result, root, "model")
     result.findings = deduplicate_findings(result.findings)
     return result
