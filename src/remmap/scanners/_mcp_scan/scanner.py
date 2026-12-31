@@ -601,6 +601,9 @@ def scan_path(
         except ValueError:
             display_path = file_path.name
 
+        if getattr(artifact, "partial", False):
+            result.warnings.append(f"{display_path}: MCP parser complexity limit reached; partial results returned.")
+
         file_findings: list[Finding] = []
 
         _disp_low = display_path.lower()

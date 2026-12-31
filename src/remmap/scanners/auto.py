@@ -239,4 +239,26 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
             for f in combined.findings
             if not (f.rule_id == "LIC009" and f.target.replace("\\", "/").lstrip("./") in sbm005_targets)
         ]
+    # One finding per unpinned workflow action; retain the secondary identifier.
+    canonical_actions = {}
+    for finding in combined.findings:
+        if finding.rule_id == "CI001":
+            key = (finding.target.replace("\\", "/").removeprefix("./"), finding.line)
+            canonical_actions.setdefault(key, finding)
+    if canonical_actions:
+        merged = []
+        for finding in combined.findings:
+            if finding.rule_id == "INF001":
+                key = (finding.target.replace("\\", "/").removeprefix("./"), finding.line)
+                primary = canonical_actions.get(key)
+                if primary is not None:
+                    aliases = list(primary.metadata.get("aliases", []))
+                    if "INF001" not in aliases:
+                        aliases.append("INF001")
+                    primary.metadata["aliases"] = aliases
+                    if finding.severity.rank > primary.severity.rank:
+                        primary.severity = finding.severity
+                    continue
+            merged.append(finding)
+        combined.findings = merged
     return combined

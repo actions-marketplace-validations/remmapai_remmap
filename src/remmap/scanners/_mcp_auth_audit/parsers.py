@@ -294,6 +294,95 @@ def parse_document(text: str, path: str = "<input>") -> tuple[str, Any, dict[str
     raise ParseError("could not determine input format (expected JSON, YAML, TOML, ENV, or JWT)")
 
 
+def _strip_jsonc(text: str) -> str:
+    """Remove JSONC comments and trailing commas while preserving string contents."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            start = i
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                elif text[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+            out.append(text[start:i])
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            if end < 0:
+                end = n
+            out.append(" " * (end - i))
+            i = end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end < 0:
+                raise json.JSONDecodeError("Unterminated JSONC comment", text, i)
+            comment = text[i:end + 2]
+            out.append("".join("\n" if ch == "\n" else " " for ch in comment))
+            i = end + 2
+        else:
+            out.append(c)
+            i += 1
+    cleaned = "".join(out)
+    result = list(cleaned)
+    i = 0
+    while i < len(cleaned):
+        c = cleaned[i]
+        if c == '"':
+            i += 1
+            while i < len(cleaned):
+                if cleaned[i] == "\\":
+                    i += 2
+                elif cleaned[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+            continue
+        if c == ",":
+            j = i + 1
+            while j < len(cleaned) and cleaned[j].isspace():
+                j += 1
+            if j < len(cleaned) and cleaned[j] in "}]":
+                previous = i - 1
+                while previous >= 0 and cleaned[previous].isspace():
+                    previous -= 1
+                if previous >= 0 and cleaned[previous] not in "[{,:":
+                    result[i] = " "
+        i += 1
+    return "".join(result)
+
+
+def parse_json_collection(text: str, path: str) -> Any:
+    """Parse file-level JSON, allowing JSONC for configuration formats that use it."""
+    normalized = path.replace("\\", "/")
+    name = normalized.rsplit("/", 1)[-1].lower()
+    jsonc = (
+        name.endswith((".jsonc", ".json5"))
+        or name.startswith(("tsconfig", "jsconfig"))
+        or name in (".eslintrc.json", ".oxlintrc.json", ".babelrc.json", "devcontainer.json", ".devcontainer.json",
+                    "biome.json", "biome.jsonc", "bun.lock", "wrangler.jsonc")
+        or "/.vscode/" in "/" + normalized.lower()
+        or "/.devcontainer/" in "/" + normalized.lower()
+    )
+    source = text.lstrip("\ufeff")
+    try:
+        return json.loads(source)
+    except json.JSONDecodeError as exc:
+        if jsonc:
+            try:
+                return json.loads(_strip_jsonc(source))
+            except json.JSONDecodeError:
+                pass
+        raise ParseError(f"invalid JSON: {exc.msg} (line {exc.lineno})") from exc
+
+
 def detect_document_kind(doc: Any, fmt: str) -> str:
     """Classify a parsed document as jwt, jwks, protected-resource, oauth-as, or server-config."""
     if fmt == "jwt" or isinstance(doc, str):

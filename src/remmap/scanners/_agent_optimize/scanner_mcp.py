@@ -349,6 +349,22 @@ def scan_mcp_json(path: Path, rel_path: str, text: str) -> tuple[list[Finding], 
                     evidence=desc[:120] + "...",
                 )
             )
+            from remmap.scanners.optimization_precision import nonproduction_context
+            from pathlib import PurePosixPath as _PurePosixPath
+            _parts = [x.lower() for x in _PurePosixPath(rel_path.replace(chr(92), "/")).parts]
+            if (
+                nonproduction_context(rel_path)
+                or any(x in ("__snapshots__", "snapshots", "snapshot", "documentation", "benchmark", "benchmarks") for x in _parts)
+                or _parts[-1].endswith((".snap", ".snapshot.json", ".fixture.json"))
+            ):
+                _tool_finding = findings[-1]
+                if hasattr(_tool_finding, "estimated_token_savings"):
+                    _tool_finding.estimated_token_savings = 0
+                    _tool_finding.severity = "info"
+                elif hasattr(_tool_finding, "metadata") and isinstance(_tool_finding.metadata, dict):
+                    from remmap.scanners.optimization_precision import zero_savings
+                    from remmap.models import Severity as _Severity
+                    zero_savings(_tool_finding, "informational", "Test or documentation tool; excluded from default context budgets.", _Severity.INFO)
 
         # OPT-MCP-003: Deeply nested JSON schema (depth > 4)
         depth = json_schema_depth(schema)

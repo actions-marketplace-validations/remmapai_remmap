@@ -477,6 +477,54 @@ def _reference_is_external_or_output(lines: list[str], line_no: int, rel: str, s
     return False
 
 
+def _reference_is_illustrative(lines: list[str], line_no: int, rel: str) -> bool:
+    if not (0 < line_no <= len(lines)):
+        return False
+    line = lines[line_no - 1]
+    # Explicit Markdown links name bundled resources and remain actionable.
+    for link in _MD_LINK_RE.finditer(line):
+        candidate = link.group(1).split("#", 1)[0].split("?", 1)[0].strip()
+        if candidate.startswith("./"):
+            candidate = candidate[2:]
+        if candidate == rel:
+            return False
+
+    normalized = rel.replace("\\", "/").strip("/")
+    user_config = re.match(
+        r"""^(?:\.claude/(?:mcp\.json|settings(?:\.local)?\.json|rules/|commands/|agents/)|
+        \.cursor/(?:mcp\.json|rules/)|
+        \.codex/(?:config\.toml|agents/)|
+        \.vscode/(?:mcp\.json|settings\.json)|
+        \.github/(?:copilot-instructions\.md|workflows/)|
+        \.gemini/settings\.json)""",
+        normalized,
+        re.X | re.I,
+    )
+    if user_config:
+        return True
+    if re.search(r"(?:~[/]|\$HOME|\$\{HOME\}|\$\{?workspace\}?|\$\{?(?:PROJECT_ROOT|WORKSPACE|PWD)\}?)", line, re.I):
+        return True
+
+    prefix, _, suffix = line.partition(rel)
+    if re.search(
+        r"(?i)(?:\be\.g\.?|\bfor example\b|\bfor instance\b|\bsuch as\b|"
+        r"\bexamples?\b|\billustrat(?:e|ion|ive)\b|\bsample (?:value|output|report)\b)"
+        r"[^\n]{0,160}$",
+        prefix,
+    ):
+        return True
+    if re.search(
+        r"(?i)\b(?:your|the user(?:'s|’s)?|target|consumer|current)\s+"
+        r"(?:project|workspace|repository|repo|root)\b|\bin (?:the )?project root\b",
+        line,
+    ):
+        return True
+    if re.match(r"(?i)^\s*(?:[~]\s*)?(?:\.{0,2}/)?(?:reports?|output|outputs)/", normalized):
+        if re.search(r"(?i)\b(?:create|generate|write|save|output|report)\w*\b", line):
+            return True
+    return False
+
+
 def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_text: str) -> list[Finding]:
     """Verify SKILL.md local references exist (SKL036) and flag unreferenced/hidden scripts (SKL037)."""
     findings: list[Finding] = []
@@ -504,6 +552,8 @@ def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_
             found = True
         if not found and _reference_is_external_or_output(text_lines, line_no, rel, skill_dir, bases):
             found = True
+        if not found and _reference_is_illustrative(text_lines, line_no, rel):
+            continue
         if not found:
             findings.append(
                 make_finding(

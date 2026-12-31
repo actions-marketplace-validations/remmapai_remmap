@@ -224,6 +224,10 @@ def test_opt010_unbounded_agent_loops(tmp_path: Path) -> None:
     bad_dir.mkdir()
     (bad_dir / "agents.py").write_text(
         "from crewai import Agent\n"
+        "from langchain.agents import AgentExecutor\n"
+        "from agents import Runner\n"
+        "from langgraph.graph import CompiledStateGraph\n"
+        "graph: CompiledStateGraph\n"
         "a = Agent(role='researcher', goal='find docs')\n"
         "e = AgentExecutor(agent=a, tools=[])\n"
         "Runner.run(a, 'hello')\n"

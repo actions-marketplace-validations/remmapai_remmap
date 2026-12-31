@@ -526,6 +526,9 @@ def _audit_package_json(
         "bun.lockb",
     )
     has_lock = any((parent / lc).exists() for lc in lock_candidates)
+    if not has_lock and has_runtime_deps:
+        from remmap.scanners.workspace_locks import ancestor_workspace_lock
+        has_lock = ancestor_workspace_lock(path, data) is not None
     if has_runtime_deps and not has_lock and not _is_published_npm_package_dir(parent, data):
         findings.append(
             make_finding(

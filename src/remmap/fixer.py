@@ -1236,6 +1236,9 @@ def _fix_opt_python_caps(
         elif isinstance(node, _ast.ImportFrom) and node.module:
             imported_modules.add(node.module.split(".")[0].lower())
 
+    from remmap.scanners.optimization_precision import PythonContext
+    _precision_context = PythonContext(tree)
+
     lines = text.splitlines(keepends=True)
     insertions: list[tuple[int, str]] = []
     fixes: list[tuple[str, str]] = []
@@ -1267,6 +1270,14 @@ def _fix_opt_python_caps(
                 if not _has_kwarg(node, {"max_iter", "max_iterations"}):
                     insertions.append((close_idx, "max_iter=15"))
                     fixes.append(("FIX-OPT-AGENT-LOOP-CAP", "Added max_iter=15 cap to CrewAI Agent(...) (OPT010)"))
+            elif last == "AgentExecutor" and (
+                _precision_context.status(node.func) in ("import", "local")
+                and not (
+                    _precision_context.symbol(node.func).split(".")[0] in ("langchain", "langchain_classic", "langchain_experimental")
+                    or _precision_context.symbol(node.func).split(".")[0].startswith("langchain_")
+                )
+            ):
+                continue
             elif last == "AgentExecutor":
                 if not _has_kwarg(node, {"max_iterations"}):
                     insertions.append((close_idx, "max_iterations=15"))

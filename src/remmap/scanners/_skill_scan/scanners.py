@@ -217,6 +217,38 @@ _PROSE_WORDS = {
 }
 
 
+_SCHEMA_DECL_RE = re.compile(
+    r"""(?:["']?\$schema["']?|yaml-language-server|schema\s*=)\s*[:=]?\s*["']?[ \t]*$""",
+    re.I,
+)
+_YAML_SCHEMA_PREFIX = re.compile(r"#\s*yaml-language-server:\s*\$schema\s*=\s*$")
+
+
+def _is_shell_continuation(line: str) -> bool:
+    stripped = line.rstrip()
+    count = len(stripped) - len(stripped.rstrip("\\"))
+    return count % 2 == 1
+
+
+def _descriptive_install(line: str, start: int) -> bool:
+    prefix = line[:start]
+    # An inline command with an actual package remains actionable unless the sentence
+    # explicitly describes the command rather than telling the agent to execute it.
+    if re.search(
+        r"(?i)\b(?:the\s+(?:command|phrase|syntax)|documentation\s+(?:for|about)|"
+        r"meaning\s+of|instead\s+of\s+(?:running\s+)?|avoid\s+(?:using|running)?|"
+        r"do\s+not\s+(?:use|run)|never\s+(?:use|run)|don't\s+(?:use|run))\s*[\x60'\"]?\s*$",
+        prefix,
+    ):
+        return True
+    rest = line[start:]
+    return bool(re.match(
+        r"(?i)pip3?\s+install\s+(?:is|was|will|can|does|requires|supports|command|"
+        r"defaults|installs|downloads|needs|returns|uses|to\s+install)\b",
+        rest,
+    ))
+
+
 def _is_pinned_pkg(token: str) -> bool:
     t = token.strip().strip("\"'")
     if not t or t.startswith("-"):
@@ -247,6 +279,16 @@ def _scan_text_lines(text: str, path: str, findings: list[Finding]) -> None:
                 )
             )
 
+    command_lines: dict[int, str] = {}
+    _idx = 0
+    while _idx < len(lines):
+        _start = _idx
+        _piece = lines[_idx]
+        while _idx + 1 < len(lines) and _is_shell_continuation(_piece):
+            _piece = _piece.rstrip()[:-1] + " " + lines[_idx + 1].lstrip()
+            _idx += 1
+        command_lines[_start + 1] = _piece
+        _idx += 1
     for lno, line in enumerate(lines, start=1):
         if BIDI_RE.search(line):
             findings.append(make_finding("SKL001", "Bidirectional Unicode override character detected.", path, line=lno))
@@ -267,13 +309,14 @@ def _scan_text_lines(text: str, path: str, findings: list[Finding]) -> None:
         if OBFUSCATED_EXEC_RE.search(line):
             findings.append(make_finding("SKL005", "Obfuscated or encoded command execution detected.", path, line=lno))
 
-        for m in NPX_YES_RE.finditer(line):
+        command_line = command_lines.get(lno, "")
+        for m in NPX_YES_RE.finditer(command_line):
             pkg = m.group(1)
             # Local paths (npx -y ./src/server) are not registry downloads.
             if pkg.startswith(("./", "../", "/")):
                 continue
             # `npx -y github:owner/repo` is a git specifier; the regex stops at ':'.
-            rest = line[m.end(1) :]
+            rest = command_line[m.end(1) :]
             if pkg.lower() in _GIT_SPEC_PREFIXES and rest.startswith(":"):
                 spec = re.match(r":([^\s]+)", rest)
                 spec_text = spec.group(1) if spec else ""
@@ -283,14 +326,16 @@ def _scan_text_lines(text: str, path: str, findings: list[Finding]) -> None:
                 continue
             if not _is_pinned_pkg(pkg):
                 findings.append(make_finding("SKL006", f"Unpinned 'npx -y {pkg}' executes floating package version.", path, line=lno))
-        for m in UVX_RE.finditer(line):
+        for m in UVX_RE.finditer(command_line):
             pkg = m.group(1)
             # Prose such as "through uvx rather than" or "uvx or pip" is not a command.
             if pkg.lower() in _PROSE_WORDS:
                 continue
             if not pkg.startswith("-") and not _is_pinned_pkg(pkg):
                 findings.append(make_finding("SKL006", f"Unpinned 'uvx {pkg}' executes floating package version.", path, line=lno))
-        for m in PIP_INSTALL_RE.finditer(line):
+        for m in PIP_INSTALL_RE.finditer(command_line):
+            if _descriptive_install(command_line, m.start()):
+                continue
             tokens = m.group(1).strip().split()
             skip_next = False
             for tok in tokens:
@@ -302,10 +347,15 @@ def _scan_text_lines(text: str, path: str, findings: list[Finding]) -> None:
                     continue
                 if tok.startswith("-") or tok in (".", "./") or tok.endswith(".whl") or "/" in tok:
                     continue
+                if tok in ("\\", ">"):
+                    break
                 if not _is_pinned_pkg(tok):
                     findings.append(make_finding("SKL006", f"Unpinned 'pip install {tok}' lacks an exact '==' pin.", path, line=lno))
                     break
-        if RAW_GITHUB_BRANCH_RE.search(line):
+        if any(
+            not _SCHEMA_DECL_RE.search(command_line[max(0, raw_match.start() - 100):raw_match.start()])
+            for raw_match in RAW_GITHUB_BRANCH_RE.finditer(command_line)
+        ):
             findings.append(make_finding("SKL006", "Mutable raw.githubusercontent.com '@main/@master' URL should be pinned to a commit SHA.", path, line=lno))
 
         for m in HTTP_URL_RE.finditer(line):

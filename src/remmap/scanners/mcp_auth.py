@@ -53,7 +53,21 @@ def _ingest_auth_report(report: dict[str, Any], result: ScanResult, root: Path |
     for item in report.get("findings", []):
         rid = str(item.get("rule_id") or "")
         if rid == "AUTH000":
-            result.errors.append(str(item.get("message") or "Malformed auth input"))
+            message = str(item.get("message") or "Malformed auth input")
+            raw_path = str(item.get("path") or result.target)
+            target = Path(raw_path).name or raw_path
+            if root is not None:
+                try:
+                    p = Path(raw_path)
+                    target = rel_target(p, root)
+                except Exception:
+                    pass
+            suffix = Path(raw_path).suffix.lower()
+            parser = {
+                ".json": "JSON", ".yaml": "YAML", ".yml": "YAML", ".toml": "TOML",
+                ".env": "ENV", ".jwt": "JWT", ".token": "JWT",
+            }.get(suffix, "configuration")
+            result.errors.append(f"{target}: MCP auth {parser} parser: {message}")
             continue
         if rid not in RULES:
             continue

@@ -13,7 +13,7 @@ from .auditors import (
     audit_server_config,
 )
 from .live import FetchError, TargetRejected, fetch_json
-from .parsers import ParseError, detect_document_kind, parse_document
+from .parsers import ParseError, detect_document_kind, parse_document, parse_json_collection
 from .report import build_report
 from .rules import Finding
 
@@ -119,8 +119,30 @@ def audit_paths(
             kind = "jwt"
         else:
             try:
-                fmt, doc, line_map = parse_document(content, p)
-                kind, findings = _audit_parsed(fmt, doc, p, line_map, force_kind=force_kind, check_expiry=check_expiry)
+                if p.lower().endswith(".json"):
+                    collection = parse_json_collection(content, p)
+                    if isinstance(collection, list):
+                        kind = "json-array"
+                        findings = []
+                        for entry in collection:
+                            if isinstance(entry, dict):
+                                entry_kind = force_kind or detect_document_kind(entry, "json")
+                                # Arrays commonly contain tokens metadata, JWKs, or server configs.
+                                if force_kind or any(k in entry for k in (
+                                    "kty", "authorization_servers", "jwks_uri", "token_endpoint",
+                                    "mcp", "mcpServers", "auth", "authentication", "bearer_methods_supported",
+                                )):
+                                    _, child_findings = _audit_parsed(
+                                        "json", entry, p, {}, force_kind=entry_kind, check_expiry=check_expiry
+                                    )
+                                    findings.extend(child_findings)
+                    else:
+                        kind, findings = _audit_parsed(
+                            "json", collection, p, {}, force_kind=force_kind, check_expiry=check_expiry
+                        )
+                else:
+                    fmt, doc, line_map = parse_document(content, p)
+                    kind, findings = _audit_parsed(fmt, doc, p, line_map, force_kind=force_kind, check_expiry=check_expiry)
             except ParseError as exc:
                 kind = "error"
                 findings = [Finding("AUTH000", "error", p, str(exc))]

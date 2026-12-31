@@ -146,6 +146,45 @@ def _compiled_import_reference(text: str, position: int, ref: str) -> bool:
     return bool(re.search(r"\b(?:import|imports|importing|export|exports|require)\b", window, re.I))
 
 
+_AUTONOMOUS_WORKFLOW_RE = re.compile(
+    r"(?i)\b(?:autonomously|autonomous (?:agent|workflow|loop|execution)|"
+    r"multi[- ]step (?:workflow|task|process|agent)|"
+    r"(?:repeat|iterate|loop)\s+(?:until|through|over|the following|these steps)|"
+    r"until (?:the |all )?(?:task|work|goal|job|steps?).{0,30}(?:complete|completed|done|finished)|"
+    r"(?:delegate|spawn|orchestrate).{0,30}(?:subagents?|agents?)|"
+    r"without (?:human|user) (?:intervention|approval)|"
+    r"continue (?:working|executing|iterating)|keep (?:trying|retrying))\b",
+    re.I | re.S,
+)
+
+
+def _inherits_stop_condition(path: Path, scan_root: Path | None) -> bool:
+    if scan_root is None or not scan_root.is_dir():
+        return False
+    try:
+        path.resolve().relative_to(scan_root.resolve())
+    except ValueError:
+        return False
+    root = scan_root.resolve()
+    directory = path.resolve().parent
+    while True:
+        for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+            parent = directory / name
+            if parent == path.resolve() or not parent.is_file() or parent.is_symlink():
+                continue
+            try:
+                if parent.stat().st_size > 2 * 1024 * 1024:
+                    continue
+                if _STOP_CONDITION_RE.search(parent.read_text(encoding="utf-8", errors="replace")):
+                    return True
+            except OSError:
+                continue
+        if directory == root or directory == directory.parent:
+            break
+        directory = directory.parent
+    return False
+
+
 def scan_prompt_file(
     path: Path,
     rel_path: str,
@@ -299,13 +338,18 @@ def scan_prompt_file(
             break
 
     # OPT-PROMPT-004: Missing explicit stop, fallback, or escalation conditions
-    if tokens >= MIN_TOKENS_FOR_STOP_CHECK and not _STOP_CONDITION_RE.search(text):
+    if (
+        tokens >= MIN_TOKENS_FOR_STOP_CHECK
+        and _AUTONOMOUS_WORKFLOW_RE.search(text)
+        and not _STOP_CONDITION_RE.search(text)
+        and not _inherits_stop_condition(path, scan_root)
+    ):
         rule = RULES["OPT-PROMPT-004"]
         findings.append(
             Finding(
                 rule_id=rule.rule_id,
                 pillar=rule.pillar,
-                severity=rule.severity,
+                severity="low",
                 file=rel_path,
                 line=1,
                 message=(

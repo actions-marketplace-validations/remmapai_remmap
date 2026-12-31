@@ -20,9 +20,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from remmap.models import Finding, ScanResult
+from remmap.models import Finding, ScanResult, Severity
 from remmap.rules import make_finding
 from remmap.scanners.common import SKIP_DIRS, deduplicate_findings, is_fixture_path
+from remmap.scanners.optimization_precision import (
+    PythonContext, agent_loop_specs, config_rag_relevant, instructions_coloaded,
+    is_citation, nonproduction_context, rag_call_relevant, zero_savings,
+)
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 _FENCE = chr(96) * 3
@@ -489,7 +493,7 @@ def _scan_json_file(
                         )
                     )
 
-    has_rerank = bool(_RERANK_SIGNAL_RE.search(text))
+    has_rerank = bool(_RERANK_SIGNAL_RE.search(text)) or not config_rag_relevant(rel, text)
     if not has_rerank:
         for k_key in ("top_k", "topK"):
             val = data.get(k_key)
@@ -549,7 +553,7 @@ def _scan_yaml_file(fpath: Path, rel: str, text: str) -> list[Finding]:
                 )
             )
 
-    if not _RERANK_SIGNAL_RE.search(text):
+    if not _RERANK_SIGNAL_RE.search(text) and config_rag_relevant(rel, text):
         for m in re.finditer(r"(?m)^[ \t]*(top_k|topK)\s*:\s*(\d+)\b", text):
             val = int(m.group(2))
             if val > 20:
@@ -595,21 +599,39 @@ def _scan_instruction_file(
         est_tokens = len(text) // 4
         if est_tokens > 3500:
             excess = est_tokens - 3500
+            on_demand = fpath.name.lower() == "skill.md"
+            skill_meta: dict[str, Any] = {"load_mode": "always"}
+            if on_demand:
+                skill_meta = {
+                    "load_mode": "on-demand",
+                    "savings_kind": "conditional",
+                    "estimated_tokens_saved_per_turn": 0,
+                    "estimated_conditional_tokens_saved": excess,
+                    "estimated_monthly_savings_note": f"~{excess:,} tokens only when this skill is activated",
+                }
+            if on_demand:
+                opt4_message = (
+                    f"On-demand skill '{fpath.name}' is ~{est_tokens:,} estimated tokens "
+                    f"(exceeds 3,500-token budget by ~{excess:,} tokens when activated)."
+                )
+            else:
+                opt4_message = (
+                    f"Agent instruction file '{fpath.name}' is ~{est_tokens:,} estimated tokens "
+                    f"(exceeds 3,500-token budget by ~{excess:,} tokens/turn)."
+                )
             findings.append(
                 make_finding(
                     "OPT004",
                     target=rel,
                     line=1,
-                    message=(
-                        f"Agent instruction file '{fpath.name}' is ~{est_tokens:,} estimated tokens "
-                        f"(exceeds 3,500-token budget by ~{excess:,} tokens/turn)."
-                    ),
+                    message=opt4_message,
                     evidence=f"estimated_tokens={est_tokens} ({len(text):,} chars)",
                     metadata=_opt_metadata(
                         "context-bloat",
                         excess,
-                        extra={"estimated_tokens": est_tokens, "excess_tokens": excess, "budget": 3500},
+                        extra={"estimated_tokens": est_tokens, "excess_tokens": excess, "budget": 3500, **skill_meta},
                     ),
+                    severity=Severity.LOW if on_demand else None,
                 )
             )
 
@@ -627,7 +649,7 @@ def _scan_instruction_file(
                 if cur_para_lines:
                     joined = " ".join(cur_para_lines)
                     norm = re.sub(r"\s+", " ", joined).strip()
-                    if len(norm) > 200:
+                    if len(norm) > 200 and not is_citation(norm):
                         paragraph_index[norm.lower()].append((rel, para_start, norm[:120]))
                     cur_para_lines = []
             else:
@@ -637,7 +659,7 @@ def _scan_instruction_file(
         if cur_para_lines:
             joined = " ".join(cur_para_lines)
             norm = re.sub(r"\s+", " ", joined).strip()
-            if len(norm) > 200:
+            if len(norm) > 200 and not is_citation(norm):
                 paragraph_index[norm.lower()].append((rel, para_start, norm[:120]))
 
     if is_cursor_mdc(fpath):
@@ -948,6 +970,14 @@ def _scan_python_file(rel: str, text: str) -> list[Finding]:
                 list_lens[vname] = len(node.value.elts)
 
     has_rerank = bool(_RERANK_SIGNAL_RE.search(text))
+    precision_ctx: PythonContext | None = None
+    file_context = nonproduction_context(rel)
+
+    def context() -> PythonContext:
+        nonlocal precision_ctx
+        if precision_ctx is None:
+            precision_ctx = PythonContext(tree)
+        return precision_ctx
 
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1114,80 +1144,50 @@ def _scan_python_file(rel: str, text: str) -> list[Finding]:
                     _check_prompt_offload_texts(rel, text, prompt_strs, default_line=node.lineno)
                 )
 
-        if chain:
-            last = chain[-1]
-            if last == "Agent" and ("crewai" in imported_modules or _has_kwarg(node, {"role", "goal"})):
-                if not _has_kwarg(node, {"max_iter", "max_iterations"}):
-                    findings.append(
-                        make_finding(
-                            "OPT010",
-                            target=rel,
-                            line=node.lineno,
-                            message="CrewAI Agent(...) omits 'max_iter' cap, risking unbounded agent loops.",
-                            evidence="Agent(...) without max_iter",
-                            metadata=_opt_metadata("runtime-caps", 2000, extra={"framework": "crewai"}),
-                        )
+        candidate_name = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id if isinstance(node.func, ast.Name) else ""
+        if (
+            candidate_name in (
+                "Agent", "AgentExecutor", "run", "run_sync", "run_streamed",
+                "initiate_chat", "a_initiate_chat", "invoke", "ainvoke", "stream", "astream",
+            )
+            or (isinstance(node.func, ast.Name) and (" as " + candidate_name) in text and candidate_name)
+        ):
+            for loop in agent_loop_specs(context(), node):
+                default = loop["default"]
+                display = loop["display"]
+                cap = loop["cap"]
+                extra: dict[str, Any] = {
+                    "framework": loop["framework"],
+                    "runtime_cap": cap,
+                    "framework_default_limit": default,
+                    "savings_kind": "runtime-cap",
+                }
+                if default is not None:
+                    message = (
+                        f"{loop['framework']} '{display}' uses the framework default for '{cap}'. "
+                        f"Set an explicit runtime cap if the workload requires a different limit."
                     )
-            elif last == "AgentExecutor":
-                if not _has_kwarg(node, {"max_iterations"}):
-                    findings.append(
-                        make_finding(
-                            "OPT010",
-                            target=rel,
-                            line=node.lineno,
-                            message="AgentExecutor(...) omits 'max_iterations' cap, risking unbounded agent loops.",
-                            evidence="AgentExecutor(...) without max_iterations",
-                            metadata=_opt_metadata("runtime-caps", 2000, extra={"framework": "langchain"}),
-                        )
-                    )
-            elif len(chain) >= 2 and chain[-2] == "Runner" and last in ("run", "run_sync", "run_streamed"):
-                if not _has_kwarg(node, {"max_turns"}):
-                    findings.append(
-                        make_finding(
-                            "OPT010",
-                            target=rel,
-                            line=node.lineno,
-                            message=f"Runner.{last}(...) omits 'max_turns' cap, risking unbounded agent loops.",
-                            evidence=f"Runner.{last}(...) without max_turns",
-                            metadata=_opt_metadata("runtime-caps", 2000, extra={"framework": "openai-agents"}),
-                        )
-                    )
-            elif last in ("initiate_chat", "a_initiate_chat"):
-                if not _has_kwarg(node, {"max_turns"}):
-                    findings.append(
-                        make_finding(
-                            "OPT010",
-                            target=rel,
-                            line=node.lineno,
-                            message=f"{last}(...) omits 'max_turns' cap, risking unbounded multi-agent turns.",
-                            evidence=f"{last}(...) without max_turns",
-                            metadata=_opt_metadata("runtime-caps", 2000, extra={"framework": "autogen"}),
-                        )
-                    )
-            elif last in ("invoke", "ainvoke", "stream", "astream") and (
-                "langgraph" in imported_modules
-                or (len(chain) >= 2 and any(tok in chain[-2].lower() for tok in ("graph", "workflow", "langgraph")))
-            ):
-                if not _expr_contains_key(node, "recursion_limit", expr_vars) and not any(
-                    kw.arg is None for kw in node.keywords
-                ):
-                    findings.append(
-                        make_finding(
-                            "OPT010",
-                            target=rel,
-                            line=node.lineno,
-                            message=(
-                                f"LangGraph '{'.'.join(chain)}(...)' omits 'recursion_limit' in config, "
-                                f"risking runaway graph loops."
-                            ),
-                            evidence=f"{'.'.join(chain)}(...) without recursion_limit",
-                            metadata=_opt_metadata("runtime-caps", 2000, extra={"framework": "langgraph"}),
-                        )
-                    )
+                    sev = Severity.INFO
+                else:
+                    message = f"{loop['framework']} '{display}' omits '{cap}', allowing an unbounded agent conversation."
+                    sev = Severity.MEDIUM
+                if loop["unresolved"]:
+                    extra["confidence"] = "low"
+                loop_finding = make_finding(
+                    "OPT010",
+                    target=rel,
+                    line=node.lineno,
+                    message=message,
+                    evidence=f"{display} without {cap}",
+                    metadata=_opt_metadata("runtime-caps", 1, extra=extra),
+                    severity=sev,
+                )
+                zero_savings(loop_finding, "runtime-cap", "Runtime safety cap; no fixed per-turn token savings estimated.")
+                findings.append(loop_finding)
 
         if not has_rerank:
             top_k_arg = _get_kwarg(node, "top_k")
-            if isinstance(top_k_arg, ast.Constant) and isinstance(top_k_arg.value, int) and top_k_arg.value > 20:
+            if isinstance(top_k_arg, ast.Constant) and isinstance(top_k_arg.value, int) and top_k_arg.value > 20 and file_context != "test" and rag_call_relevant(context(), node, "top_k"):
                 findings.append(
                     make_finding(
                         "OPT014",
@@ -1207,6 +1207,8 @@ def _scan_python_file(rel: str, text: str) -> list[Finding]:
                         and isinstance(v_node, ast.Constant)
                         and isinstance(v_node.value, int)
                         and v_node.value > 20
+                        and file_context != "test"
+                        and rag_call_relevant(context(), node, "search_kwargs")
                     ):
                         findings.append(
                             make_finding(
@@ -1219,7 +1221,7 @@ def _scan_python_file(rel: str, text: str) -> list[Finding]:
                             )
                         )
             cs_arg = _get_kwarg(node, "chunk_size")
-            if isinstance(cs_arg, ast.Constant) and isinstance(cs_arg.value, int) and cs_arg.value > 2000:
+            if isinstance(cs_arg, ast.Constant) and isinstance(cs_arg.value, int) and cs_arg.value > 2000 and file_context != "test" and rag_call_relevant(context(), node, "chunk"):
                 findings.append(
                     make_finding(
                         "OPT014",
@@ -2167,6 +2169,7 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
     mcp_server_locations: dict[str, list[tuple[str, int]]] = defaultdict(list)
     mcp_tool_locations: dict[str, list[tuple[str, int]]] = defaultdict(list)
     paragraph_index: dict[str, list[tuple[str, int, str]]] = defaultdict(list)
+    instruction_texts: dict[str, str] = {}
 
     for fpath in files:
         try:
@@ -2204,6 +2207,7 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
             findings.extend(scan_additional_optimization(rel, text, suffix))
 
         if is_instruction_file(fpath) or is_cursor_mdc(fpath) or is_prompt_markdown(fpath):
+            instruction_texts[rel] = text
             findings.extend(_scan_instruction_file(fpath, rel, text, paragraph_index))
 
     for sname, locs in sorted(mcp_server_locations.items()):
@@ -2294,27 +2298,68 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
                     continue
                 source_file = compatible[0]
             emitted_opt006.add((dup_file, dup_line))
-            findings.append(
-                make_finding(
-                    "OPT006",
-                    target=dup_file,
-                    line=dup_line,
-                    message=(
-                        f"Duplicate instruction paragraph ({len(norm_para)} chars) repeated from "
-                        f"'{source_file}' in '{dup_file}'; consolidate into one canonical file."
-                    ),
-                    evidence=f"{excerpt}...",
-                    metadata=_opt_metadata(
-                        "context-bloat",
-                        max(50, len(norm_para) // 4),
-                        extra={"duplicated_from": source_file, "paragraph_chars": len(norm_para)},
-                    ),
-                )
+            co_loaded = instructions_coloaded(source_file, dup_file, instruction_texts)
+            if not co_loaded:
+                for candidate, _, _ in locs:
+                    if candidate == dup_file:
+                        break
+                    cb = distribution(resolved, candidate)
+                    if (cb is None) != (dup_bundle is None) or alternative_distributions(cb, dup_bundle):
+                        continue
+                    if instructions_coloaded(candidate, dup_file, instruction_texts):
+                        source_file = candidate
+                        co_loaded = True
+                        break
+            duplicate = make_finding(
+                "OPT006",
+                target=dup_file,
+                line=dup_line,
+                message=(
+                    f"Duplicate instruction paragraph ({len(norm_para)} chars) repeated from "
+                    f"'{source_file}' in '{dup_file}'; consolidate into one canonical file."
+                    if co_loaded else
+                    f"Reusable instruction paragraph ({len(norm_para)} chars) shared by "
+                    f"'{source_file}' and '{dup_file}'; these files are not normally loaded together."
+                ),
+                evidence=f"{excerpt}...",
+                metadata=_opt_metadata(
+                    "context-bloat",
+                    max(50, len(norm_para) // 4),
+                    extra={
+                        "duplicated_from": source_file,
+                        "paragraph_chars": len(norm_para),
+                        "co_loaded": co_loaded,
+                    },
+                ),
             )
+            if not co_loaded:
+                duplicate.metadata["reusable_tokens"] = max(50, len(norm_para) // 4)
+                zero_savings(duplicate, "informational", "Repository-wide reusable text; excluded from per-turn savings.", Severity.INFO)
+            findings.append(duplicate)
 
     findings.extend(_combined_always_loaded_findings(resolved, files))
 
-    findings = deduplicate_findings(findings)
+    kept: list[Finding] = []
+    for finding in findings:
+        context_kind = nonproduction_context(finding.target)
+        if resolved.is_file():
+            context_kind = context_kind or nonproduction_context(resolved.as_posix())
+        if finding.rule_id == "OPT014" and context_kind == "test":
+            continue
+        if finding.rule_id in ("OPT010", "OPT014") and finding.metadata.get("savings_kind") != "runtime-cap":
+            if finding.rule_id == "OPT010":
+                zero_savings(
+                    finding, "runtime-cap",
+                    "Runtime safety cap; no fixed per-turn token savings estimated.",
+                )
+                finding.metadata.setdefault("runtime_cap", "iteration-limit")
+        if finding.rule_id in ("OPT010", "OPT014") and context_kind:
+            finding.severity = Severity.INFO
+            finding.metadata["context"] = context_kind
+            zero_savings(finding, finding.metadata.get("savings_kind", "informational"),
+                         f"{context_kind.capitalize()} context; excluded from per-turn savings.", Severity.INFO)
+        kept.append(finding)
+    findings = deduplicate_findings(kept)
     findings.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.target, f.line))
     result.findings = findings
     return result
@@ -2338,7 +2383,10 @@ def summarize_optimization_impact(findings: Sequence[Finding]) -> dict[str, Any]
 
     for f in opt_findings:
         md = f.metadata if isinstance(f.metadata, dict) else {}
-        tokens = int(md.get("estimated_tokens_saved_per_turn") or md.get("estimated_reclaimable_tokens") or 0)
+        if md.get("savings_kind") in ("runtime-cap", "conditional", "informational"):
+            tokens = 0
+        else:
+            tokens = int(md.get("estimated_tokens_saved_per_turn") or md.get("estimated_reclaimable_tokens") or 0)
         total_tokens_per_turn += max(0, tokens)
         cat = str(md.get("optimization_category") or md.get("pillar") or "general")
         by_category[cat] = by_category.get(cat, 0) + 1
@@ -2376,6 +2424,14 @@ def summarize_optimization_impact(findings: Sequence[Finding]) -> dict[str, Any]
         "total_findings": total,
         "estimated_tokens_saved_per_turn": total_tokens_per_turn,
         "tokens_per_10k_turns": total_tokens_per_turn * 10_000,
+        "estimated_conditional_tokens_saved": sum(
+            max(0, int(f.metadata.get("estimated_conditional_tokens_saved") or 0))
+            for f in opt_findings if isinstance(f.metadata, dict)
+        ),
+        "runtime_cap_findings": sum(
+            1 for f in opt_findings
+            if isinstance(f.metadata, dict) and f.metadata.get("savings_kind") == "runtime-cap"
+        ),
         "by_category": dict(sorted(by_category.items())),
         "offload_score": offload_score,
         "estimated_deterministic_offload_pct": det_pct,

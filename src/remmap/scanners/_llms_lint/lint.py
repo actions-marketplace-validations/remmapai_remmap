@@ -250,10 +250,13 @@ def analyze(text: str, *, source_url: str | None = None, kind: str = "llms.txt")
                     res.add("link-empty-url", "error", f"Link '{title}' has an empty URL.", i + 1)
                 desc = ""
                 if rest:
+                    label = re.match(r"(?:\[[^\[\]\n]+\]\s*)+:\s*", rest)
                     if rest.startswith(":"):
                         desc = rest[1:].strip()
+                    elif label:
+                        desc = rest[label.end():].strip()
                     else:
-                        res.add("link-trailing-text", "warning",
+                        res.add("link-trailing-text", "info",
                                 f"Text after link '{title}' should be separated by ':' (found '{rest[:40]}').", i + 1)
                 scheme = urlparse(url).scheme.lower()
                 if scheme and scheme not in ("http", "https", "mailto"):

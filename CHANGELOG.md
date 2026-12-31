@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+- **MCP YAML parsing**: improves parsing performance and guarantees progress on nested sequences; parsed files are cached, and files exceeding complexity limits return partial results with a warning.
+- **Scanner precision**: improves precision of agent runtime-cap, instruction duplication, retrieval, skill reference, dependency lockfile, license, and workflow checks. Runtime caps and on-demand skill savings are reported separately from per-turn token savings.
+- **Workspace lockfiles**: DEP008 recognizes pnpm, npm, and Yarn ancestor workspace lockfiles.
+- **llms.txt links**: LLMS017 accepts optional bracketed labels before the description separator.
+- **Parser diagnostics**: MCP authentication parser errors identify the relative file and parser, and support JSON arrays and JSONC configuration files.
+
 ## [0.28.0] - 2026-12-31
 
 ### Added

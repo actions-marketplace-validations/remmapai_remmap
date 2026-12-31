@@ -138,6 +138,164 @@ def _is_llm_api_call(chain: str) -> bool:
     return False
 
 
+_COST_LLM_ROOTS = {
+    "openai", "anthropic", "groq", "mistralai", "cohere", "together", "fireworks",
+    "deepseek", "ollama", "litellm", "langchain", "langchain_core",
+    "google", "vertexai", "cerebras", "azure", "zai", "zhipuai",
+    "dashscope", "huggingface_hub", "llama_index",
+}
+
+
+class _CostLLMContext:
+    def __init__(self, tree: ast.Module):
+        self.imports: dict[str, str] = {}
+        self.bindings: dict[str, list[ast.AST]] = {}
+        self.local: set[str] = set()
+        self._origin_cache: dict[str, str] = {}
+        self._active: set[str] = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    self.imports[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+            elif isinstance(n, ast.ImportFrom) and n.module:
+                for a in n.names:
+                    self.imports[a.asname or a.name] = n.module + "." + a.name
+            elif isinstance(n, ast.Assign):
+                for t in n.targets:
+                    self.bindings.setdefault(self.key(t), []).append(n.value)
+            elif isinstance(n, ast.AnnAssign):
+                self.bindings.setdefault(self.key(n.target), []).append(n.annotation)
+                if n.value is not None:
+                    self.bindings[self.key(n.target)].append(n.value)
+            elif isinstance(n, ast.arg) and n.annotation is not None:
+                self.bindings.setdefault(n.arg, []).append(n.annotation)
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self.local.add(n.name)
+
+    @staticmethod
+    def key(n: ast.AST) -> str:
+        parts: list[str] = []
+        while isinstance(n, ast.Attribute):
+            parts.append(n.attr)
+            n = n.value
+        if isinstance(n, ast.Name):
+            parts.append(n.id)
+            return ".".join(reversed(parts))
+        return ""
+
+    @staticmethod
+    def _sdk(s: str) -> bool:
+        root = s.split(".")[0]
+        if root == "azure":
+            return s.startswith("azure.ai")
+        if root == "google":
+            return s.startswith(("google.genai", "google.generativeai", "google.cloud.aiplatform"))
+        return root in _COST_LLM_ROOTS or root.startswith("langchain_")
+
+    def origin(self, n: ast.AST, depth: int = 0) -> str:
+        if depth > 60:
+            return "unknown"
+        depth += 1
+        k = self.key(n)
+        if not k:
+            if isinstance(n, ast.Attribute):
+                return self.origin(n.value, depth)
+            if isinstance(n, ast.Call):
+                return self.origin(n.func, depth)
+            if isinstance(n, ast.Await):
+                return self.origin(n.value, depth)
+            if isinstance(n, ast.Subscript):
+                result = self.origin(n.value, depth)
+                if result != "llm":
+                    for child in (n.slice.elts if isinstance(n.slice, ast.Tuple) else [n.slice]):
+                        if self.origin(child, depth) == "llm":
+                            return "llm"
+                return result
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in self.imports:
+                return "llm" if self._sdk(self.imports[n.value]) else "other"
+            return "unknown"
+        parts = k.split(".")
+        for i in range(len(parts), 0, -1):
+            prefix = ".".join(parts[:i])
+            if prefix not in self.bindings or prefix in self._active:
+                continue
+            if prefix in self._origin_cache:
+                result = self._origin_cache[prefix]
+            else:
+                self._active.add(prefix)
+                result = "unknown"
+                try:
+                    for value in self.bindings[prefix]:
+                        status = self.origin(value, depth)
+                        if status == "llm":
+                            result = "llm"
+                            break
+                        if status == "other":
+                            result = "other"
+                finally:
+                    self._active.remove(prefix)
+                self._origin_cache[prefix] = result
+            if result != "unknown":
+                return result
+        root = parts[0]
+        if root in self.imports:
+            return "llm" if self._sdk(self.imports[root] + k[len(root):]) else "other"
+        if root in self.local:
+            return "other"
+        return "unknown"
+
+    def is_llm(self, node: ast.Call) -> bool:
+        if not isinstance(node.func, (ast.Name, ast.Attribute)):
+            return False
+        k = self.key(node.func)
+        root = k.split(".")[0]
+        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        resolved = self.imports.get(root, "")
+        alias_name = resolved.split(".")[-1] if isinstance(node.func, ast.Name) and resolved else name
+        kwargs = {kw.arg for kw in node.keywords if kw.arg}
+        if alias_name not in ("ChatOpenAI", "ChatAnthropic", "AzureChatOpenAI"):
+            if not isinstance(node.func, ast.Attribute):
+                return False
+            if name not in ("create", "generate_content", "generate_content_stream"):
+                return False
+            if name == "create":
+                receiver = node.func.value
+                if not isinstance(receiver, ast.Attribute) or receiver.attr not in ("completions", "messages", "responses"):
+                    return False
+        status = self.origin(node.func)
+
+        if alias_name in ("ChatOpenAI", "ChatAnthropic", "AzureChatOpenAI"):
+            if resolved:
+                return self._sdk(resolved)
+            return status != "other"
+
+        if not isinstance(node.func, ast.Attribute):
+            return False
+        if name in ("generate_content", "generate_content_stream"):
+            return status == "llm" or (status == "unknown" and bool(kwargs & {"contents", "prompt"}))
+        if name != "create":
+            return False
+        attrs: list[str] = []
+        cur: ast.AST = node.func
+        while isinstance(cur, ast.Attribute):
+            attrs.append(cur.attr)
+            cur = cur.value
+        attrs.reverse()
+        endpoint = ".".join(attrs[-2:])
+        if endpoint not in ("completions.create", "messages.create", "responses.create"):
+            return False
+        if status == "other":
+            return False
+        if status == "llm":
+            return True
+        if kwargs & {"messages", "prompt", "input", "instructions", "system"}:
+            return True
+        return any(p.lower() in {
+            "client", "openai", "anthropic", "llm", "ai", "async_client",
+            "openai_client", "anthropic_client", "groq", "mistral",
+        } for p in k.split(".")[:-1])
+
+
 def _is_tool_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     if fn.name.lower().startswith("tool_"):
         return True
@@ -302,10 +460,31 @@ def _check_python_ast(rel_path: str, text: str) -> list[Finding]:
                         )
 
     # 3. Inspect LLM API calls for OPT-COST-004 (missing max_tokens) and OPT-COST-001 inline system role
+    _cost_ctx: _CostLLMContext | None = None
+    _aliases: set[str] | None = None
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
+            func = node.func
+            call_name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+            if call_name not in (
+                "create", "generate_content", "generate_content_stream",
+                "ChatOpenAI", "ChatAnthropic", "AzureChatOpenAI",
+            ):
+                if not isinstance(func, ast.Name):
+                    continue
+                if _aliases is None:
+                    _aliases = {
+                        item.asname
+                        for imp in ast.walk(tree) if isinstance(imp, (ast.Import, ast.ImportFrom))
+                        for item in imp.names
+                        if item.asname and item.name.split(".")[-1] in ("ChatOpenAI", "ChatAnthropic", "AzureChatOpenAI")
+                    }
+                if call_name not in _aliases:
+                    continue
+            if _cost_ctx is None:
+                _cost_ctx = _CostLLMContext(tree)
             chain = _get_call_chain(node.func)
-            if _is_llm_api_call(chain):
+            if _cost_ctx.is_llm(node):
                 file_has_llm_call = True
                 kw_names = {kw.arg for kw in node.keywords if kw.arg}
                 has_star_kwargs = any(kw.arg is None for kw in node.keywords)
@@ -456,10 +635,25 @@ def _check_ts_js_source(rel_path: str, text: str) -> list[Finding]:
 
     # OPT-COST-004: LLM create() call missing max_tokens / maxTokens
     llm_call_re = re.compile(
-        r"(?:completions|messages|responses)\.create\(\s*\{([\s\S]{0,800}?)\}\s*\)"
+        r"(?<![\w$.])((?:[A-Za-z_$][\w$]*\s*\??\.\s*)*)(completions|messages|responses)\.create\(\s*\{([\s\S]{0,800}?)\}\s*\)"
     )
+    js_sdk = bool(re.search(
+        r"['\"](?:openai|@anthropic-ai/sdk|groq-sdk|@mistralai/mistralai|@langchain/[^'\"]+|@ai-sdk/[^'\"]+|@azure/openai|cohere-ai|together-ai)(?:/[^'\"]*)?['\"]",
+        text,
+    ))
     for m in llm_call_re.finditer(text):
-        body = m.group(1)
+        receiver = re.sub(r"[\s?]", "", m.group(1)).rstrip(".")
+        parts = receiver.split(".") if receiver else []
+        if not parts:
+            continue
+        conventional = any(p.lower() in ("client", "openai", "anthropic", "llm", "ai", "groq", "mistral", "deepseek", "azure") for p in parts)
+        unrelated = any(re.search(r"(?i)(elasticsearch|docker|hooks?|config|twilio|slack|discord|database|^db$)", p) for p in parts)
+        if unrelated or not (js_sdk or conventional):
+            continue
+        line_start = text.rfind("\n", 0, m.start()) + 1
+        if text[line_start:m.start()].lstrip().startswith(("//", "*", "/*")):
+            continue
+        body = m.group(3)
         if not any(k in body for k in _MAX_TOKENS_KW):
             rule = RULES["OPT-COST-004"]
             findings.append(

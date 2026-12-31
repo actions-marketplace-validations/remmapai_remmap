@@ -39,6 +39,30 @@ def is_license_file(path: Path, text: str | None = None) -> bool:
     return False
 
 
+def _nearest_license(root: Path, target: str) -> str | None:
+    if root.is_file():
+        return None
+    parts = Path(target).parts
+    if not parts or Path(target).is_absolute() or ".." in parts:
+        return None
+    directory = root / Path(*parts[:-1])
+    root_abs = root
+    while True:
+        try:
+            for entry in sorted(directory.iterdir()):
+                name = entry.name.lower()
+                if (
+                    name in ("license", "licence", "copying", "unlicense")
+                    or name.startswith(("license.", "licence.", "copying.", "license-", "licence-"))
+                ) and entry.is_file():
+                    return entry.relative_to(root_abs).as_posix()
+        except (OSError, ValueError):
+            pass
+        if directory == root_abs or directory == directory.parent:
+            return None
+        directory = directory.parent
+
+
 def scan_license(target: str | Path, *, policy: str = "commercial-safe") -> ScanResult:
     """Audit open-source licenses, SPDX expressions, and transitive copyleft propagation."""
     root = Path(target)
@@ -71,8 +95,19 @@ def scan_license(target: str | Path, *, policy: str = "commercial-safe") -> Scan
             or ""
         )[:200]
         sev_override = None
+        license_meta: dict = {}
         if f.rule_id == "LIC009" and has_root_license and any(t_norm.startswith(hd) for hd in _helper_dirs):
             sev_override = Severity.INFO
+        if f.rule_id == "LIC009":
+            _dirs = [x.lower() for x in Path(t_norm).parts[:-1]]
+            _name = Path(t_norm).name.lower()
+            _helper = any(x in ("examples", "example", "fixtures", "__fixtures__", "tests", "test", "__tests__", "samples", "testdata") for x in _dirs)
+            _third_party_lock = _name in ("package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.lock", "cargo.lock", "go.sum")
+            if _helper and not _third_party_lock:
+                inherited = _nearest_license(root, t_norm)
+                if inherited:
+                    sev_override = Severity.INFO
+                    license_meta = {"inherited_license": inherited}
         result.findings.append(
             make_finding(
                 rule_id=f.rule_id,
@@ -81,6 +116,7 @@ def scan_license(target: str | Path, *, policy: str = "commercial-safe") -> Scan
                 line=int(getattr(f, "line", 1) or 1),
                 evidence=evidence,
                 severity=sev_override,
+                metadata=license_meta,
             )
         )
     result.findings = deduplicate_findings(result.findings)

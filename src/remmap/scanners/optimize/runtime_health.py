@@ -397,8 +397,34 @@ def _check_ts_js_health(rel_path: str, text: str) -> list:
             )
 
     # OPT-HEALTH-002: fetch(...) without signal/AbortSignal.timeout
-    for m in re.finditer(r"\bfetch\(([^;]{0,300})\)", text):
+    for m in re.finditer(r"\bfetch\s*(?:<[^<>;\n]{0,100}>\s*)?\(([^;]{0,300})\)", text):
         args = m.group(1)
+        _before = text[max(0, m.start() - 100):m.start()]
+        # Locate the matching parenthesis: the original capture extends to the last
+        # closing parenthesis, which may be inside a method body.
+        _open = text.find("(", m.start() + len("fetch"))
+        _level = 0
+        _close = -1
+        for _pos in range(_open, min(len(text), _open + 1000)):
+            if text[_pos] == "(":
+                _level += 1
+            elif text[_pos] == ")":
+                _level -= 1
+                if _level == 0:
+                    _close = _pos
+                    break
+        _after = text[_close + 1:_close + 161] if _close >= 0 else text[m.end():m.end() + 160]
+        if re.search(r"\b(?:async|function\s*\*?|abstract|static|public|private|protected|override)\s*\*?\s*$", _before) and (
+            re.match(r"\s*(?::[^{};=]+)?\s*\{", _after)
+            or re.search(r"\bfunction\s*\*?\s*$", _before)
+        ):
+            continue
+        if re.match(r"\s*(?::\s*[^=;{}\n]+)?\s*\{", _after):
+            # A method definition; ordinary calls are not followed by a block body.
+            continue
+        _line_start = text.rfind("\n", 0, m.start()) + 1
+        if text[_line_start:m.start()].lstrip().startswith(("//", "/*", "*")):
+            continue
         # Runtime handler dispatch (e.g. a Workers handler.fetch(request, env, ctx) or a
         # Durable Object stub.fetch(request)) is an in-process call, not an outbound
         # HTTP client request, so a missing AbortSignal is not a finding.

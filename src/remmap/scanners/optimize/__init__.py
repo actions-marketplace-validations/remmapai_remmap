@@ -106,16 +106,25 @@ def scan_optimize_with_metrics(target_path: str | Path) -> tuple[ScanResult, Opt
             if rid not in _MISSING_OPT or rid not in RULES:
                 continue
             target_rel = str(getattr(df, "file", "") or getattr(df, "target", "") or "")
-            findings.append(
-                make_finding(
-                    rid,
-                    target=target_rel or str(target_path),
-                    line=int(getattr(df, "line", 1) or 1),
-                    message=str(getattr(df, "message", "") or ""),
-                    evidence=str(getattr(df, "evidence", "") or "")[:300],
-                    metadata=dict(getattr(df, "metadata", {}) or {}),
-                )
+            converted = make_finding(
+                rid,
+                target=target_rel or str(target_path),
+                line=int(getattr(df, "line", 1) or 1),
+                message=str(getattr(df, "message", "") or ""),
+                evidence=str(getattr(df, "evidence", "") or "")[:300],
+                metadata=dict(getattr(df, "metadata", {}) or {}),
             )
+            if rid in ("OPT-COST-004", "OPT-PROMPT-004"):
+                from remmap.models import Severity
+                from remmap.scanners.optimization_precision import nonproduction_context, zero_savings
+                if rid == "OPT-PROMPT-004":
+                    converted.severity = Severity.LOW
+                else:
+                    kind = nonproduction_context(converted.target)
+                    if kind == "test":
+                        converted.severity = Severity.INFO
+                        zero_savings(converted, "informational", "Test context; excluded from per-turn savings.", Severity.INFO)
+            findings.append(converted)
     except Exception:
         pass
 

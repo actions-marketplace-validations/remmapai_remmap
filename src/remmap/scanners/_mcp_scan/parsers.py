@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import ast
+import copy
+import hashlib as _hashlib
 import json
 import re
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -49,6 +53,7 @@ class ParsedArtifact:
     servers: list[ExtractedServerConfig] = field(default_factory=list)
     packages: list[tuple[str, int]] = field(default_factory=list)
     is_mcp_source: bool = False
+    partial: bool = False
 
 
 def find_line_number(raw_text: str, needle: str, default: int = 1) -> int:
@@ -201,8 +206,16 @@ def _extract_from_structured_data(data: Any, file_path: str, raw_text: str, kind
     return artifact
 
 
-def _parse_yaml_scalar(value: str) -> Any:
+_MAX_YAML_DEPTH = 80
+_MAX_YAML_LINES = 100_000
+_MAX_MCP_FILE_CHARS = 4 * 1024 * 1024
+
+
+def _parse_yaml_scalar(value: str, _depth: int = 0) -> Any:
     text = value.strip()
+    if _depth >= _MAX_YAML_DEPTH:
+        return text
+
     if not text:
         return ""
     if (text.startswith('"') and text.endswith('"')) or (text.startswith("'") and text.endswith("'")):
@@ -220,14 +233,17 @@ def _parse_yaml_scalar(value: str) -> Any:
     if lower in ("null", "~"):
         return None
     if re.fullmatch(r"-?\d+", text):
-        return int(text)
+        try:
+            return int(text)
+        except ValueError:
+            return text
     if re.fullmatch(r"-?\d+\.\d+", text):
         return float(text)
     if text.startswith("[") and text.endswith("]"):
         inner = text[1:-1].strip()
         if not inner:
             return []
-        return [_parse_yaml_scalar(part) for part in inner.split(",")]
+        return [_parse_yaml_scalar(part, _depth + 1) for part in inner.split(",")]
     if text.startswith("{") and text.endswith("}"):
         try:
             return json.loads(text)
@@ -236,27 +252,59 @@ def _parse_yaml_scalar(value: str) -> Any:
     return text
 
 
-def parse_simple_yaml(raw_text: str) -> Any:
+def parse_simple_yaml(raw_text: str, warnings: list[str] | None = None) -> Any:
     """Parse a practical YAML subset (mappings, sequences, block scalars) using stdlib only."""
-    lines = raw_text.splitlines()
+    limited = False
+
+    def limit() -> None:
+        nonlocal limited
+        if not limited:
+            limited = True
+            if warnings is not None:
+                warnings.append("YAML complexity limit reached; partial results returned.")
+
+    if len(raw_text) > _MAX_MCP_FILE_CHARS:
+        raw_text = raw_text[:_MAX_MCP_FILE_CHARS]
+        cut = raw_text.rfind("\n")
+        if cut >= 0:
+            raw_text = raw_text[:cut]
+        limit()
     cleaned: list[tuple[int, str]] = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
+    for line in raw_text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or stripped in ("---", "..."):
-            i += 1
             continue
+        if len(cleaned) >= _MAX_YAML_LINES:
+            limit()
+            break
         indent = len(line) - len(line.lstrip(" "))
         cleaned.append((indent, line[indent:]))
-        i += 1
 
     if not cleaned:
         return {}
 
+    depth = 0
+
+    def skip_children(index: int, parent_indent: int) -> int:
+        while index < len(cleaned) and cleaned[index][0] > parent_indent:
+            index += 1
+        return index
+
     def parse_block(index: int, min_indent: int) -> tuple[Any, int]:
+        nonlocal depth
         if index >= len(cleaned):
             return {}, index
+        if depth >= _MAX_YAML_DEPTH:
+            limit()
+            base = cleaned[index][0]
+            return {}, skip_children(index + 1, base)
+        depth += 1
+        try:
+            return _parse_block(index, min_indent)
+        finally:
+            depth -= 1
+
+    def _parse_block(index: int, min_indent: int) -> tuple[Any, int]:
         indent, content = cleaned[index]
         if content.startswith("- ") or content == "-":
             seq: list[Any] = []
@@ -266,6 +314,7 @@ def parse_simple_yaml(raw_text: str) -> Any:
                     break
                 if cur_indent > indent:
                     break
+                start = index
                 rest = cur_content[2:].strip() if cur_content.startswith("- ") else ""
                 if not rest:
                     val, index = parse_block(index + 1, cur_indent + 1)
@@ -288,20 +337,48 @@ def parse_simple_yaml(raw_text: str) -> Any:
                         item_dict[key.strip()] = _parse_yaml_scalar(val_part)
                         index += 1
                     while index < len(cleaned) and cleaned[index][0] > cur_indent:
-                        sub_indent = cleaned[index][0]
-                        sub_map, index = parse_mapping(index, sub_indent)
-                        if isinstance(sub_map, dict):
-                            item_dict.update(sub_map)
+                        sub_start = index
+                        sub_indent, sub_content = cleaned[index]
+                        if sub_content.startswith("- ") or sub_content == "-":
+                            nested_seq, index = parse_block(index, sub_indent)
+                            last_key = next(reversed(item_dict))
+                            previous = item_dict[last_key]
+                            if previous is None or previous == {} or previous == "":
+                                item_dict[last_key] = nested_seq
+                            elif isinstance(previous, list):
+                                previous.extend(nested_seq)
+                            else:
+                                item_dict.setdefault("_items", [])
+                                if isinstance(item_dict["_items"], list):
+                                    item_dict["_items"].extend(nested_seq)
                         else:
-                            break
+                            sub_map, index = parse_mapping(index, sub_indent)
+                            item_dict.update(sub_map)
+                        if index <= sub_start:
+                            index = skip_children(sub_start + 1, sub_indent - 1)
                     seq.append(item_dict)
                 else:
                     seq.append(_parse_yaml_scalar(rest))
                     index += 1
+                if index <= start:
+                    index = skip_children(start + 1, cur_indent)
             return seq, index
         return parse_mapping(index, indent)
 
     def parse_mapping(index: int, expected_indent: int) -> tuple[dict[str, Any], int]:
+        nonlocal depth
+        if depth >= _MAX_YAML_DEPTH * 2:
+            limit()
+            if index < len(cleaned):
+                return {}, skip_children(index + 1, expected_indent)
+            return {}, index
+        depth += 1
+        try:
+            return _parse_mapping(index, expected_indent)
+        finally:
+            depth -= 1
+
+    def _parse_mapping(index: int, expected_indent: int) -> tuple[dict[str, Any], int]:
         mapping: dict[str, Any] = {}
         while index < len(cleaned):
             cur_indent, cur_content = cleaned[index]
@@ -310,11 +387,12 @@ def parse_simple_yaml(raw_text: str) -> Any:
             if cur_indent > expected_indent:
                 index += 1
                 continue
-            if cur_content.startswith("- "):
+            if cur_content.startswith("- ") or cur_content == "-":
                 break
             if ":" not in cur_content:
                 index += 1
                 continue
+            start = index
             key, _, val_part = cur_content.partition(":")
             key = key.strip().strip('"').strip("'")
             val_part = val_part.strip()
@@ -335,6 +413,8 @@ def parse_simple_yaml(raw_text: str) -> Any:
             else:
                 mapping[key] = _parse_yaml_scalar(val_part)
                 index += 1
+            if index <= start:
+                index = start + 1
         return mapping, index
 
     parsed, _ = parse_block(0, cleaned[0][0])
@@ -632,15 +712,16 @@ def parse_ts_js_source(file_path: str, raw_text: str) -> ParsedArtifact:
     return artifact
 
 
-def parse_file(path: Path) -> ParsedArtifact | None:
+def _parse_file_uncached(path: Path, raw_text: str | None = None) -> ParsedArtifact | None:
     """Parse a supported file into a ParsedArtifact, or return None if unsupported."""
     suffix = path.suffix.lower()
     if suffix not in (".json", ".yaml", ".yml", ".py", ".ts", ".tsx", ".js", ".mjs", ".cjs"):
         return None
-    try:
-        raw_text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
+    if raw_text is None:
+        try:
+            raw_text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
 
     file_str = str(path)
     if suffix == ".json":
@@ -650,8 +731,75 @@ def parse_file(path: Path) -> ParsedArtifact | None:
             return ParsedArtifact(file_path=file_str, artifact_kind="json", raw_text=raw_text)
         return _extract_from_structured_data(data, file_str, raw_text, "json")
     if suffix in (".yaml", ".yml"):
-        data = parse_simple_yaml(raw_text)
-        return _extract_from_structured_data(data, file_str, raw_text, "yaml")
+        warnings: list[str] = []
+        data = parse_simple_yaml(raw_text, warnings)
+        artifact = _extract_from_structured_data(data, file_str, raw_text, "yaml")
+        artifact.partial = bool(warnings)
+        return artifact
     if suffix == ".py":
         return parse_python_source(file_str, raw_text)
     return parse_ts_js_source(file_str, raw_text)
+
+_PARSE_CACHE: OrderedDict[tuple[str, bytes], ParsedArtifact] = OrderedDict()
+_PARSE_CACHE_LOCK = threading.Lock()
+_PARSE_CACHE_CHARS = 0
+_PARSE_CACHE_MAX_CHARS = 8 * 1024 * 1024
+_PARSE_CACHE_MAX_ENTRIES = 2048
+
+
+def _clear_parse_cache() -> None:
+    global _PARSE_CACHE_CHARS
+    with _PARSE_CACHE_LOCK:
+        _PARSE_CACHE.clear()
+        _PARSE_CACHE_CHARS = 0
+
+
+def parse_file(path: Path) -> ParsedArtifact | None:
+    """Parse a supported file, reusing a bounded cache keyed by path and content."""
+    global _PARSE_CACHE_CHARS
+    suffix = path.suffix.lower()
+    if suffix not in (".json", ".yaml", ".yml", ".py", ".ts", ".tsx", ".js", ".mjs", ".cjs"):
+        return None
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            raw_text = fh.read(_MAX_MCP_FILE_CHARS + 1)
+    except OSError:
+        return None
+    partial = len(raw_text) > _MAX_MCP_FILE_CHARS
+    if partial:
+        raw_text = raw_text[:_MAX_MCP_FILE_CHARS]
+        cut = raw_text.rfind("\n")
+        if cut >= 0:
+            raw_text = raw_text[:cut]
+    key = (str(path), _hashlib.blake2b(raw_text.encode("utf-8", errors="surrogatepass"), digest_size=16).digest())
+    with _PARSE_CACHE_LOCK:
+        cached = _PARSE_CACHE.get(key)
+        if cached is not None:
+            _PARSE_CACHE.move_to_end(key)
+    if cached is not None:
+        result = copy.deepcopy(cached)
+        result.partial = result.partial or partial
+        return result
+    try:
+        artifact = _parse_file_uncached(path, raw_text)
+    except (RecursionError, ValueError):
+        kinds = {".json": "json", ".yaml": "yaml", ".yml": "yaml", ".py": "python"}
+        return ParsedArtifact(file_path=str(path), artifact_kind=kinds.get(suffix, "typescript"), raw_text=raw_text, partial=True)
+    if artifact is None:
+        return None
+    artifact.partial = artifact.partial or partial
+    size = len(artifact.raw_text)
+    if size <= _PARSE_CACHE_MAX_CHARS // 4:
+        stored = copy.deepcopy(artifact)
+        with _PARSE_CACHE_LOCK:
+            previous = _PARSE_CACHE.pop(key, None)
+            if previous is not None:
+                _PARSE_CACHE_CHARS -= len(previous.raw_text)
+            _PARSE_CACHE[key] = stored
+            _PARSE_CACHE_CHARS += size
+            while _PARSE_CACHE and (
+                len(_PARSE_CACHE) > _PARSE_CACHE_MAX_ENTRIES or _PARSE_CACHE_CHARS > _PARSE_CACHE_MAX_CHARS
+            ):
+                _, removed = _PARSE_CACHE.popitem(last=False)
+                _PARSE_CACHE_CHARS -= len(removed.raw_text)
+    return artifact

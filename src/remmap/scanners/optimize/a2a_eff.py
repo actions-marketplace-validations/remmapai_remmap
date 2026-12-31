@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from pathlib import Path
@@ -26,6 +27,125 @@ _BUDGET_RE = re.compile(
     r"\b(max_tokens|max_turns|max_steps|max_iterations|token_budget|cost_limit|timeout)\b",
     re.IGNORECASE,
 )
+
+
+_DELEGATION_NAMES = re.compile(
+    r"(?:handoffs?|delegate_to|delegate|delegateto|spawn_agent|spawnagent|"
+    r"transfer_to(?:_\w+)?|transferto\w*|send_message_to_agent|subagents?|"
+    r"agentteam|crew|swarm|roundrobingroupchat|selectorsgroupchat|magenticonegroupchat|"
+    r"transfer_handoff|create_handoff|createhandoff|invoke_subagent|run_subagent)",
+    re.I,
+)
+_CONTROL_BUDGET = re.compile(
+    r"\b(max_tokens|max_turns|max_steps|max_iterations|max_iter|max_round|max_rounds|"
+    r"token_budget|cost_limit|timeout|recursion_limit|maxTokens|maxTurns|maxSteps|"
+    r"maxIterations|max_output_tokens|maxOutputTokens|stopWhen|AbortSignal|"
+    r"termination_condition|max_consecutive_auto_reply|deadline)\b"
+)
+_JS_LEX = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|"
+    + re.escape(chr(96)) + r"(?:\\[\s\S]|[^" + re.escape(chr(96)) + r"\\])*" + re.escape(chr(96))
+)
+
+
+def _mask_js(text: str) -> str:
+    def blank(m: re.Match[str]) -> str:
+        return "\n".join(" " * len(part) for part in m.group(0).split("\n"))
+    return _JS_LEX.sub(blank, text)
+
+
+def _delegation_line(text: str, suffix: str) -> int | None:
+    if suffix == ".py":
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            return None
+        parents: dict[ast.AST, ast.AST] = {}
+        aliases: dict[str, str] = {}
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parents[child] = parent
+            if isinstance(parent, ast.ImportFrom):
+                for alias in parent.names:
+                    aliases[alias.asname or alias.name] = alias.name
+        found: list[int] = []
+        scope_budgets: dict[ast.AST, bool] = {}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+            name = aliases.get(name, name)
+            delegated = bool(_DELEGATION_NAMES.fullmatch(name))
+            if not delegated:
+                for kw in node.keywords:
+                    if kw.arg in ("handoffs", "subagents", "agents", "members") and name in (
+                        "Agent", "AgentTeam", "Crew", "create_supervisor", "create_deep_agent",
+                        "create_swarm", "Supervisor", "Orchestrator",
+                    ):
+                        if not (isinstance(kw.value, (ast.List, ast.Tuple)) and not kw.value.elts):
+                            delegated = True
+            if not delegated:
+                continue
+            guarded = False
+            cur: ast.AST = node
+            first = True
+            while not guarded:
+                source = ast.get_source_segment(text, cur) if first else ""
+                if first and source and _CONTROL_BUDGET.search(source):
+                    guarded = True
+                first = False
+                if cur not in parents:
+                    break
+                cur = parents[cur]
+                if isinstance(cur, ast.Call):
+                    outer = cur.func
+                    outer_name = outer.attr if isinstance(outer, ast.Attribute) else outer.id if isinstance(outer, ast.Name) else ""
+                    if outer_name in ("wait_for", "timeout", "fail_after") or any(
+                        kw.arg and _CONTROL_BUDGET.fullmatch(kw.arg) for kw in cur.keywords
+                    ):
+                        guarded = True
+                if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+                    # Limits declared directly in the enclosing orchestration scope.
+                    if cur not in scope_budgets:
+                        scope_guarded = False
+                        stack: list[ast.AST] = list(cur.body)
+                        while stack and not scope_guarded:
+                            item = stack.pop()
+                            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                                continue
+                            if isinstance(item, ast.keyword) and item.arg and _CONTROL_BUDGET.fullmatch(item.arg):
+                                scope_guarded = True
+                            elif isinstance(item, ast.Name) and _CONTROL_BUDGET.fullmatch(item.id):
+                                scope_guarded = True
+                            elif isinstance(item, ast.Attribute) and _CONTROL_BUDGET.fullmatch(item.attr):
+                                scope_guarded = True
+                            elif isinstance(item, ast.Constant) and isinstance(item.value, str) and _CONTROL_BUDGET.fullmatch(item.value):
+                                scope_guarded = True
+                            stack.extend(ast.iter_child_nodes(item))
+                        scope_budgets[cur] = scope_guarded
+                    guarded = guarded or scope_budgets[cur]
+                    break
+            if not guarded:
+                found.append(node.lineno)
+        return min(found) if found else None
+
+    code = _mask_js(text)
+    # Existing JS budgets apply at file scope.
+    if _CONTROL_BUDGET.search(code):
+        return None
+    for m in re.finditer(r"\b([A-Za-z_$][\w$]*)\s*\(", code):
+        name = m.group(1)
+        line_start = code.rfind("\n", 0, m.start()) + 1
+        prefix = code[line_start:m.start()]
+        if re.search(r"\b(?:function\*?|class)\s*$", prefix):
+            continue
+        if _DELEGATION_NAMES.fullmatch(name):
+            return code.count("\n", 0, m.start()) + 1
+    # Agent({ handoffs: [...] }) and handoff arrays registered on an agent.
+    for m in re.finditer(r"\b(?:handoffs|subagents)\s*:\s*\[\s*[^\s\]]", code):
+        return code.count("\n", 0, m.start()) + 1
+    return None
 
 
 def scan_a2a_efficiency(path: Path, text: str, rel: str) -> list[Finding]:
@@ -76,9 +196,9 @@ def scan_a2a_efficiency(path: Path, text: str, rel: str) -> list[Finding]:
             else:
                 stripped_lines.append(ln)
         code_only = "\n".join(stripped_lines)
-        hm = _HANDOFF_RE.search(code_only)
-        if hm and not _BUDGET_RE.search(code_only):
-            line_no = line_number_for_offset(code_only, hm.start())
+        delegation_line = _delegation_line(text, suffix) if (_HANDOFF_RE.search(text) or _DELEGATION_NAMES.search(text)) else None
+        if delegation_line is not None:
+            line_no = delegation_line
             findings.append(
                 make_finding(
                     "OPT-A2A-002",
