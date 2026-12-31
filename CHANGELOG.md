@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+- **MCP subprocess error rule (MCP036)**: flags MCP servers that return raw subprocess error output or Git command errors to the model, which can expose credentials embedded in remote URLs.
+- **Agent credential redirect rule (MCP037)**: flags credential-bearing OAuth and token requests in MCP, A2A, and agent code that explicitly follow HTTP redirects.
+- **Agent memory integrity rule (MCP038)**: flags web or external tool content written directly into persistent agent memory without validation or an untrusted-content designation.
+- **Deterministic clock and text offload rule (OPT023)**: flags LLM calls that only read the current date or time, count text units, reverse literal text, or extract URL components.
+- **Rule catalog**: 928 built-in rules across 11 modular scanners.
+
 ## [0.28.1] - 2026-12-31
 
 ### Changed

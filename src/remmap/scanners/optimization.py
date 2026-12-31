@@ -2205,6 +2205,13 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
         if suffix in (".py", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
             from remmap.scanners.additional_optimization import scan_additional_optimization
             findings.extend(scan_additional_optimization(rel, text, suffix))
+            from remmap.scanners.clock_text_offload import scan_clock_text_offload
+            from pathlib import PurePosixPath
+            import re
+            opt_parts = PurePosixPath(rel).parts
+            opt_skip = {"tests", "test", "__tests__", "fixtures", "fixture", "examples", "example", "samples", "docs", "node_modules", "vendor", "_vendor"}
+            if not (any(part.lower() in opt_skip for part in opt_parts[:-1]) or re.search(r"(?:^test_|[._-](?:test|spec)\.[^.]+$)", opt_parts[-1] if opt_parts else "")):
+                findings.extend(scan_clock_text_offload(rel, text, suffix))
 
         if is_instruction_file(fpath) or is_cursor_mdc(fpath) or is_prompt_markdown(fpath):
             instruction_texts[rel] = text

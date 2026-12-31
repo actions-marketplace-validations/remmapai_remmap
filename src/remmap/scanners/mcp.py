@@ -1147,5 +1147,7 @@ def scan_mcp(target: str | Path) -> ScanResult:
     append_trifecta_findings(result, root)
     from remmap.scanners.security_context import append_additional_security
     append_additional_security(result, root, "mcp")
+    from remmap.scanners.agent_data_boundary import append_agent_data_boundary
+    append_agent_data_boundary(result, root)
     result.findings = deduplicate_findings(result.findings)
     return result
