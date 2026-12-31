@@ -32,8 +32,8 @@
 
 - id: remmap-optimize
   name: RemMap AI & MCP Optimization Audit
-  description: Audit MCP tool schemas, instruction prompts, cache prefixes, and agent loop bounds.
-  entry: remmap optimize --fail-on high .
+  description: Audit MCP tool schemas, instruction prompts, cache prefixes, and agent loop bounds. Informational by default; pass --fail-on to enforce a severity.
+  entry: remmap optimize --fail-on none .
   language: python
   pass_filenames: false
   always_run: true

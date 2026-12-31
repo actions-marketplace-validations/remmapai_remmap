@@ -280,9 +280,9 @@ Use `v0.17.0` or later for the fixed `remmap-mcp`, `remmap-skill`, and `remmap-s
 | `remmap-skill` | `remmap skill --fail-on high` | `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, or editor rule files change |
 | `remmap-snowflake` | `remmap snowflake --fail-on high` | Snowflake, Cortex, or Trust Center files change |
 | `remmap-deps` | `remmap deps . --fail-on high` (offline) | Package manifests, lockfiles, or registry configs change |
-| `remmap-optimize` | `remmap optimize --fail-on high .` | Every commit |
+| `remmap-optimize` | `remmap optimize --fail-on none .` (informational; override with `args: [--fail-on, high]`) | Every commit |
 
-Each hook fails the commit when it reports findings at high severity or above. pre-commit installs the pinned release into its own isolated environment, so no separate `pip install` is needed. `remmap init` writes the `remmap-scan` entry for you.
+Security hooks fail the commit when they report findings at high severity or above. `remmap-optimize` reports optimization findings and does not fail the commit unless you set `args`, for example `args: [--fail-on, high]`. pre-commit installs the pinned release into its own isolated environment, so no separate `pip install` is needed. `remmap init` writes the `remmap-scan` entry for you.
 
 ## GitLab CI/CD
 
