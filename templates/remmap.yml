@@ -1,8 +1,8 @@
 spec:
   inputs:
     version:
-      default: "0.25.0"
-      description: "remmap release to install from PyPI (for example 0.25.0)."
+      default: "0.27.0"
+      description: "remmap release to install from PyPI (for example 0.27.0)."
       regex: '^\d+\.\d+\.\d+$'
     target:
       default: "."

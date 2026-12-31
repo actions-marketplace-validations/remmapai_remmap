@@ -23,10 +23,10 @@ Statically inspect the MCP configs and agent instruction files in a repository, 
 1. Make sure the CLI is available:
 
    ```bash
-   remmap --version || uvx remmap==0.25.0 --version
+   remmap --version || uvx remmap==0.27.0 --version
    ```
 
-   If `remmap` is not on `PATH`, replace the leading `remmap` executable in every command below with `uvx remmap==0.25.0`. For example, run `uvx remmap==0.25.0 mcp . --no-config --no-inline-ignore --no-custom-rules`, not `uvx remmap==0.25.0 remmap mcp . --no-config --no-inline-ignore --no-custom-rules`.
+   If `remmap` is not on `PATH`, replace the leading `remmap` executable in every command below with `uvx remmap==0.27.0`. For example, run `uvx remmap==0.27.0 mcp . --no-config --no-inline-ignore --no-custom-rules`, not `uvx remmap==0.27.0 remmap mcp . --no-config --no-inline-ignore --no-custom-rules`.
 
 2. Scan MCP server configs (`mcp.json` in the project root or under `.cursor` or `.vscode`, `.codex/config.toml`, Claude Desktop configs, and similar):
 
@@ -97,7 +97,7 @@ else:
     uvx = shutil.which("uvx")
     if not uvx:
         sys.exit("RemMap is unavailable")
-    command = [uvx, "remmap==0.25.0"]
+    command = [uvx, "remmap==0.27.0"]
 command += ["fix", target, "--apply" if mode == "apply" else "--dry-run", "-f", "json"]
 proc = subprocess.run(command, capture_output=True, text=True)
 try:
@@ -144,7 +144,7 @@ else:
     uvx = shutil.which("uvx")
     if not uvx:
         sys.exit("RemMap is unavailable")
-    command = [uvx, "remmap==0.25.0"]
+    command = [uvx, "remmap==0.27.0"]
 command += ["fix", target, "--apply" if mode == "apply" else "--dry-run", "-f", "json"]
 proc = subprocess.run(command, capture_output=True, text=True)
 try:

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-31
+
 ### Added
 - **Email-to-agent pipeline rules (A2A025, A2A026, A2A027)**:
   - A2A025: flags inbound email content (Cloudflare Email Workers email handlers, postal-mime/mailparser parsing, IMAP or Gmail fetches) interpolated into a model prompt or instruction message without an untrusted-content delimiter or wrapper.
@@ -12,11 +14,13 @@
 - **Review-only subagent least-privilege rule (A2A029)**: flags review-only or read-only subagent and persona definitions (Claude Code, Codex, opencode, and Kiro agent files, and core agents/ persona files) that declare no tool allowlist and therefore inherit the full session toolset, or whose declared tools, auto-approved tools, or MCP inclusion grant shell, network, delegation, or MCP tools that a review role does not need. Write access is not counted, since reviewers often record a review file. Builder and implementer agents without an allowlist are not flagged. Default scan runs this check when a repository contains an agents directory.
 - **Remote browser control rule (MCP032)**: low-severity advisory when a Chrome DevTools, Playwright, or Puppeteer MCP server connects to a non-local CDP or WebSocket endpoint or enables experimental WebMCP. Covers Claude/Cursor JSON, opencode JSON, and Codex TOML configurations.
 - **Lethal trifecta rule (MCP033)**: flags a single agent or MCP client configuration that combines private-data access, untrusted content, and outbound communication. Medium when human approval or an allowlist is configured, high otherwise. Supports Claude/Cursor JSON, opencode JSON, Codex TOML, and agent definitions.
-- **Rule catalog**: 919 built-in rules across 11 modular scanners.
+- **Opt-in sticky GitHub Action PR comments**: the GitHub Action can write and update a PR comment using --format pr-comment.
+- **Rule catalog**: 919 built-in rules across 11 modular scanners, with 1,161 automated tests.
 
 ### Changed
 - **MCP001 in command arguments**: MCP001 now reports high-severity findings for credentials hardcoded in MCP server command arguments, including Bearer authorization headers, token and API key options, and URL query parameters, across Claude/Cursor JSON, opencode JSON, and Codex TOML. Placeholders and environment references are ignored, and detected values are redacted from MCP finding evidence.
 - **OPT004 combined always-loaded context**: OPT004 now also reports when several always-loaded instruction, steering, or rule files (AGENTS.md, CLAUDE.md, copilot-instructions, .claude/rules without paths scoping, Kiro steering with inclusion always, Cursor rules with alwaysApply: true) together exceed the 3,500-token budget even though no single file does. Files loaded only on demand or manually, and stubs that only import another instruction file, are not counted.
+- **Pre-commit optimization check**: documentation now describes remmap-optimize as informational by default.
 
 ### Fixed
 - **K8S009 on agent definitions**: agent JSON files under an agents directory (for example Kiro agent configs, which list prompt resources under a resources key) are no longer treated as Helm values files missing resource limits.

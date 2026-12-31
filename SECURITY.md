@@ -6,8 +6,8 @@ Security fixes are released for the latest minor version of `remmap`:
 
 | Version | Supported |
 | :--- | :--- |
-| 0.22.x | Yes |
-| < 0.25.0 | No (please upgrade to the latest release) |
+| 0.27.x | Yes |
+| < 0.27.0 | No (please upgrade to the latest release) |
 
 ## Reporting a Vulnerability
 
