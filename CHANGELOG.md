@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.28.2] - 2026-12-31
+
 ### Added
 - **LangChain deserialization rule (MCP039)**: flags LangChain loaders that explicitly enable dangerous deserialization of vector stores, prompts, or saved components.
 - **Model serving chat-template rule (MDL042)**: flags vLLM configurations that accept chat templates supplied by callers.
@@ -15,6 +17,8 @@
 
 ### Fixed
 - **uv workspace lockfiles (DEP008)**: recognizes an ancestor uv.lock when the workspace explicitly includes the Python project and the shared lockfile contains that project.
+
+- **Testing**: 1,599 automated tests passed.
 
 ## [0.28.1] - 2026-12-31
 
