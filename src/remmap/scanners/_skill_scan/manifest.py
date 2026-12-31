@@ -460,6 +460,12 @@ def _reference_is_external_or_output(lines: list[str], line_no: int, rel: str, s
     ):
         return True
 
+    if not _explicit_skill_link(line, rel) and re.search(
+        r"\b(?:creates|generates|writes|saves|produces)\s+" + quoted,
+        line, re.I,
+    ):
+        return True
+
     # A monorepo skill may describe paths relative to one named workspace package.
     if "/" in rel and not rel.startswith("../"):
         repo = bases[-1]
@@ -546,6 +552,116 @@ def _reference_is_illustrative(lines: list[str], line_no: int, rel: str) -> bool
     return False
 
 
+def _explicit_skill_link(line: str, rel: str) -> bool:
+    for link in _MD_LINK_RE.finditer(line):
+        candidate = link.group(1).split("#", 1)[0].split("?", 1)[0].strip()
+        if candidate.startswith("./"):
+            candidate = candidate[2:]
+        if candidate == rel:
+            return True
+    return False
+
+
+def _reference_in_declared_directory(lines: list[str], line_no: int, rel: str, bases: list[Path]) -> Path | None:
+    """Resolve a local reference beneath the directory declared by its section label."""
+    if not (0 < line_no <= len(lines)) or rel.startswith("/") or ".." in Path(rel).parts:
+        return None
+    line = lines[line_no - 1]
+    if _explicit_skill_link(line, rel) or not re.match(r"\s*(?:[-*+]|\d+[.)]|\|)\s*", line):
+        return None
+    bt = re.escape(_BT)
+    for j in range(line_no - 2, max(-1, line_no - 42), -1):
+        previous = lines[j].strip()
+        if not previous:
+            continue
+        if re.match(r"(?:(?:[-*+]|\d+[.)])\s+|\|)", previous):
+            continue
+        if previous.endswith(":"):
+            dirs = re.findall(bt + r"([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*/)?" + bt, previous)
+            for directory in dirs:
+                if not directory or directory.startswith("/") or ".." in Path(directory).parts:
+                    continue
+                declared = Path(directory)
+                options = [declared / rel]
+                if Path(rel).parts and Path(rel).parts[0] == declared.name:
+                    options.append(declared.parent / rel)
+                for base in bases:
+                    for option in options:
+                        candidate = (base / option).resolve()
+                        try:
+                            candidate.relative_to(base.resolve())
+                        except ValueError:
+                            continue
+                        if candidate.is_file():
+                            return candidate
+        break
+    return None
+
+
+def _reference_is_example_placeholder(lines: list[str], line_no: int, rel: str) -> bool:
+    if not (0 < line_no <= len(lines)):
+        return False
+    line = lines[line_no - 1]
+    if _explicit_skill_link(line, rel):
+        return False
+    bt = _BT
+    quoted = bt + rel + bt
+    alternate = bt + "./" + rel + bt
+    if quoted not in line:
+        if alternate not in line:
+            return False
+        quoted = alternate
+
+    parts = Path(rel).parts
+    generic = re.compile(
+        r"(?i)^(?:(?:my|your|some|example|sample|placeholder)[-_][a-z0-9][a-z0-9_-]*|foo|bar|baz)$"
+    )
+    components = list(parts[:-1]) + [parts[-1].split(".", 1)[0]] if parts else []
+    bundled = bool(parts and parts[0].lower() in {"references", "reference", "scripts", "assets", "templates", "resources"})
+
+    # Explicit annotations immediately following the reference.
+    after = line.split(quoted, 1)[1]
+    if re.match(
+        r"(?i)\s*(?:\((?:example|placeholder|illustrative|sample)(?:\s+(?:path|file|filename))?\)"
+        r"|(?:is|represents)\s+(?:an?\s+)?(?:example|placeholder|illustrative)(?:\s+(?:path|file|filename))?\b)",
+        after,
+    ):
+        return True
+
+    if not bundled and any(generic.fullmatch(c) for c in components):
+        before = line.split(quoted, 1)[0]
+        # Preserve commands that directly require a named skill resource.
+        if not re.search(r"(?i)\b(?:run|execute|load|read|open)\s+(?:the\s+)?(?:bundled|included|provided)\s*$", before):
+            return True
+
+    # Analogies describing a filename pattern.
+    before = line.split(quoted, 1)[0]
+    if re.search(
+        r"(?i)\b(?:(?:a|the)\s+)?(?:file|filename|file name|path|document)\s+"
+        r"(?:like|named like|similar to|in the form of|following the pattern)\s*$",
+        before,
+    ) and not bundled:
+        return True
+
+    item = re.match(r"\s*(?:[-*+]|\d+[.)])\s+", line)
+    if item and not bundled:
+        for j in range(line_no - 2, max(-1, line_no - 22), -1):
+            previous = lines[j].strip()
+            if not previous or re.match(r"(?:[-*+]|\d+[.)])\s+", previous):
+                continue
+            if re.fullmatch(
+                r"(?i)(?:#{1,6}\s*|\*\*)?(?:examples?|sample (?:paths|files|filenames)|example (?:paths|files|filenames)|"
+                r"illustrative (?:paths|files|filenames))(?:\*\*)?\s*:?",
+                previous,
+            ) or re.search(
+                r"(?i)\b(?:for example|for instance|examples of (?:user |project )?(?:paths|files|filenames))\s*:\s*$",
+                previous,
+            ):
+                return True
+            break
+    return False
+
+
 def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_text: str) -> list[Finding]:
     """Verify SKILL.md local references exist (SKL036) and flag unreferenced/hidden scripts (SKL037)."""
     findings: list[Finding] = []
@@ -567,13 +683,21 @@ def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_
                     found = True
                     referenced_resolved.add(candidate.resolve())
                     break
+        if not found:
+            declared_target = _reference_in_declared_directory(text_lines, line_no, rel, bases)
+            if declared_target is not None:
+                found = True
+                target = declared_target
         if not found and _reference_is_optional(text_lines, line_no):
             found = True
         if not found and _reference_is_runtime_state(text_lines, line_no, rel):
             found = True
         if not found and _reference_is_external_or_output(text_lines, line_no, rel, skill_dir, bases):
             found = True
-        if not found and _reference_is_illustrative(text_lines, line_no, rel):
+        if not found and (
+            _reference_is_illustrative(text_lines, line_no, rel)
+            or _reference_is_example_placeholder(text_lines, line_no, rel)
+        ):
             continue
         if not found:
             findings.append(

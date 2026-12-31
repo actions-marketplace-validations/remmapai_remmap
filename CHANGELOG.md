@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+- **MCP SDK v2 protocol rule (MCP043)**: identifies TypeScript and JavaScript servers on MCP SDK v2 that still connect through legacy-only transports.
+- **MCP environment transmission rule (MCP044)**: flags MCP and agent code that sends bulk environment data to a hardcoded external HTTP endpoint.
+- **MCP compact JSON optimization (OPT027)**: identifies indented JSON returned as MCP text content.
+
+### Fixed
+- **MCP launcher pinning (MCP007)**: covers Bun, pnpm, Yarn, npm, uv tool runners, Windows command wrappers, and mutable Docker or Podman images.
+- **Skill reference checks (SKL036)**: recognizes example placeholders, generated files, and references resolved beneath a directory declared by the same section.
+
+
 ## [0.28.3] - 2026-12-31
 
 ### Added

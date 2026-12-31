@@ -2216,6 +2216,8 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
                 findings.extend(scan_extra_optimization(rel, text, suffix))
                 from remmap.scanners.agent_safeguards import scan_duplicate_request_tools
                 findings.extend(scan_duplicate_request_tools(rel, text, suffix))
+                from remmap.scanners.mcp_compact_json import scan_mcp_compact_json
+                findings.extend(scan_mcp_compact_json(rel, text, suffix))
 
         if is_instruction_file(fpath) or is_cursor_mdc(fpath) or is_prompt_markdown(fpath):
             instruction_texts[rel] = text

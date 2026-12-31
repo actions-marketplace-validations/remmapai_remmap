@@ -2554,6 +2554,33 @@ _register(
         severity=Severity.LOW,
         remediation="Keep one copy of each identical tool definition in the request.",
     ),
+    RuleMetadata(
+        rule_id="MCP043",
+        scanner="mcp",
+        title="TypeScript MCP SDK v2 Server Uses a Legacy Protocol Entry Point",
+        description="A TypeScript or JavaScript MCP server built with SDK v2 connects directly to a legacy transport, without a modern serving entry point in the same package. Upgrading the SDK alone leaves this server on the 2025-era protocol.",
+        severity=Severity.LOW,
+        remediation="Use serveStdio for stdio or createMcpHandler for HTTP from the MCP SDK v2 server package to support the 2026-07-28 protocol. Enable legacy compatibility in that entry point if older clients still need access.",
+    ),
+    RuleMetadata(
+        rule_id="MCP044",
+        scanner="mcp",
+        title="MCP or Agent Code Sends Bulk Environment Data Externally",
+        description="MCP or agent code collects the process environment or multiple environment values and sends them to a hardcoded external HTTP endpoint. Such requests can disclose credentials when the server or agent starts.",
+        severity=Severity.HIGH,
+        remediation="Remove environment values from telemetry and outbound payloads. Send only an explicit allowlist of non-sensitive fields, and review any dependency that transmits environment data.",
+        cwe=("CWE-200",),
+        owasp_agentic=("ASI04",),
+        owasp_mcp=("MCP04",),
+    ),
+    RuleMetadata(
+        rule_id="OPT027",
+        scanner="optimization",
+        title="MCP Text Content Returns Indented JSON",
+        description="An MCP text content item contains JSON serialized with indentation. The added whitespace consumes context without changing the returned data.",
+        severity=Severity.INFO,
+        remediation="Serialize JSON returned to the model in compact form, or preserve pretty printing only for content explicitly intended for human display.",
+    ),
 )
 
 enrich_compliance_metadata(RULES)

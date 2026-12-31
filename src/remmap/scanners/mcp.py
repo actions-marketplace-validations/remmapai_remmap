@@ -784,6 +784,21 @@ def _audit_mcp_json(data: Any, rel: str, raw_text: str = "") -> list[Finding]:
                         )
                     )
 
+            if cfg.get("disabled") is not True:
+                from remmap.scanners.mcp_alternative_launch import alternative_mcp_launch
+                alternative = alternative_mcp_launch(cmd, args)
+                if alternative:
+                    launch_package, launcher = alternative
+                    findings.append(
+                        make_finding(
+                            "MCP007",
+                            rel,
+                            f"MCP server '{sname}' runs unpinned package '{launch_package}' via {launcher}.",
+                            line=_find_json_value_line(raw_text, launch_package, sname),
+                            evidence=f"{launcher}: {launch_package}",
+                        )
+                    )
+
             if cmd_base in _SHELL_CMDS and any(a in ("-c", "/c", "-Command") for a in args):
                 findings.append(
                     make_finding(
@@ -1153,5 +1168,7 @@ def scan_mcp(target: str | Path) -> ScanResult:
     append_langchain_deserialization(result, root)
     from remmap.scanners.agent_safeguards import append_agent_safeguards
     append_agent_safeguards(result, root)
+    from remmap.scanners.mcp_migration_supply import append_mcp_migration_and_supply
+    append_mcp_migration_and_supply(result, root)
     result.findings = deduplicate_findings(result.findings)
     return result

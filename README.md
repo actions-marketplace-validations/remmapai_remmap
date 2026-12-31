@@ -204,6 +204,17 @@ See also the public references for [Git MCP error disclosure](https://github.com
 
 MCP039 analyzes Python. MDL042 analyzes Python source and deployment configuration. OPT024 and OPT025 analyze Python, JavaScript, and TypeScript. Test files, fixtures, and sample directories are excluded. OPT024 does not report explanatory or mixed-language tasks, or calls that provide tools to the model. OPT025 considers only literal text lists and ignores distinct, dynamic, or tokenized inputs.
 
+## MCP protocol, startup security, and response efficiency
+
+| Rule | Detects | Remediation |
+|---|---|---|
+| MCP043 | TypeScript or JavaScript MCP SDK v2 servers connected through legacy-only transports | Serve through createMcpHandler or serveStdio |
+| MCP044 | MCP or agent code sending bulk environment data to a hardcoded external HTTP endpoint | Remove environment values from outbound payloads and review the sending code |
+| MCP007 | Unpinned MCP packages and mutable container images launched by client configurations | Pin packages to exact versions and container images to immutable digests |
+| OPT027 | Indented JSON returned directly as MCP text content | Return compact JSON to reduce model context |
+
+MCP043 does not report a package that also provides a modern serving entry point, and excludes test and example directories. MCP044 analyzes direct and locally tracked environment collections; it does not treat an individual credential used for authentication as bulk transmission. See the [MCP SDK protocol migration guide](https://ts.sdk.modelcontextprotocol.io/v2/migration/upgrade-to-v2.html) and the research paper [Beyond SDK Upgrades](https://arxiv.org/abs/2612.46586) (CC BY 4.0).
+
 ## Output Formats & CI Gating
 
 Every scanner supports `--format text|json|jsonl|sarif|ocsf` and `--fail-on critical|high|medium|low|none`:
