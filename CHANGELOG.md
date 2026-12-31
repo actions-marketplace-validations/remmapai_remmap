@@ -8,7 +8,8 @@
   - A2A026: flags agents reachable from inbound email that are given outbound side-effect tools (send, reply, or forward email, delete) without a human-approval gate, recipient allowlist, or draft-only review step.
   - A2A027: flags inbound email handlers that call a model and send an automatic reply without mail-loop protection (Auto-Submitted / auto-reply header checks or a reply rate cap).
   - Default scan now runs the A2A source checks automatically when non-test source files contain email-to-agent pipeline code.
-- **Rule catalog**: 915 built-in rules across 11 modular scanners.
+- **Agent identity trust rule (A2A028)**: flags server code that grants elevated access, a rate-limit bypass, or an authentication bypass based only on a client-supplied AI-agent identity value (a Signature-Agent header, an X-Agent-* header, or a bot User-Agent such as GPTBot, ClaudeBot, or a Grok agent) when the file has no Web Bot Auth / HTTP Message Signature verification (Signature and Signature-Input checked against a key directory) and no reverse-DNS or published IP-range verification. Files that only log or count these values, or that block such clients, are not flagged. Default scan runs this check automatically on non-test source files that read these headers.
+- **Rule catalog**: 916 built-in rules across 11 modular scanners.
 
 ### Fixed
 - **OPT-HEALTH-002 on runtime handler dispatch**: no longer flags in-process handler forwarding such as a Workers handler.fetch(request, env, ctx) or Durable Object stub dispatch as an HTTP client call missing an AbortSignal timeout, while still flagging outbound fetch() calls without a timeout.

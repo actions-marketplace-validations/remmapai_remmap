@@ -44,7 +44,7 @@ remmap init
 
 `remmap init --dry-run` で事前プレビュー、`--integrations` で Claude Code フックと MCP サーバー登録も可能です。
 
-## 主な機能（v0.26.0 · 11 モジュール · 915 ルール）
+## 主な機能（v0.26.0 · 11 モジュール · 916 ルール）
 
 - **AI セキュリティスキャン**：MCP サーバー設定、エージェントのスキル・指示ファイル（プロンプトインジェクション、ツールポイズニング、データ流出）、A2A Agent Card、ML モデル・推論ランタイム、LLM ゲートウェイ、ガードレール、依存関係（npm、Python、Rust、Go）、CI ワークフロー、コンテナ、IaC、Snowflake。
 - **AI 最適化（`remmap optimize`、`OPT001`–`OPT019`）**：MCP ツールスキーマ肥大化、`CLAUDE.md`/`AGENTS.md`/`SKILL.md` のコンテキスト冗長、プロンプトキャッシュ未設定、`max_tokens` 未設定、無制限エージェントループ、単純タスクへのフロンティアモデル過剰利用、逐次 LLM ループ、RAG 取得肥大化を検出し、トークン・コスト削減見込みを算出。

@@ -2335,3 +2335,16 @@ _register(
         owasp_agentic=("ASI08",),
     ),
 )
+
+_register(
+    RuleMetadata(
+        rule_id="A2A028",
+        scanner="a2a",
+        title="Elevated access or auth/rate-limit bypass granted on an unverified AI-agent identity header",
+        description="Server code grants elevated access, a rate-limit bypass, or an authentication bypass based only on a client-supplied AI-agent identity value (a Signature-Agent header, an X-Agent-* header, or a bot User-Agent such as GPTBot, ClaudeBot, or a Grok agent) without verifying it. Anyone can send these values, so an unverified identity check lets any client claim to be a trusted agent. A trustworthy check verifies a Web Bot Auth / HTTP Message Signature (Signature and Signature-Input validated against the agent's published key directory) or forward-confirmed reverse DNS / published IP ranges.",
+        severity=Severity.HIGH,
+        remediation="Treat Signature-Agent, X-Agent-* and User-Agent values as untrusted claims. Before granting elevated access or bypassing authentication or rate limits, verify the request's HTTP Message Signature (Signature and Signature-Input) against the key directory named by Signature-Agent, or confirm the client with forward-confirmed reverse DNS or the operator's published IP ranges; otherwise apply the normal authentication and rate limits.",
+        cwe=("CWE-290", "CWE-807", "CWE-285"),
+        owasp_agentic=("ASI03",),
+    ),
+)

@@ -7,6 +7,7 @@ from pathlib import Path
 from remmap.models import ScanResult
 from remmap.scanners.a2a import is_a2a_file, scan_a2a
 from remmap.scanners.email_agent import is_email_agent_source
+from remmap.scanners.agent_identity import is_agent_identity_source
 from remmap.scanners.api import is_api_file, scan_api
 from remmap.scanners.common import deduplicate_findings, iter_files, safe_read_text
 from remmap.scanners.gateway import is_gateway_file, scan_gateway
@@ -92,6 +93,8 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
         if is_a2a_file(path, text):
             needed.add("a2a")
         elif is_email_agent_source(path.suffix, text) and not _is_test_source(path, root):
+            needed.add("a2a")
+        elif is_agent_identity_source(path.suffix, text) and not _is_test_source(path, root):
             needed.add("a2a")
         if is_gateway_file(path, text):
             needed.add("gateway")
