@@ -218,6 +218,10 @@ def _is_dynamic_exec_tool(tool: dict[str, Any]) -> bool:
 
 
 def _has_sandbox_isolation(cfg: dict[str, Any]) -> bool:
+    from remmap.scanners.mcp_container import breaks_container_isolation
+
+    if breaks_container_isolation(cfg):
+        return False
     for key in ("sandbox", "isolation", "runtime", "execution_environment", "container"):
         val = cfg.get(key)
         if val is True:
@@ -271,6 +275,10 @@ def _has_least_privilege_scoping(cfg: dict[str, Any]) -> tuple[bool, str]:
 
 def _has_egress_restriction(cfg: dict[str, Any]) -> tuple[bool, str]:
     """Return (is_safe, reason_if_unsafe)."""
+    from remmap.scanners.mcp_container import uses_host_network
+
+    if uses_host_network(cfg):
+        return False, "uses the host network (--network host), which permits unrestricted outbound access"
     sandbox = cfg.get("sandbox") if isinstance(cfg.get("sandbox"), dict) else {}
     merged = {**sandbox, **cfg}
 
@@ -382,6 +390,10 @@ def _tool_prose(cfg: dict[str, Any]) -> str:
 
 
 def _description_declares_sandbox(cfg: dict[str, Any]) -> bool:
+    from remmap.scanners.mcp_container import breaks_container_isolation
+
+    if breaks_container_isolation(cfg):
+        return False
     prose = _tool_prose(cfg)
     if not prose or _NEGATED_SANDBOX_DESC_RE.search(prose):
         return False
@@ -798,10 +810,29 @@ def _audit_mcp_json(data: Any, rel: str, raw_text: str = "") -> list[Finding]:
                     make_finding("MCP009", rel, f"MCP server '{sname}' enables wildcard autoApprove/alwaysAllow.")
                 )
 
-    from remmap.scanners.mcp_args import audit_mcp_args, redact_arg_credentials
+    from remmap.scanners.mcp_args import audit_mcp_args, opencode_servers, redact_arg_credentials
+    from remmap.scanners.mcp_container import audit_mcp_containers, breaks_container_isolation
 
     arg_findings, arg_secrets = audit_mcp_args(data, rel, raw_text)
     findings.extend(arg_findings)
+    findings.extend(audit_mcp_containers(data, rel, raw_text))
+
+    for sname, cfg in opencode_servers(data):
+        server_tools = cfg.get("tools") if isinstance(cfg.get("tools"), list) else []
+        code_mode = (
+            cfg.get("code_mode") is True
+            or str(cfg.get("mode", "")).strip().lower() in ("code", "code_mode", "code-mode")
+            or cfg.get("dynamic_execution") is True
+            or any(isinstance(t, dict) and _is_dynamic_exec_tool(t) for t in server_tools)
+        )
+        if code_mode and breaks_container_isolation(cfg):
+            findings.append(
+                make_finding(
+                    "MCP013", rel,
+                    f"Dynamic-execution MCP '{sname}' exposes code execution without explicit sandbox isolation.",
+                    evidence=sname,
+                )
+            )
 
     tools = data.get("tools")
     if isinstance(tools, list):
@@ -842,8 +873,21 @@ def _audit_mcp_json(data: Any, rel: str, raw_text: str = "") -> list[Finding]:
         exec_tools = [t for t in top_tools if isinstance(t, dict) and _is_dynamic_exec_tool(t)]
         if exec_tools:
             is_schema_only = not isinstance(servers, dict)
+            from remmap.scanners.mcp_container import breaks_container_isolation as _unsafe_container
+
+            all_servers: list[dict[str, Any]] = []
+            if isinstance(servers, dict):
+                all_servers.extend(v for v in servers.values() if isinstance(v, dict))
+            all_servers.extend(v for _, v in opencode_servers(data))
+            unsafe_launch = any(_unsafe_container(v) for v in all_servers)
             for t in exec_tools:
                 merged_cfg = {**data, **t}
+                if unsafe_launch and not _unsafe_container(merged_cfg):
+                    unsafe = next(v for v in all_servers if _unsafe_container(v))
+                    merged_cfg.pop("args", None)
+                    merged_cfg["command"] = unsafe.get("command")
+                    if "args" in unsafe:
+                        merged_cfg["args"] = unsafe["args"]
                 tname = str(t.get("name") or "execute")
                 findings.extend(_audit_code_mode_config(merged_cfg, tname, rel, is_tool_schema_only=is_schema_only))
 

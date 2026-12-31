@@ -2403,6 +2403,25 @@ _register(
         owasp_mcp=('MCP01',),
     ),
     RuleMetadata(
+        rule_id="MCP035",
+        scanner="mcp",
+        title="MCP Container Launched with Weakened Host Isolation",
+        description=(
+            "An MCP server launched with Docker or Podman runs as privileged or root, mounts a container "
+            "runtime socket or sensitive host path, shares host network, PID, or IPC namespaces, adds "
+            "dangerous capabilities, or disables seccomp or AppArmor confinement."
+        ),
+        severity=Severity.HIGH,
+        remediation=(
+            "Launch the MCP container as a non-root user without privileged mode or added capabilities. "
+            "Mount only a dedicated project directory, prefer read-only mounts, never mount container runtime "
+            "sockets, keep seccomp and AppArmor enabled, and use --network none or a restricted custom network."
+        ),
+        cwe=("CWE-250",),
+        owasp_agentic=("ASI02", "ASI05"),
+        owasp_mcp=("MCP02",),
+    ),
+    RuleMetadata(
         rule_id='MDL041',
         scanner='model',
         title='Model Serving Runtime Enables Privileged Development or Adapter-Update Mode',
