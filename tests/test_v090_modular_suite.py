@@ -120,7 +120,7 @@ def test_redteam_probes_and_clean_fixture(tmp_path: Path) -> None:
 
 def test_site_deep_ssrf_block_and_mocked_dns_tls_rpki() -> None:
     # SSRF must block loopback and Tailscale BEFORE any network call
-    for bad_url in ("http://127.0.0.1/", "http://100.64.35.49/", "http://169.254.169.254/"):
+    for bad_url in ("http://127.0.0.1/", "http://100.64.0.21/", "http://169.254.169.254/"):
         blocked = scan_site_deep(bad_url, resolve_dns=False)
         assert blocked.errors and "SSRF" in blocked.errors[0]
 

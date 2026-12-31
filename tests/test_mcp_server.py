@@ -148,7 +148,7 @@ def test_triage_advisory_keyword_matches_remmap_feed(tmp_path: Path):
         "http://10.0.0.1/",
         "http://192.168.1.1/",
         "http://100.64.0.10:8000/",
-        "http://100.106.40.77/",
+        "http://100.64.0.20/",
         "https://my-host.ts.net/",
         "file:///etc/passwd",
     ],

@@ -145,7 +145,7 @@ def test_presets_and_config_validation(tmp_path: Path) -> None:
 def test_remote_endpoint_privacy_notice() -> None:
     assert is_local_or_private_url("http://127.0.0.1:11434/v1") is True
     assert is_local_or_private_url("http://localhost:1234/v1") is True
-    assert is_local_or_private_url("http://10.10.10.2:11434/v1") is True
+    assert is_local_or_private_url("http://10.0.0.2:11434/v1") is True
     assert is_local_or_private_url("http://100.80.1.5:11434/v1") is True
     assert is_local_or_private_url("https://api.openai.com/v1") is False
 
