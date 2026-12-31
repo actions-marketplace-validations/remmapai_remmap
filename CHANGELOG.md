@@ -2,13 +2,15 @@
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-31
+
 ### Added
 - **MCP container isolation rule (MCP035)**: inspects Docker and Podman launch arguments in Claude/Cursor JSON, opencode JSON, and Codex TOML. Reports high severity for privileged mode, container runtime sockets, and host-root mounts; medium severity for sensitive host paths, shared host namespaces, dangerous capabilities, disabled seccomp or AppArmor, and root users. These settings cancel sandbox-isolation credit for code-execution MCP servers.
 - **MCP form elicitation rule (MCP034)**: flags MCP servers that collect passwords, API keys, tokens, or payment credentials through form-mode elicitation; URL-mode elicitation is allowed.
 - **Model serving runtime rule (MDL041)**: flags vLLM configurations that enable runtime LoRA updates, development endpoints, or insecure serialization.
 - **Deterministic encoding offload rule (OPT021)**: flags LLM calls that compute hashes or checksums, encode or decode text, or generate identifiers that standard libraries can produce deterministically or securely.
 - **Unused LLM completions rule (OPT022)**: flags completion requests that generate multiple choices when the code uses only the first choice.
-- **Rule catalog**: 924 built-in rules across 11 modular scanners.
+- **Rule catalog**: 924 built-in rules across 11 modular scanners, with 1,447 automated tests.
 
 ### Fixed
 - **Codex TOML on Python 3.10**: parse MCP configurations with the bundled TOML parser so arguments containing commas remain intact.

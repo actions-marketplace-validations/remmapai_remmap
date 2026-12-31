@@ -4,7 +4,7 @@ Languages: [English](README.md) · [简体中文](README.zh-CN.md) · [日本語
 
 > 英文 [README.md](README.md) 与英文文档为官方权威参考版本。
 
-**面向 AI 智能体、MCP、ML 模型、Snowflake 与软件供应链的一体化开源安全与优化 CLI（v0.27.0）。**
+**面向 AI 智能体、MCP、ML 模型、Snowflake 与软件供应链的一体化开源安全与优化 CLI（v0.28.0）。**
 
 零运行时依赖（Python 3.10+；内置 Python 3.10 TOML 解析器）。所有子命令原生支持 **SARIF 2.1.0**、**OCSF 1.3.0 Security Finding**（`class_uid: 2001`）以及 **OWASP Agentic Top 10（`ASI01`–`ASI10`）/ OWASP MCP Top 10（`MCP01`–`MCP10`）** 映射。
 
@@ -44,7 +44,7 @@ remmap init
 
 先运行 `remmap init --dry-run` 可预览全部变更；添加 `--integrations` 可同时注册 Claude Code Hook 与 RemMap MCP 服务器。
 
-## 核心能力（v0.27.0 · 11 个模块 · 924 条规则）
+## 核心能力（v0.28.0 · 11 个模块 · 924 条规则）
 
 - **AI 安全扫描**：覆盖 MCP 服务器配置、智能体技能与指令（提示词注入、工具投毒、数据外泄）、A2A Agent Card、ML 模型/服务运行时、LLM 网关、护栏、依赖清单（npm、Python、Rust、Go）、CI 工作流、容器、IaC 与 Snowflake。
 - **AI 优化（`remmap optimize`，`OPT001`–`OPT019`）**：检测 MCP 工具 Schema 膨胀、`CLAUDE.md`/`AGENTS.md`/`SKILL.md` 上下文冗余、缺失提示缓存、缺少 `max_tokens` 上限、无界智能体循环、简单任务滥用前沿大模型、串行 LLM 循环与 RAG 检索膨胀，并输出确定性 Token/成本节省估算。
