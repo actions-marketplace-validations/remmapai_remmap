@@ -552,7 +552,13 @@ def is_mcp_file(path: Path, text: str | None = None) -> bool:
         text = safe_read_text(path)
     if not text:
         return False
-    return '"mcpServers"' in text or '"mcp_servers"' in text or '"inputSchema"' in text
+    if '"mcpServers"' in text or '"mcp_servers"' in text or '"inputSchema"' in text:
+        return True
+    if '"mcp"' in text:
+        from remmap.scanners.mcp_args import is_opencode_text
+
+        return is_opencode_text(text)
+    return False
 
 
 _EPHEMERAL_TUNNEL_SUFFIXES = (
@@ -792,6 +798,11 @@ def _audit_mcp_json(data: Any, rel: str, raw_text: str = "") -> list[Finding]:
                     make_finding("MCP009", rel, f"MCP server '{sname}' enables wildcard autoApprove/alwaysAllow.")
                 )
 
+    from remmap.scanners.mcp_args import audit_mcp_args, redact_arg_credentials
+
+    arg_findings, arg_secrets = audit_mcp_args(data, rel, raw_text)
+    findings.extend(arg_findings)
+
     tools = data.get("tools")
     if isinstance(tools, list):
         for tool in tools:
@@ -836,6 +847,7 @@ def _audit_mcp_json(data: Any, rel: str, raw_text: str = "") -> list[Finding]:
                 tname = str(t.get("name") or "execute")
                 findings.extend(_audit_code_mode_config(merged_cfg, tname, rel, is_tool_schema_only=is_schema_only))
 
+    redact_arg_credentials(findings, arg_secrets, rel)
     return findings
 
 

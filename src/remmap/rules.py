@@ -316,7 +316,7 @@ _register(
         rule_id="MCP001",
         scanner="mcp",
         title="Hardcoded Credential or API Token in MCP Config",
-        description="An MCP configuration embeds a hardcoded API key, bearer token, or secret in env vars or headers.",
+        description="An MCP configuration embeds a hardcoded API key, bearer token, or secret in env vars, headers, or command arguments (headers, token options, or URL query parameters).",
         severity=Severity.CRITICAL,
         remediation="Move secrets to environment variable references or a secret manager; rotate exposed tokens immediately.",
         cwe=("CWE-798",),
@@ -2359,5 +2359,19 @@ _register(
         remediation="Give review-only subagents an explicit tool allowlist limited to read and search tools (for example Read, Grep, Glob), and add write access only for the review file they must produce. Remove shell, network, delegation, and MCP tools from review roles.",
         cwe=("CWE-250", "CWE-269"),
         owasp_agentic=("ASI02", "ASI03"),
+    ),
+)
+
+_register(
+    RuleMetadata(
+        rule_id="MCP032",
+        scanner="mcp",
+        title="MCP Server Grants Remote Browser Control or Experimental WebMCP Access",
+        description="An MCP browser automation server (Chrome DevTools, Playwright, or Puppeteer) connects the agent to a non-local browser through a CDP or WebSocket endpoint, or enables experimental WebMCP features. The agent can read and interact with pages and sessions available to that browser.",
+        severity=Severity.LOW,
+        remediation="Isolate the browser per task with a fresh session, scope access to a least-privilege token, and keep experimental WebMCP disabled unless the task requires it.",
+        cwe=("CWE-250",),
+        owasp_agentic=("ASI02",),
+        owasp_mcp=("MCP02",),
     ),
 )

@@ -44,7 +44,7 @@ remmap init
 
 Exécutez `remmap init --dry-run` pour prévisualiser chaque modification ; ajoutez `--integrations` pour enregistrer aussi le hook Claude Code et le serveur MCP RemMap.
 
-## Fonctionnalités clés (v0.26.0 · 11 modules · 917 règles)
+## Fonctionnalités clés (v0.26.0 · 11 modules · 918 règles)
 
 - **Sécurité IA** : serveurs MCP, skills et instructions d'agents (injection de prompt, tool poisoning, exfiltration), A2A Agent Cards, modèles ML et runtimes d'inférence, passerelles LLM, garde-fous, dépendances (npm, Python, Rust, Go), CI, conteneurs, IaC et Snowflake.
 - **Optimisation IA (`remmap optimize`, `OPT001`–`OPT019`)** : détecte les schémas MCP surdimensionnés, le contexte superflu dans `CLAUDE.md`/`AGENTS.md`/`SKILL.md`, l'absence de prompt caching, l'absence de plafond `max_tokens`, les boucles sans borne, la surutilisation de modèles frontier, les boucles LLM séquentielles et le gonflement RAG, avec estimations déterministes d'économies.
