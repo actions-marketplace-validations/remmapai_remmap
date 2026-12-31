@@ -205,6 +205,35 @@ Drop one workflow step into any repository:
     upload-sarif: "true"
 ```
 
+To post or update a single sticky pull request comment (deduplicated via `<!-- remmap-pr-comment -->`) summarizing security findings, Deterministic Offload Score, and top actionable fixes, enable `pr-comment: "true"` and grant minimal `pull-requests: write` permission (non-PR events and forked PRs without write access are skipped gracefully):
+
+```yaml
+name: RemMap PR Review
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: write
+
+jobs:
+  remmap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: RemMap Security & Optimization Scan
+        uses: remmapai/remmap@v1
+        with:
+          target: "."
+          subcommand: "scan"
+          format: "sarif"
+          fail-on: "high"
+          upload-sarif: "true"
+          pr-comment: "true"
+```
+
 ## Snowflake Security Data Lake Pack
 
 Ready-to-run Snowflake SQL templates in [`integrations/snowflake/`](integrations/snowflake/README.md):
@@ -215,7 +244,7 @@ Ready-to-run Snowflake SQL templates in [`integrations/snowflake/`](integrations
 
 ## VS Code Extension
 
-[RemMap for VS Code](https://github.com/remmapai/remmap-vscode) shows inline diagnostics from the installed remmap CLI in VS Code and compatible editors. It is available on [Open VSX](https://open-vsx.org/extension/remmapai/remmap-vscode) (v0.6.0), and the `.vsix` package is on [GitHub Releases](https://github.com/remmapai/remmap-vscode/releases).
+[RemMap for VS Code](https://github.com/remmapai/remmap-vscode) shows inline diagnostics from the installed remmap CLI in VS Code and compatible editors. It is available on [Open VSX](https://open-vsx.org/extension/remmapai/remmap-vscode) (v0.9.0), and the `.vsix` package is on [GitHub Releases](https://github.com/remmapai/remmap-vscode/releases).
 
 ## Dependency & Package Supply-Chain Module (`deps`)
 

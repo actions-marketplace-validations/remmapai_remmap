@@ -1,5 +1,5 @@
 name: "RemMap AI Security Scan"
-description: "Unified AI, MCP, agent, infrastructure, network, and dependency SCA security scanner (881 rules, 10 modules) with SARIF, OCSF, ECS, CEF, LEEF, and PR Summary output."
+description: "Unified AI security & optimization scanner (912 rules, 11 modules) for MCP, agents, skills, infra, and SCA with SARIF, OCSF, HTML, PR Summary, and sticky PR comments."
 author: "RemMap"
 branding:
   icon: "shield"
@@ -15,7 +15,7 @@ inputs:
     required: false
     default: "scan"
   format:
-    description: "Output format (text, json, jsonl, sarif, ocsf, markdown, gitlab, ecs, cef, leef, html, junit)"
+    description: "Output format (text, json, jsonl, sarif, ocsf, markdown, gitlab, ecs, cef, leef, html, junit, pr-comment)"
     required: false
     default: "sarif"
   fail-on:
@@ -34,6 +34,14 @@ inputs:
     description: "Write a Markdown findings summary table to GITHUB_STEP_SUMMARY"
     required: false
     default: "true"
+  pr-comment:
+    description: "Opt-in: post or update a single sticky pull request comment (matched by <!-- remmap-pr-comment -->) using remmap --format pr-comment. Requires pull-requests: write permission; skips gracefully on non-PR events and forked PRs without write access."
+    required: false
+    default: "false"
+  github-token:
+    description: "GitHub token used when pr-comment is true (defaults to github.token)"
+    required: false
+    default: ${{ github.token }}
   baseline:
     description: "Optional path to a RemMap baseline JSON file to suppress pre-existing findings"
     required: false
@@ -125,6 +133,7 @@ runs:
         REMMAP_FAIL_ON: ${{ inputs.fail-on }}
         REMMAP_OUTPUT_FILE: ${{ inputs.output-file }}
         REMMAP_PR_SUMMARY: ${{ inputs.pr-summary }}
+        REMMAP_PR_COMMENT: ${{ inputs.pr-comment }}
         REMMAP_BASELINE: ${{ inputs.baseline }}
         REMMAP_IGNORE_RULES: ${{ inputs.ignore-rules }}
         REMMAP_EXCLUDE: ${{ inputs.exclude }}
@@ -184,6 +193,17 @@ runs:
           python3 "${GITHUB_ACTION_PATH}/scripts/pr_summary.py" "$summary_json" "$summary_status" >> "$GITHUB_STEP_SUMMARY"
           python3 -c 'import json,sys; s=(json.load(open(sys.argv[1],encoding="utf-8")).get("summary") or {}); open(sys.argv[2],"a",encoding="utf-8").write(f"findings_count={int(s.get(\"total\",0))}\ncritical_count={int(s.get(\"critical\",0))}\nhigh_count={int(s.get(\"high\",0))}\n")' "$summary_json" "$GITHUB_OUTPUT" 2>/dev/null || true
         fi
+        if [ "${REMMAP_PR_COMMENT:-false}" = "true" ]; then
+          pr_comment_file="${RUNNER_TEMP:-/tmp}/remmap-pr-comment.md"
+          if [ "$REMMAP_FORMAT" = "pr-comment" ] && [ -s "$REMMAP_OUTPUT_FILE" ]; then
+            cp "$REMMAP_OUTPUT_FILE" "$pr_comment_file"
+          else
+            remmap "$REMMAP_SUBCOMMAND" "$REMMAP_TARGET" --format pr-comment "${EXTRA_ARGS[@]}" > "$pr_comment_file" 2>/dev/null || true
+          fi
+          if [ -s "$pr_comment_file" ]; then
+            echo "pr_comment_file=$pr_comment_file" >> "$GITHUB_OUTPUT"
+          fi
+        fi
         exit 0
 
     - name: Upload SARIF to GitHub Code Scanning
@@ -191,6 +211,66 @@ runs:
       uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       with:
         sarif_file: ${{ inputs.output-file }}
+
+    - name: Post or update RemMap PR comment
+      if: inputs.pr-comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.remmap-run.outputs.pr_comment_file != ''
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        REMMAP_PR_COMMENT_FILE: ${{ steps.remmap-run.outputs.pr_comment_file }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const fs = require('fs');
+          const marker = '<!-- remmap-pr-comment -->';
+          const prNumber = context.payload && context.payload.pull_request && context.payload.pull_request.number;
+          if (!prNumber) {
+            core.info('RemMap PR comment: not a pull request context; skipping.');
+            return;
+          }
+          const commentPath = process.env.REMMAP_PR_COMMENT_FILE;
+          if (!commentPath || !fs.existsSync(commentPath)) {
+            core.info('RemMap PR comment: no comment file generated; skipping.');
+            return;
+          }
+          const body = fs.readFileSync(commentPath, 'utf8').trim();
+          if (!body) {
+            core.info('RemMap PR comment: empty comment body; skipping.');
+            return;
+          }
+          const { owner, repo } = context.repo;
+          try {
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: prNumber,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => typeof c.body === 'string' && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+              core.info(`RemMap PR comment updated (id=${existing.id}).`);
+            } else {
+              const created = await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: prNumber,
+                body,
+              });
+              core.info(`RemMap PR comment created (id=${created.data.id}).`);
+            }
+          } catch (err) {
+            const status = err && (err.status || (err.response && err.response.status));
+            if (status === 403 || status === 404) {
+              core.notice(`RemMap PR comment skipped (HTTP ${status}): grant 'pull-requests: write' permission or note that forked PRs use a read-only GITHUB_TOKEN.`);
+              return;
+            }
+            throw err;
+          }
 
     - name: Enforce fail-on threshold
       shell: bash

@@ -262,6 +262,7 @@ def test_run_remmap_step_writes_summary_and_exit_code(tmp_path: Path):
 PINNED_USES = {
     "actions/setup-python": "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",  # v7.1.0
     "github/codeql-action/upload-sarif": "536ab0cf61cdc964bbc218ac93b5274e7c297b2c",  # v4.39.7
+    "actions/github-script": "3a2844b7e9c422d3c10d287c895573f7108da1b3",  # v9.0.0
 }
 SHA_USE_RE = re.compile(
     r"^\s*(?:-\s+)?uses:\s+(?P<action>[^@\s]+)@(?P<sha>[0-9a-f]{40})\s+#\s+(?P<version>v\d+\.\d+\.\d+)\s*$",
@@ -445,3 +446,51 @@ def test_ci_action_fixture_contains_files_remmap_scans():
     result = scan_auto(fixture)
     assert result.files_scanned >= 1, "CI Action fixture must contain at least one file remmap scans"
     assert result.scanners_run, result.scanners_run
+
+
+def test_pr_comment_input_and_sticky_marker(tmp_path: Path):
+    data = _load()
+    inputs = data.get("inputs") or {}
+    assert "pr-comment" in inputs
+    assert inputs["pr-comment"]["default"] == "false"
+    assert "github-token" in inputs
+
+    steps = {step.get("name"): step for step in _run_steps(data)}
+    comment_step = steps.get("Post or update RemMap PR comment")
+    assert comment_step is not None
+    assert "pull_request" in str(comment_step.get("if", ""))
+    assert "<!-- remmap-pr-comment -->" in str((comment_step.get("with") or {}).get("script", ""))
+    assert "status === 403" in str((comment_step.get("with") or {}).get("script", ""))
+
+    # Verify Run RemMap emits pr_comment_file with the sticky marker when REMMAP_PR_COMMENT=true
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    shim = bindir / "remmap"
+    shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m remmap "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    script = tmp_path / "step.sh"
+    script.write_text(_extract_run_step("Run RemMap"), encoding="utf-8")
+    out = tmp_path / "gh_output"
+    out.touch()
+    env = dict(os.environ)
+    env.update(
+        PATH=f"{bindir}{os.pathsep}{env.get('PATH', '')}",
+        PYTHONPATH=str(ROOT / "src"),
+        GITHUB_OUTPUT=str(out),
+        GITHUB_ACTION_PATH=str(ROOT),
+        RUNNER_TEMP=str(tmp_path),
+        REMMAP_SUBCOMMAND="scan",
+        REMMAP_TARGET=str(ROOT / "tests" / "fixtures" / "action"),
+        REMMAP_FORMAT="sarif",
+        REMMAP_FAIL_ON="none",
+        REMMAP_OUTPUT_FILE=str(tmp_path / "results.sarif"),
+        REMMAP_PR_SUMMARY="false",
+        REMMAP_PR_COMMENT="true",
+    )
+    proc = subprocess.run(["bash", str(script)], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    out_text = out.read_text(encoding="utf-8")
+    assert "pr_comment_file=" in out_text
+    comment_md = (tmp_path / "remmap-pr-comment.md").read_text(encoding="utf-8")
+    assert "<!-- remmap-pr-comment -->" in comment_md
+    assert "## RemMap v" in comment_md
