@@ -1,4 +1,4 @@
 """RemMap — Unified AI, MCP, Agentic & Snowflake Security CLI."""
 
-__version__ = "0.28.3"
+__version__ = "0.28.4"
 __all__ = ["__version__"]
