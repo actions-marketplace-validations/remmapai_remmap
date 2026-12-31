@@ -502,6 +502,27 @@ def _reference_is_illustrative(lines: list[str], line_no: int, rel: str) -> bool
     )
     if user_config:
         return True
+    # Generic syntax examples for invoking a script through an interpreter.
+    if normalized in {"scripts/tool.sh", "scripts/tool.js", "scripts/script.sh", "scripts/script.py", "scripts/tool.py"}:
+        bt = _INLINE_BUNDLE_QUOTE
+        if bt in line and re.search(
+            r"(?i)\binvoke\b[^\n]{0,100}\b(?:through|via|using)\s+(?:their|its|an?|the)\s+interpreter\b",
+            line,
+        ) and re.search(re.escape(bt) + r"(?:bash|sh|node|python3?)\s+(?:\./)?" + re.escape(normalized) + re.escape(bt), line):
+            return True
+
+    # Discovering configuration used by installed MCP clients.
+    if normalized in {"mcp.json", ".mcp.json"} and re.search(
+        r"(?i)^\s*(?:[-*]\s*)?(?:(?:this|the)\s+(?:tool|command|skill)\s+)?"
+        r"(?:scans?|searches?|discovers?|reads?|detects?|loads?)\b",
+        line,
+    ):
+        clients = set(x.lower() for x in re.findall(
+            r"(?i)\b(?:Claude Desktop|Claude Code|Cursor|Gemini CLI|Goose|Windsurf|VS Code|Codex)\b", line
+        ))
+        if len(clients) >= 2:
+            return True
+
     if re.search(r"(?:~[/]|\$HOME|\$\{HOME\}|\$\{?workspace\}?|\$\{?(?:PROJECT_ROOT|WORKSPACE|PWD)\}?)", line, re.I):
         return True
 

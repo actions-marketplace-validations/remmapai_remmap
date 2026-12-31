@@ -9,6 +9,7 @@ localhost, and test fixtures or documentation are not reported.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -477,6 +478,229 @@ def _generated_path_segment(code: str, expr: str) -> bool:
     return False
 
 
+def _python_mentions_mcp_only_as_text(text: str) -> bool:
+    """Documentation and embedded example programs do not expose MCP tools."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    marker = _MCP_TOOL_MARKER_RE
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            if any(marker.search(a.name) or marker.search(a.asname or "") or re.search(r"(^|\.)(fast)?mcp($|\.)", a.name, re.I) for a in n.names):
+                return False
+        elif isinstance(n, ast.ImportFrom):
+            names = [n.module or ""] + [a.name for a in n.names] + [a.asname or "" for a in n.names]
+            if any(marker.search(x) or re.search(r"(^|\.)(fast)?mcp($|\.)", x, re.I) for x in names):
+                return False
+        elif isinstance(n, (ast.Name, ast.Attribute)):
+            value = n.id if isinstance(n, ast.Name) else ast.unparse(n)
+            if marker.search(value) or re.search(r"(?:^|\.)_?(?:mcp|fastmcp)$", value, re.I):
+                return False
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if marker.search(n.name) or n.decorator_list and any(marker.search(ast.unparse(d)) for d in n.decorator_list):
+                return False
+        elif isinstance(n, ast.Call):
+            fn = ast.unparse(n.func)
+            if fn.rsplit(".", 1)[-1] in {
+                "import_module", "__import__", "add_tool", "register_tool", "add_request_handler",
+                "set_request_handler", "tool", "resource", "prompt", "registerTool",
+            }:
+                return False
+    return True
+
+
+def _js_client_only(text: str) -> bool:
+    """An MCP client module without server or tool declarations is not a tool handler."""
+    client = re.compile(r"""['"]@modelcontextprotocol/(?:client(?:/[^'"]*)?|sdk/client/[^'"]*)['"]""")
+    if not client.search(text):
+        return False
+    rest = client.sub("", text)
+    if re.search(
+        r"\b(?:registerTool|registerResource|registerPrompt|addTool|add_tool|setRequestHandler|"
+        r"CallToolRequestSchema|ListToolsRequestSchema|McpServer)\b|"
+        r"\b(?:server|mcp)\.(?:tool|resource|prompt)\s*\(|/server(?:/|['\"])",
+        rest,
+    ):
+        return False
+    # Importing the FastMCP class alone is ambiguous; retain those files unless
+    # the only SDK import is a client and no server is constructed.
+    rest = re.sub(r"\bFastMCP\b", "", rest)
+    if re.search(r"\bnew\s+FastMCP\b|\bFastMCP\s*\(", text):
+        return False
+    return not _MCP_TOOL_MARKER_RE.search(rest)
+
+
+class _PythonArguments:
+    """Recognize Python arguments that cannot be interpreted as command options."""
+
+    def __init__(self, text: str):
+        self.ok = False
+        self.values: dict[str, ast.AST] = {}
+        self.calls: list[ast.Call] = []
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            return
+        writes: dict[str, int] = {}
+        assigned: dict[str, ast.AST] = {}
+        for n in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                names = [n.id]
+            elif isinstance(n, ast.arg):
+                names = [n.arg]
+            elif isinstance(n, (ast.Import, ast.ImportFrom)):
+                names = [(a.asname or a.name).split(".")[0] for a in n.names]
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names = [n.name]
+            elif isinstance(n, (ast.Global, ast.Nonlocal)):
+                names = list(n.names)
+            elif isinstance(n, ast.ExceptHandler) and n.name:
+                names = [n.name]
+            for name in names:
+                writes[name] = writes.get(name, 0) + 1
+            if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+                assigned[n.targets[0].id] = n.value
+            elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.value is not None:
+                assigned[n.target.id] = n.value
+            elif isinstance(n, ast.Call):
+                self.calls.append(n)
+        self.values = {k: v for k, v in assigned.items() if writes.get(k) == 1}
+        self.writes = writes
+        self.ok = True
+
+    def safe(self, n: ast.AST, seen: frozenset[str] = frozenset()) -> bool:
+        if len(seen) > 12:
+            return False
+        if isinstance(n, ast.Constant):
+            return isinstance(n.value, str) and bool(n.value) and not n.value.startswith("-")
+        if isinstance(n, ast.JoinedStr):
+            return bool(n.values) and isinstance(n.values[0], ast.Constant) and self.safe(n.values[0], seen)
+        if isinstance(n, ast.Name):
+            if n.id in seen or n.id not in self.values:
+                return False
+            return self.safe(self.values[n.id], seen | {n.id})
+        if isinstance(n, ast.BinOp):
+            if isinstance(n.op, ast.Add):
+                return self.safe(n.left, seen)
+            if isinstance(n.op, ast.Div):
+                # An absolute pathlib base remains absolute unless the right side is absolute.
+                return self.absolute(n.left, seen) and (
+                    self.absolute(n.right, seen) or self.safe(n.right, seen)
+                )
+        if isinstance(n, ast.Call):
+            fn = ast.unparse(n.func)
+            if fn in ("str", "os.fspath", "pathlib.Path", "Path") and len(n.args) == 1 and not n.keywords:
+                return self.safe(n.args[0], seen)
+            if fn in ("textwrap.dedent", "dedent") and len(n.args) == 1 and not n.keywords:
+                arg = n.args[0]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    value = arg.value.lstrip()
+                    return bool(value) and not value.startswith("-")
+                return self.safe(arg, seen)
+            if self.absolute(n, seen):
+                return True
+            if isinstance(n.func, ast.Attribute) and fn.rsplit(".", 1)[-1] in ("resolve", "absolute"):
+                return False
+        return False
+
+    def absolute(self, n: ast.AST, seen: frozenset[str] = frozenset()) -> bool:
+        if len(seen) > 12:
+            return False
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            return n.value.startswith("/") or bool(re.match(r"^[A-Za-z]:[\\/]", n.value))
+        if isinstance(n, ast.Name):
+            return n.id not in seen and n.id in self.values and self.absolute(self.values[n.id], seen | {n.id})
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div):
+            return self.absolute(n.left, seen)
+        if isinstance(n, ast.Call):
+            fn = ast.unparse(n.func)
+            if fn in ("tempfile.mkdtemp", "tempfile.gettempdir"):
+                return True
+            if fn in ("Path", "pathlib.Path", "str", "os.fspath") and len(n.args) == 1:
+                return self.absolute(n.args[0], seen)
+            if isinstance(n.func, ast.Attribute) and n.func.attr in ("resolve", "absolute") and not n.args:
+                base = n.func.value
+                if isinstance(base, ast.Call) and ast.unparse(base.func) in ("Path", "pathlib.Path") and base.args:
+                    return True
+                return self.absolute(base, seen)
+        return False
+
+    def dynamic(self, lineno: int, elems: list[str], dynamic: list[str]) -> list[str]:
+        if not self.ok:
+            return dynamic
+        candidates = [
+            c for c in self.calls
+            if c.lineno == lineno and ast.unparse(c.func) in {
+                "subprocess.run", "subprocess.Popen", "subprocess.check_output",
+                "subprocess.check_call", "subprocess.call",
+            }
+        ]
+        if len(candidates) != 1 or not candidates[0].args:
+            return dynamic
+        argv = candidates[0].args[0]
+        if not isinstance(argv, (ast.List, ast.Tuple)) or len(argv.elts) != len(elems):
+            return dynamic
+        exe = argv.elts[0]
+        exe_name = ast.unparse(exe)
+        is_python = exe_name == "sys.executable" or (
+            isinstance(exe, ast.Constant) and isinstance(exe.value, str)
+            and bool(re.fullmatch(r"(?:.*[/\\])?python(?:[0-9]+(?:\.[0-9]+)*)?(?:\.exe)?", exe.value))
+        )
+        remaining: list[str] = []
+        removed: set[int] = set()
+        for i, node in enumerate(argv.elts[1:], 1):
+            # Python consumes the argument immediately following -c as source code.
+            previous = argv.elts[i - 1]
+            interpreter_code = (
+                is_python and isinstance(previous, ast.Constant) and previous.value == "-c"
+                and not isinstance(node, ast.Starred)
+                and all(isinstance(x, ast.Constant) for x in argv.elts[1:i])
+            )
+            if interpreter_code or self.safe(node):
+                removed.add(i)
+        for i, el in enumerate(elems[1:], 1):
+            if el == "--":
+                break
+            lit = _literal(el)
+            if lit == "--":
+                break
+            if not _is_static_literal(el) and i not in removed:
+                remaining.append(el.strip())
+        return remaining
+
+
+def _js_non_option_argument(code: str, expr: str) -> bool:
+    expr = expr.strip()
+    bt = chr(96)
+    if re.fullmatch(
+        r"""fileURLToPath\s*\(\s*new\s+URL\s*\(\s*(['"])[^'"]*\1\s*,\s*import\.meta\.url\s*\)\s*\)""",
+        expr,
+    ):
+        return True
+    if re.fullmatch(r"[A-Za-z_$][\w$]*", expr):
+        values = re.findall(r"\bconst\s+" + re.escape(expr) + r"\s*=\s*([^;\n]+)", code)
+        if len(values) == 1:
+            expr = values[0].strip()
+        else:
+            return False
+    if len(expr) >= 3 and expr[0] in ("'", '"', bt):
+        q = expr[0]
+        # Only a complete literal or a template literal; concatenation is handled
+        # when its first operand is a quoted literal followed directly by '+'.
+        end = expr.find(q, 1)
+        if end > 1:
+            prefix = expr[1:end]
+            tail = expr[end + 1:].strip()
+            if tail and not tail.startswith("+"):
+                return False
+            if "\\" in prefix:
+                return False
+            return not prefix.startswith(("-", "$"))
+    return False
+
+
 def _find_spawn_option_injection(code: str, text: str, suffix: str, rel: str) -> list[Finding]:
     """MCP030: Detect dynamic tool input passed to spawn/execFile/subprocess without '--'."""
     findings: list[Finding] = []
@@ -506,7 +730,10 @@ def _find_spawn_option_injection(code: str, text: str, suffix: str, rel: str) ->
                     continue
                 if not _is_static_literal(el):
                     dynamic_elems.append(el.strip())
-            dynamic_elems = [el for el in dynamic_elems if not _js_fixed_url_prefix(code, el)]
+            dynamic_elems = [
+                el for el in dynamic_elems
+                if not _js_fixed_url_prefix(code, el) and not _js_non_option_argument(code, el)
+            ]
             if not dynamic_elems:
                 continue
             ctx_start = max(0, m.start() - 600)
@@ -526,6 +753,7 @@ def _find_spawn_option_injection(code: str, text: str, suffix: str, rel: str) ->
                 )
             )
     else:
+        python_args = _PythonArguments(text) if _PY_SUBPROCESS_RE.search(code) else None
         for m in _PY_SUBPROCESS_RE.finditer(code):
             open_idx = code.index("(", m.start())
             close_idx = _matching(code, open_idx)
@@ -549,6 +777,8 @@ def _find_spawn_option_injection(code: str, text: str, suffix: str, rel: str) ->
                     continue
                 if not _is_static_literal(el):
                     dynamic_elems.append(el.strip())
+            if dynamic_elems and python_args is not None:
+                dynamic_elems = python_args.dynamic(_line_of(code, m.start()), elems, dynamic_elems)
             if not dynamic_elems:
                 continue
             ctx_start = max(0, m.start() - 600)
@@ -702,6 +932,10 @@ def analyze_source(path: Path, text: str, rel: str) -> list[Finding]:
                 )
 
     if _mentions_only_mcp_packages(text):
+        return findings
+    if suffix == ".py" and _python_mentions_mcp_only_as_text(text):
+        return findings
+    if suffix != ".py" and _js_client_only(code):
         return findings
     findings.extend(_find_spawn_option_injection(code, text, suffix, rel))
     findings.extend(_find_file_write_path_traversal(code, text, suffix, rel))

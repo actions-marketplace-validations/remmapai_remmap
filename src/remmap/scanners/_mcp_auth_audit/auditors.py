@@ -784,6 +784,25 @@ def _walk_config(
                 _walk_config(item, f"{prefix}[{idx}]", path, line_map, findings, state)
 
 
+def _is_json_schema_document(doc: dict[str, Any], path: str) -> bool:
+    if not isinstance(doc, dict):
+        return False
+    definitions = doc.get("$defs", doc.get("definitions"))
+    structural = (
+        (isinstance(definitions, dict) and any(isinstance(v, dict) for v in definitions.values()))
+        or (isinstance(doc.get("properties"), dict) and doc.get("type") == "object")
+    )
+    dialect = doc.get("$schema")
+    if isinstance(dialect, str) and re.match(r"https?://(?:json-schema\.org|json-schema\.net)/", dialect):
+        return structural or isinstance(doc.get("$ref"), str) or isinstance(doc.get("anyOf"), list) or isinstance(doc.get("oneOf"), list)
+    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    named = bool(re.search(r"(?:^schema(?:\.v?\d+)?\.(?:json|ya?ml)|\.schema\.(?:json|ya?ml))$", name))
+    ref = doc.get("$ref")
+    return named and structural and (
+        isinstance(definitions, dict) or isinstance(ref, str) and ref.startswith("#/")
+    )
+
+
 def audit_server_config(
     doc: dict[str, Any],
     path: str,
@@ -802,6 +821,7 @@ def audit_server_config(
         "env_cors_line": None,
     }
     _walk_config(doc, "", path, line_map or {}, findings, state)
+    schema_document = _is_json_schema_document(doc, path)
 
     if state["env_cors_origins"] and "*" in state["env_cors_origins"] and state["env_cors_creds"]:
         findings.append(
@@ -815,7 +835,7 @@ def audit_server_config(
         )
 
     # If auth is enabled/configured, require issuer, audience, and JWKS validation settings
-    if state["auth_configured"] and not state["auth_disabled"]:
+    if state["auth_configured"] and not state["auth_disabled"] and not schema_document:
         missing = []
         if not state["has_issuer"]:
             missing.append("issuer")

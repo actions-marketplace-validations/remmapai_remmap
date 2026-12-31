@@ -10,7 +10,7 @@ from typing import Any
 
 from remmap.models import Finding, Severity
 
-_TEST_DIRS = {"test", "tests", "__tests__", "tests_integ", "testing", "test_utils", "fixtures", "__fixtures__", "testdata", "e2e"}
+_TEST_DIRS = {"test", "tests", "__tests__", "tests_integ", "testing", "test_utils", "fixtures", "__fixtures__", "testdata", "e2e", "integration_tests", "integration-tests"}
 _EXAMPLE_DIRS = {"example", "examples", "sample", "samples", "docs", "docs_src", "doc", "cookbook", "benchmarks"}
 
 

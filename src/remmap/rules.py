@@ -2525,6 +2525,35 @@ _register(
         severity=Severity.LOW,
         remediation="Deduplicate the input texts, generate one embedding per distinct text, and map the resulting vectors back to the original positions.",
     ),
+    RuleMetadata(
+        rule_id="MCP040",
+        scanner="mcp",
+        title="LangGraph Checkpoint Serializer Enables Unrestricted Deserialization",
+        description="A LangGraph JsonPlusSerializer explicitly enables pickle fallback or unrestricted JSON module loading. Restoring modified agent checkpoints can execute code or instantiate unsafe objects.",
+        severity=Severity.HIGH,
+        remediation="Disable pickle fallback and restrict deserialized checkpoint types to an explicit allowlist. Restore checkpoints only from trusted storage with verified integrity.",
+        cwe=("CWE-502",),
+        owasp_agentic=("ASI04",),
+    ),
+    RuleMetadata(
+        rule_id="MCP041",
+        scanner="mcp",
+        title="Agent Code Disables Approval for All Tool Calls",
+        description="Agent application code sets a blanket permission policy that allows every tool call without user approval. Untrusted content can then influence actions that modify data or execute commands.",
+        severity=Severity.HIGH,
+        remediation="Require approval by default and allow unattended execution only for an explicit set of read-only or otherwise trusted tools.",
+        cwe=("CWE-862",),
+        owasp_agentic=("ASI02",),
+        owasp_mcp=("MCP02",),
+    ),
+    RuleMetadata(
+        rule_id="OPT026",
+        scanner="optimization",
+        title="Duplicate Tool Definitions in LLM Request",
+        description="An LLM request or tool-binding call repeats an identical literal tool definition, adding redundant tokens and duplicate routing information.",
+        severity=Severity.LOW,
+        remediation="Keep one copy of each identical tool definition in the request.",
+    ),
 )
 
 enrich_compliance_metadata(RULES)

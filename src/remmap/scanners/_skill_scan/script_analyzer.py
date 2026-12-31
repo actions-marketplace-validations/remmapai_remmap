@@ -427,6 +427,49 @@ def _strip_js_comments_preserve_lines(source: str) -> str:
     return "".join(out)
 
 
+def _js_regex_exec_names(source: str) -> set[str]:
+    """Find const bindings initialized as regular expressions and never reassigned."""
+    bt = chr(96)
+    pattern = re.compile(
+        r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
+        r"(?:/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/[dgimsuyv]*"
+        r"|new\s+RegExp\s*\([^\n;]*\))"
+        r"\s*(?:;|$)",
+        re.M,
+    )
+    names: set[str] = set()
+    for m in pattern.finditer(source):
+        name = m.group(1)
+        decl = source[m.start():m.start() + 5]
+        if not decl.startswith("const"):
+            continue
+        escaped = re.escape(name)
+        # Multiple declarations or overrides make the receiver ambiguous.
+        declarations = re.findall(r"\b(?:const|let|var|function|class)\s+" + escaped + r"\b", source)
+        if len(declarations) != 1:
+            continue
+        if re.search(escaped + r"""(?:\s*\.\s*exec|\s*\[\s*['"]exec['"]\s*\])\s*=""", source):
+            continue
+        if re.search(r"\b" + escaped + r"\s*=", source[m.end():]):
+            continue
+        names.add(name)
+    return names
+
+
+def _js_without_regex_exec(line: str, names: set[str]) -> str:
+    def replace(m: re.Match[str]) -> str:
+        receiver = m.group(1)
+        if receiver in names or receiver.startswith("/"):
+            return "("
+        return m.group(0)
+    return re.sub(
+        r"(?<![\w$.])([A-Za-z_$][\w$]*|/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/[dgimsuyv]*)"
+        r"\s*\??\.\s*exec\s*\(",
+        replace,
+        line,
+    )
+
+
 def analyze_js_script(source: str, path: str) -> tuple[list[Finding], list[CapabilityHit]]:
     """Comment-stripped token-aware security & capability analyzer for JS/TS scripts."""
     cleaned = _strip_js_comments_preserve_lines(source)
@@ -445,6 +488,7 @@ def analyze_js_script(source: str, path: str) -> tuple[list[Finding], list[Capab
             seen.add(key)
             findings.append(make_finding(rule_id, msg, path, line=line, resource=resource))
 
+    regex_names = _js_regex_exec_names(cleaned)
     for idx, line in enumerate(lines, start=1):
         stripped = line.strip()
         if not stripped:
@@ -459,7 +503,8 @@ def analyze_js_script(source: str, path: str) -> tuple[list[Finding], list[Capab
             caps.append(CapabilityHit("filesystem_read", path, idx, "fs.read"))
         if re.search(r"\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|mkdirSync)\b", stripped):
             caps.append(CapabilityHit("filesystem_write", path, idx, "fs.write"))
-        if re.search(r"\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(", stripped) and (
+        process_line = _js_without_regex_exec(stripped, regex_names)
+        if re.search(r"\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(", process_line) and (
             has_child_process or "child_process" in stripped
         ):
             caps.append(CapabilityHit("subprocess", path, idx, "child_process"))
@@ -491,7 +536,7 @@ def analyze_js_script(source: str, path: str) -> tuple[list[Finding], list[Capab
 
         # 2. child_process exec / execSync / spawn with shell: true
         if has_child_process or "child_process" in stripped:
-            if re.search(r"\b(?:exec|execSync)\s*\(", stripped):
+            if re.search(r"\b(?:exec|execSync)\s*\(", process_line):
                 emit(
                     "SKL034",
                     "Shell command execution via child_process exec/execSync detected.",

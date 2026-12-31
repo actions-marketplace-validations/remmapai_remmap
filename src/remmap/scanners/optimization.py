@@ -2214,6 +2214,8 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
                 findings.extend(scan_clock_text_offload(rel, text, suffix))
                 from remmap.scanners.predicate_embedding_optimization import scan_extra_optimization
                 findings.extend(scan_extra_optimization(rel, text, suffix))
+                from remmap.scanners.agent_safeguards import scan_duplicate_request_tools
+                findings.extend(scan_duplicate_request_tools(rel, text, suffix))
 
         if is_instruction_file(fpath) or is_cursor_mdc(fpath) or is_prompt_markdown(fpath):
             instruction_texts[rel] = text
@@ -2354,6 +2356,13 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
         if resolved.is_file():
             context_kind = context_kind or nonproduction_context(resolved.as_posix())
         if finding.rule_id == "OPT014" and context_kind == "test":
+            continue
+        if (
+            finding.rule_id == "OPT010"
+            and context_kind in ("test", "example")
+            and not resolved.is_file()
+            and finding.metadata.get("framework_default_limit") is not None
+        ):
             continue
         if finding.rule_id in ("OPT010", "OPT014") and finding.metadata.get("savings_kind") != "runtime-cap":
             if finding.rule_id == "OPT010":

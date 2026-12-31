@@ -263,6 +263,65 @@ def _is_pinned_pkg(token: str) -> bool:
     return False
 
 
+def _pip_command_arguments(line: str, m: re.Match[str]) -> str:
+    args = m.group(1)
+    prefix = line[:m.start()]
+    bt = chr(96)
+    # An inline code span ends at its matching closing backtick delimiter.
+    opening = None
+    i = 0
+    while i < len(prefix):
+        if prefix[i] == bt:
+            j = i + 1
+            while j < len(prefix) and prefix[j] == bt:
+                j += 1
+            width = j - i
+            if opening is None:
+                opening = width
+            elif opening == width:
+                opening = None
+            i = j
+        else:
+            i += 1
+    if opening is not None:
+        end = args.find(bt * opening)
+        if end >= 0:
+            args = args[:end]
+    # A parenthesized prose aside can contain a command.
+    if prefix.count("(") > prefix.count(")"):
+        depth = 0
+        quote = ""
+        for i, ch in enumerate(args):
+            if quote:
+                if ch == quote:
+                    quote = ""
+            elif ch in ("'", '"'):
+                quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                if depth == 0:
+                    args = args[:i]
+                    break
+                depth -= 1
+    return args
+
+
+def _inline_document_reference(line: str, m: re.Match[str]) -> bool:
+    """A Markdown document fetched as reference text is not script execution."""
+    tail = line[m.end():]
+    url = re.match(r"""[^\s<>\x60"'()\[\]]+""", tail)
+    if not url:
+        return False
+    target = url.group(0).rstrip(".,;:!?")
+    if not re.search(r"\.(?:md|mdx|rst)$", target, re.I):
+        return False
+    # Retain downloads that are piped, redirected, or otherwise processed as code.
+    if re.search(r"\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|bash|sh|zsh|eval|exec|source)\b|\|", line, re.I):
+        return False
+    return True
+
+
 def _scan_text_lines(text: str, path: str, findings: list[Finding]) -> None:
     lines = text.splitlines()
 
@@ -336,7 +395,16 @@ def _scan_text_lines(text: str, path: str, findings: list[Finding]) -> None:
         for m in PIP_INSTALL_RE.finditer(command_line):
             if _descriptive_install(command_line, m.start()):
                 continue
-            tokens = m.group(1).strip().split()
+            arguments = m.group(1)
+            if path.lower().endswith((".md", ".mdx", ".mdc", ".markdown")):
+                arguments = _pip_command_arguments(command_line, m)
+            tokens = []
+            for token in arguments.strip().split():
+                if path.lower().endswith((".md", ".mdx", ".mdc", ".markdown")):
+                    token = token.rstrip(chr(96))
+                    if not token:
+                        break
+                tokens.append(token)
             skip_next = False
             for tok in tokens:
                 if skip_next:
@@ -354,6 +422,10 @@ def _scan_text_lines(text: str, path: str, findings: list[Finding]) -> None:
                     break
         if any(
             not _SCHEMA_DECL_RE.search(command_line[max(0, raw_match.start() - 100):raw_match.start()])
+            and not (
+                path.lower().endswith((".md", ".mdx", ".mdc", ".markdown"))
+                and _inline_document_reference(command_line, raw_match)
+            )
             for raw_match in RAW_GITHUB_BRANCH_RE.finditer(command_line)
         ):
             findings.append(make_finding("SKL006", "Mutable raw.githubusercontent.com '@main/@master' URL should be pinned to a commit SHA.", path, line=lno))
