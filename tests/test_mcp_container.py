@@ -213,3 +213,12 @@ def test_top_level_execution_tool_does_not_retain_isolation(tmp_path):
 def test_container_rule_registered():
     assert RULES["MCP035"].scanner == "mcp"
     assert RULES["MCP035"].severity.value == "high"
+
+
+def test_codex_toml_mounts_without_stdlib_tomllib(tmp_path, monkeypatch):
+    # Python 3.10 uses the bundled parser and must preserve commas in --mount values.
+    import sys
+
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    _write(tmp_path, "toml", ["docker", "run", "--mount", "type=bind,source=/,target=/host", IMAGE])
+    assert [f.severity.value for f in scan_mcp(tmp_path).findings if f.rule_id == "MCP035"] == ["high"]

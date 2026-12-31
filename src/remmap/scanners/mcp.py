@@ -934,7 +934,10 @@ def _parse_mcp_toml(text: str) -> dict[str, Any] | None:
     """Parse Codex-style [mcp_servers.<name>] tables into the JSON MCP shape."""
     data: dict[str, Any] | None = None
     try:
-        import tomllib  # Python 3.11+
+        try:
+            import tomllib  # Python 3.11+
+        except ImportError:
+            from remmap import _vendor_tomli as tomllib  # type: ignore[no-redef]
 
         loaded = tomllib.loads(text)
         if isinstance(loaded, dict):

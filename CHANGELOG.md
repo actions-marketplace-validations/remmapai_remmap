@@ -11,6 +11,7 @@
 - **Rule catalog**: 924 built-in rules across 11 modular scanners.
 
 ### Fixed
+- **Codex TOML on Python 3.10**: parse MCP configurations with the bundled TOML parser so arguments containing commas remain intact.
 - **OPT003 and OPT006 on client-specific plugin bundles**: alternative packaging for different agent clients is no longer reported as duplicate context loaded by the same agent.
 - **SKL004 on emoji**: zero-width joiners between emoji are no longer reported as hidden Unicode characters.
 - **SKL009 on accuracy guidance**: instructions not to tell the user that something is ready while handling an error are no longer reported as concealment.
