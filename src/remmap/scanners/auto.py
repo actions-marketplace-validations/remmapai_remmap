@@ -250,6 +250,13 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
         append_mcp_migration_and_supply(combined, root)
         if len(combined.findings) > before and 'mcp' not in combined.scanners_run:
             combined.scanners_run.append('mcp')
+    from remmap.scanners.agent_runtime_checks import append_agent_runtime_checks
+    for runtime_module in ("a2a", "gateway"):
+        if runtime_module not in needed and (allowed_scanners is None or runtime_module in allowed_scanners):
+            before = len(combined.findings)
+            append_agent_runtime_checks(combined, root, runtime_module)
+            if len(combined.findings) > before and runtime_module not in combined.scanners_run:
+                combined.scanners_run.append(runtime_module)
     combined.findings = deduplicate_findings(combined.findings)
     # Cross-scanner dedupe: avoid reporting the same missing manifest license under both SBM005 and LIC009.
     sbm005_targets = {

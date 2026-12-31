@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Added
+- **Local agent code execution rule (A2A030)**: detects Google ADK, AutoGen, and LangChain executors that run model-generated code directly on the host.
+- **Gateway fail-open rule (GWY007)**: detects LiteLLM gateway configurations that allow requests when the authentication database is unavailable.
+- **Ollama browser origin rule (MDL043)**: detects universal wildcard origins in OLLAMA_ORIGINS.
+- **vLLM prefix caching rule (OPT028)**: identifies vLLM configurations that explicitly disable automatic prefix caching.
+
+
+### Added
 - **MCP SDK v2 protocol rule (MCP043)**: identifies TypeScript and JavaScript servers on MCP SDK v2 that still connect through legacy-only transports.
 - **MCP environment transmission rule (MCP044)**: flags MCP and agent code that sends bulk environment data to a hardcoded external HTTP endpoint.
 - **MCP compact JSON optimization (OPT027)**: identifies indented JSON returned as MCP text content.

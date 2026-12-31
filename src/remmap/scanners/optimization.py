@@ -2219,6 +2219,15 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
                 from remmap.scanners.mcp_compact_json import scan_mcp_compact_json
                 findings.extend(scan_mcp_compact_json(rel, text, suffix))
 
+        if ("enable_prefix_caching" in text or "enable-prefix-caching" in text) and not fpath.is_symlink():
+            from remmap.scanners.agent_runtime_checks import scan_vllm_prefix_cache, _excluded, _relevant
+            from remmap.scanners.optimization_precision import zero_savings as _zero_prefix_savings
+            if _relevant(fpath.name, "optimization") and not _excluded(fpath, resolved):
+                prefix_findings = scan_vllm_prefix_cache(rel, text)
+                for prefix_finding in prefix_findings:
+                    _zero_prefix_savings(prefix_finding, "inference-performance", "Prefix caching can reduce repeated inference computation; token savings are not estimated.")
+                findings.extend(prefix_findings)
+
         if is_instruction_file(fpath) or is_cursor_mdc(fpath) or is_prompt_markdown(fpath):
             instruction_texts[rel] = text
             findings.extend(_scan_instruction_file(fpath, rel, text, paragraph_index))
@@ -2349,6 +2358,9 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
                 duplicate.metadata["reusable_tokens"] = max(50, len(norm_para) // 4)
                 zero_savings(duplicate, "informational", "Repository-wide reusable text; excluded from per-turn savings.", Severity.INFO)
             findings.append(duplicate)
+
+    from remmap.scanners.agent_runtime_checks import append_agent_runtime_checks
+    append_agent_runtime_checks(findings, resolved, "optimization", additional_only=True)
 
     findings.extend(_combined_always_loaded_findings(resolved, files))
 

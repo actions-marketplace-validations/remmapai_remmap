@@ -195,5 +195,7 @@ def scan_gateway(target: str | Path) -> ScanResult:
                 pass
         result.files_scanned += 1
         result.findings.extend(audit_gateway_text(text, rel_target(path, root)))
+    from remmap.scanners.agent_runtime_checks import append_agent_runtime_checks
+    append_agent_runtime_checks(result, root, "gateway")
     result.findings = deduplicate_findings(result.findings)
     return result

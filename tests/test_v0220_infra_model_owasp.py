@@ -307,9 +307,9 @@ def test_owasp_agentic_and_eu_ai_act_rule_metadata_coverage() -> None:
     assert set(OWASP_AGENTIC_TOP10.keys()) == {f"ASI{i:02d}" for i in range(1, 11)}
     assert {"Art. 9", "Art. 11", "Art. 12", "Art. 13", "Art. 14", "Art. 15"}.issubset(EU_AI_ACT_ARTICLES.keys())
 
-    # All ML model rules (MDL001-MDL042) carry OWASP Agentic and EU AI Act metadata
+    # All ML model rules (MDL001-MDL043) carry OWASP Agentic and EU AI Act metadata
     mdl_rules = [r for rid, r in RULES.items() if rid.startswith("MDL")]
-    assert len(mdl_rules) == 42
+    assert len(mdl_rules) == 43
     for r in mdl_rules:
         assert r.owasp_agentic, f"{r.rule_id} missing owasp_agentic"
         assert r.eu_ai_act, f"{r.rule_id} missing eu_ai_act"

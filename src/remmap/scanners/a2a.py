@@ -547,6 +547,9 @@ def scan_a2a(target: str | Path) -> ScanResult:
     except Exception:
         pass
 
+    from remmap.scanners.agent_runtime_checks import append_agent_runtime_checks
+    append_agent_runtime_checks(result, root, "a2a")
+
     result.findings = deduplicate_findings(result.findings)
     return result
 

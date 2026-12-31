@@ -333,6 +333,10 @@ def append_additional_security(result, target: str | Path, scanner: str) -> None
         if not text:
             continue
         rel = rel_target(path, root)
+        if scanner == "model" and "OLLAMA_ORIGINS" in text:
+            from remmap.scanners.agent_runtime_checks import scan_ollama_origins, _excluded
+            if not _excluded(path, root):
+                result.findings.extend(scan_ollama_origins(rel, text))
         if scanner == "model":
             from remmap.scanners.agent_loading_serving import scan_request_chat_templates
             result.findings.extend(scan_request_chat_templates(rel, text, suffix))
