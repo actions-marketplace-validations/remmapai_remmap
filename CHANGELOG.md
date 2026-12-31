@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Email-to-agent pipeline rules (A2A025, A2A026, A2A027)**:
+  - A2A025: flags inbound email content (Cloudflare Email Workers email handlers, postal-mime/mailparser parsing, IMAP or Gmail fetches) interpolated into a model prompt or instruction message without an untrusted-content delimiter or wrapper.
+  - A2A026: flags agents reachable from inbound email that are given outbound side-effect tools (send, reply, or forward email, delete) without a human-approval gate, recipient allowlist, or draft-only review step.
+  - A2A027: flags inbound email handlers that call a model and send an automatic reply without mail-loop protection (Auto-Submitted / auto-reply header checks or a reply rate cap).
+  - Default scan now runs the A2A source checks automatically when non-test source files contain email-to-agent pipeline code.
+- **Rule catalog**: 915 built-in rules across 11 modular scanners.
+
+### Fixed
+- **OPT-HEALTH-002 on runtime handler dispatch**: no longer flags in-process handler forwarding such as a Workers handler.fetch(request, env, ctx) or Durable Object stub dispatch as an HTTP client call missing an AbortSignal timeout, while still flagging outbound fetch() calls without a timeout.
+
 ## [0.26.0] - 2026-12-30
 
 ### Added

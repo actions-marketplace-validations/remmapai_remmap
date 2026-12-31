@@ -2299,3 +2299,39 @@ _register(
         owasp_agentic=("ASI01", "ASI07"),
     ),
 )
+
+# ---------------------------------------------------------------------------
+# Email-to-agent pipeline rules (A2A025 - A2A027)
+# ---------------------------------------------------------------------------
+_register(
+    RuleMetadata(
+        rule_id="A2A025",
+        scanner="a2a",
+        title="Inbound email content interpolated into a model prompt without untrusted-content delimiting",
+        description="An email-to-agent pipeline (Cloudflare Email Workers email handler, postal-mime/mailparser parsing, IMAP or Gmail fetch) interpolates attacker-controlled email subject, body, text, HTML, or thread history into a system prompt or instruction message without an untrusted-content delimiter or wrapper, so instructions inside the email can hijack the agent.",
+        severity=Severity.HIGH,
+        remediation="Place inbound email content only in a user/data message wrapped in explicit untrusted-content delimiters (ideally with a random nonce), and tell the model to treat everything inside as passive data.",
+        cwe=("CWE-74", "CWE-1427"),
+        owasp_agentic=("ASI01",),
+    ),
+    RuleMetadata(
+        rule_id="A2A026",
+        scanner="a2a",
+        title="Email-driven agent holds outbound side-effect tools without approval gate or recipient restriction",
+        description="An agent reachable from inbound email is given outbound side-effect tools (send, reply, or forward email, delete) without a human-approval gate, recipient allowlist, or draft-only review step, so a prompt injection in an email can exfiltrate data or send mail to arbitrary recipients.",
+        severity=Severity.HIGH,
+        remediation="Make email-triggered agents draft-only, or require human approval (for example needsApproval) and a recipient allowlist before any send, reply, forward, or delete tool executes.",
+        cwe=("CWE-862", "CWE-74"),
+        owasp_agentic=("ASI02", "ASI01"),
+    ),
+    RuleMetadata(
+        rule_id="A2A027",
+        scanner="a2a",
+        title="Inbound email handler auto-replies via a model without mail-loop protection",
+        description="An inbound email handler calls a model and sends an automatic reply without checking Auto-Submitted / auto-reply headers or applying a reply rate cap, enabling auto-responder loops between agents that burn model budget and flood mailboxes.",
+        severity=Severity.MEDIUM,
+        remediation="Skip automatic replies to messages carrying Auto-Submitted (other than 'no'), Precedence: bulk/junk/list, auto-reply headers, or mailer-daemon/no-reply senders, set Auto-Submitted: auto-replied on outgoing replies, and cap replies per sender and thread.",
+        cwe=("CWE-400", "CWE-770"),
+        owasp_agentic=("ASI08",),
+    ),
+)

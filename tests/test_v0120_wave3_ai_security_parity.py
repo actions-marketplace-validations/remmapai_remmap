@@ -37,11 +37,11 @@ def test_v0120_version_rules_modules_and_mcp_tools() -> None:
         from remmap import _vendor_tomli as tomllib
     project = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
     assert __version__ == tomllib.loads(project)["project"]["version"]
-    assert len(RULES) == 912
+    assert len(RULES) == 915
     assert len(MODULES) == 11
 
     summary = {m["name"]: m for m in list_modules_summary()}
-    assert summary["ai-security"]["rule_count"] == 261
+    assert summary["ai-security"]["rule_count"] == 264
     assert summary["finops"]["rule_count"] == 46
 
     # All 171 Wave 3 rules have clean tuple metadata

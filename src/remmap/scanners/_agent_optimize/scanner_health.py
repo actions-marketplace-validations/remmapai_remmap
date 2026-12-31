@@ -424,7 +424,15 @@ def _check_ts_js_health(rel_path: str, text: str) -> list[Finding]:
     # OPT-HEALTH-002: fetch(...) without signal/AbortSignal.timeout
     for m in re.finditer(r"\bfetch\(([^;]{0,300})\)", text):
         args = m.group(1)
-        if "signal" not in args and "timeout" not in args.lower():
+        # Runtime handler dispatch (e.g. a Workers handler.fetch(request, env, ctx) or a
+        # Durable Object stub.fetch(request)) is an in-process call, not an outbound
+        # HTTP client request, so a missing AbortSignal is not a finding.
+        prefix = text[max(0, m.start() - 1):m.start()]
+        is_dispatch = prefix == "." and (
+            re.search(r"\.\s*req\b|\brequest\b|\breq\b", args) is not None
+            and re.search(r"\benv\b|\bctx\b|ExecutionContext|\bcontext\b", args) is not None
+        )
+        if "signal" not in args and "timeout" not in args.lower() and not is_dispatch:
             rule = RULES["OPT-HEALTH-002"]
             findings.append(
                 Finding(

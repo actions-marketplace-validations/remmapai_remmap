@@ -6,6 +6,7 @@ from pathlib import Path
 
 from remmap.models import ScanResult
 from remmap.scanners.a2a import is_a2a_file, scan_a2a
+from remmap.scanners.email_agent import is_email_agent_source
 from remmap.scanners.api import is_api_file, scan_api
 from remmap.scanners.common import deduplicate_findings, iter_files, safe_read_text
 from remmap.scanners.gateway import is_gateway_file, scan_gateway
@@ -43,6 +44,20 @@ from remmap.scanners.triage import is_triage_snapshot, scan_triage
 from remmap.scanners.deps import is_deps_file, scan_deps
 
 
+
+def _is_test_source(path: Path, root: Path) -> bool:
+    """True for test files/directories below the scan root (scanning a tests dir directly still counts)."""
+    try:
+        parts = path.relative_to(root).parts if root.is_dir() else (path.name,)
+    except ValueError:
+        parts = path.parts
+    dirs = {part.lower() for part in parts[:-1]}
+    name = parts[-1].lower()
+    if dirs & {"tests", "test", "__tests__", "fixtures", "testdata"}:
+        return True
+    return name.startswith("test_") or ".test." in name or ".spec." in name or name.endswith("_test.py")
+
+
 def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -> ScanResult:
     """Auto-detect applicable file types under target and run all matching scanners in one pass."""
     root = Path(target)
@@ -75,6 +90,8 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
         if is_infra_file(path, text):
             needed.add("infra")
         if is_a2a_file(path, text):
+            needed.add("a2a")
+        elif is_email_agent_source(path.suffix, text) and not _is_test_source(path, root):
             needed.add("a2a")
         if is_gateway_file(path, text):
             needed.add("gateway")

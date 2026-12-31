@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 from remmap.models import Finding, ScanResult
 from remmap.rules import make_finding
+from remmap.scanners.email_agent import scan_email_agent_code
 from remmap.scanners.common import (
     deduplicate_findings,
     is_fixture_path,
@@ -458,6 +459,7 @@ def scan_a2a(target: str | Path) -> ScanResult:
                 text = safe_read_text(path)
                 if text:
                     code_findings = _scan_a2a_code(rel, text)
+                    code_findings.extend(scan_email_agent_code(rel, text))
                     if code_findings:
                         result.files_scanned += 1
                         result.findings.extend(code_findings)
