@@ -2375,3 +2375,17 @@ _register(
         owasp_mcp=("MCP02",),
     ),
 )
+
+_register(
+    RuleMetadata(
+        rule_id="MCP033",
+        scanner="mcp",
+        title="Agent Combines Private Data, Untrusted Content, and Outbound Communication (Lethal Trifecta)",
+        description="A single agent or MCP client configuration combines access to private data, exposure to untrusted content, and the ability to send data out. Simon Willison calls this combination the 'lethal trifecta': instructions hidden in untrusted content can cause an agent to disclose private data. EchoLeak (CVE-2025-32711) demonstrated this class of prompt-injection data exfiltration. Severity is medium when human approval or an allowlist is configured and high when neither is configured. References: https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/ and https://nvd.nist.gov/vuln/detail/CVE-2025-32711.",
+        severity=Severity.MEDIUM,
+        remediation="Split these capabilities across separate agents, or remove at least one of them. Require human approval before sending data out and restrict tools, recipients, and network destinations with explicit allowlists.",
+        cwe=("CWE-250", "CWE-200"),
+        owasp_agentic=("ASI01", "ASI02"),
+        owasp_mcp=("MCP02",),
+    ),
+)

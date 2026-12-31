@@ -1,5 +1,5 @@
 name: "RemMap AI Security Scan"
-description: "Unified AI security & optimization scanner (918 rules, 11 modules) for MCP, agents, skills, infra, and SCA with SARIF, OCSF, HTML, PR Summary, and sticky PR comments."
+description: "Unified AI security & optimization scanner (919 rules, 11 modules) for MCP, agents, skills, infra, and SCA with SARIF, OCSF, HTML, PR Summary, and sticky PR comments."
 author: "RemMap"
 branding:
   icon: "shield"

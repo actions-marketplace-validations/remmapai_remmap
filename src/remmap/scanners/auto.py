@@ -16,6 +16,7 @@ from remmap.scanners.guardrails import is_cloud_guardrails_file, is_guardrails_f
 from remmap.scanners.hooks import is_hook_file, scan_hooks
 from remmap.scanners.infra import is_infra_file, scan_infra
 from remmap.scanners.mcp import is_mcp_file, scan_mcp
+from remmap.scanners.trifecta import is_agent_config
 from remmap.scanners.model import is_model_file, scan_model
 from remmap.scanners.skill import is_skill_file, scan_skill
 from remmap.scanners.snowflake import is_snowflake_file, scan_snowflake
@@ -83,7 +84,7 @@ def scan_auto(target: str | Path, *, allowed_scanners: set[str] | None = None) -
             continue
         if is_snowflake_file(path, text):
             needed.add("snowflake")
-        if is_mcp_file(path, text):
+        if is_mcp_file(path, text) or is_agent_config(path):
             needed.add("mcp")
         if is_trace_file(path, text):
             needed.add("trace")
