@@ -2212,6 +2212,8 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
             opt_skip = {"tests", "test", "__tests__", "fixtures", "fixture", "examples", "example", "samples", "docs", "node_modules", "vendor", "_vendor"}
             if not (any(part.lower() in opt_skip for part in opt_parts[:-1]) or re.search(r"(?:^test_|[._-](?:test|spec)\.[^.]+$)", opt_parts[-1] if opt_parts else "")):
                 findings.extend(scan_clock_text_offload(rel, text, suffix))
+                from remmap.scanners.predicate_embedding_optimization import scan_extra_optimization
+                findings.extend(scan_extra_optimization(rel, text, suffix))
 
         if is_instruction_file(fpath) or is_cursor_mdc(fpath) or is_prompt_markdown(fpath):
             instruction_texts[rel] = text

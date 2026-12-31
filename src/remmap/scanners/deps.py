@@ -979,7 +979,8 @@ def _audit_pyproject_toml(
 
         parent = path.parent
         py_locks = ("uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock", "requirements.lock")
-        if not any((parent / lk).exists() for lk in py_locks):
+        from remmap.scanners.workspace_locks import ancestor_uv_workspace_lock
+        if not any((parent / lk).exists() for lk in py_locks) and ancestor_uv_workspace_lock(path) is None:
             findings.append(
                 make_finding(
                     "DEP008",

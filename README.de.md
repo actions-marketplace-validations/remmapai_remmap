@@ -44,7 +44,7 @@ remmap init
 
 Mit `remmap init --dry-run` prüfen Sie jede Änderung vorab; `--integrations` registriert zusätzlich den Claude-Code-Hook und den RemMap-MCP-Server.
 
-## Kernfunktionen (v0.28.1 · 11 Module · 928 Regeln)
+## Kernfunktionen (v0.28.1 · 11 Module · 932 Regeln)
 
 - **KI-Sicherheit**: Prüfung von MCP-Servern, Agenten-Skills und Instruktionen (Prompt-Injection, Tool-Poisoning, Datenexfiltration), A2A Agent Cards, ML-Modellen und Serving-Runtimes, LLM-Gateways, Guardrails, Abhängigkeiten (npm, Python, Rust, Go), CI, Containern, IaC und Snowflake.
 - **KI-Optimierung (`remmap optimize`, `OPT001`–`OPT019`)**: erkennt aufgeblähte MCP-Tool-Schemas, Kontext-Ballast in `CLAUDE.md`/`AGENTS.md`/`SKILL.md`, fehlendes Prompt-Caching, fehlende `max_tokens`-Limits, unbegrenzte Agenten-Schleifen, unnötige Frontier-Modelle, sequenzielle LLM-Schleifen und RAG-Überladung samt deterministischer Token-/Kostenschätzung.

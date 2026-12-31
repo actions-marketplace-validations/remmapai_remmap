@@ -333,6 +333,9 @@ def append_additional_security(result, target: str | Path, scanner: str) -> None
         if not text:
             continue
         rel = rel_target(path, root)
+        if scanner == "model":
+            from remmap.scanners.agent_loading_serving import scan_request_chat_templates
+            result.findings.extend(scan_request_chat_templates(rel, text, suffix))
         if scanner == "mcp" and is_elicitation_source(path, text):
             result.findings.extend(scan_elicitation(rel, text, suffix))
         elif scanner == "model" and is_serving_config(path, text):

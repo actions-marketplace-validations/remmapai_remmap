@@ -2488,6 +2488,43 @@ _register(
         severity=Severity.MEDIUM,
         remediation="Use the system clock, native string operations, or a standard URL parser instead of calling an LLM.",
     ),
+    RuleMetadata(
+        rule_id="MCP039",
+        scanner="mcp",
+        title="LangChain Loader Enables Dangerous Deserialization",
+        description="A LangChain vector-store, prompt, or model loader explicitly enables dangerous deserialization. Loading serialized agent retrieval data or saved components from an untrusted source can execute arbitrary code.",
+        severity=Severity.HIGH,
+        remediation="Rebuild retrieval indexes from trusted source documents or use a data-only serialization format. Enable this option only for artifacts whose origin and integrity have been verified.",
+        cwe=("CWE-502",),
+        owasp_agentic=("ASI04",),
+        owasp_mcp=("MCP04",),
+    ),
+    RuleMetadata(
+        rule_id="MDL042",
+        scanner="model",
+        title="Model Serving Accepts Caller-Supplied Chat Templates",
+        description="A vLLM serving configuration trusts chat templates supplied in requests. Callers can replace the server-controlled conversation template and alter the structure of messages sent to the model.",
+        severity=Severity.HIGH,
+        remediation="Disable trust for request-supplied chat templates and use a fixed, reviewed chat template on the model server.",
+        cwe=("CWE-20", "CWE-1336"),
+        owasp_agentic=("ASI01",),
+    ),
+    RuleMetadata(
+        rule_id="OPT024",
+        scanner="optimization",
+        title="LLM used for palindrome, leap-year, or file-extension checks",
+        description="An LLM request only checks whether a string is a palindrome, whether a year is a Gregorian leap year, or extracts a filename extension. Native runtime functions perform these deterministic checks.",
+        severity=Severity.MEDIUM,
+        remediation="Use native string comparison, a calendar library, or a path library instead of calling an LLM.",
+    ),
+    RuleMetadata(
+        rule_id="OPT025",
+        scanner="optimization",
+        title="Duplicate Literal Inputs in Embedding Request",
+        description="An embedding request contains the same literal text more than once. Embedding repeated inputs repeats computation and data transfer without adding information.",
+        severity=Severity.LOW,
+        remediation="Deduplicate the input texts, generate one embedding per distinct text, and map the resulting vectors back to the original positions.",
+    ),
 )
 
 enrich_compliance_metadata(RULES)

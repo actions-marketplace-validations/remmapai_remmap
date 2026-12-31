@@ -3,11 +3,18 @@
 ## [Unreleased]
 
 ### Added
+- **LangChain deserialization rule (MCP039)**: flags LangChain loaders that explicitly enable dangerous deserialization of vector stores, prompts, or saved components.
+- **Model serving chat-template rule (MDL042)**: flags vLLM configurations that accept chat templates supplied by callers.
+- **Deterministic predicate offload rule (OPT024)**: flags LLM calls used only for palindrome checks, Gregorian leap-year checks, or file extension extraction.
+- **Duplicate embedding input rule (OPT025)**: flags embedding requests containing repeated literal texts.
 - **MCP subprocess error rule (MCP036)**: flags MCP servers that return raw subprocess error output or Git command errors to the model, which can expose credentials embedded in remote URLs.
 - **Agent credential redirect rule (MCP037)**: flags credential-bearing OAuth and token requests in MCP, A2A, and agent code that explicitly follow HTTP redirects.
 - **Agent memory integrity rule (MCP038)**: flags web or external tool content written directly into persistent agent memory without validation or an untrusted-content designation.
 - **Deterministic clock and text offload rule (OPT023)**: flags LLM calls that only read the current date or time, count text units, reverse literal text, or extract URL components.
-- **Rule catalog**: 928 built-in rules across 11 modular scanners.
+- **Rule catalog**: 932 built-in rules across 11 modular scanners.
+
+### Fixed
+- **uv workspace lockfiles (DEP008)**: recognizes an ancestor uv.lock when the workspace explicitly includes the Python project and the shared lockfile contains that project.
 
 ## [0.28.1] - 2026-12-31
 

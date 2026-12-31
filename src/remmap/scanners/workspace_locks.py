@@ -269,3 +269,67 @@ def ancestor_workspace_lock(path: Path, data: dict[str, Any]) -> Path | None:
             break
         current = ancestor
     return None
+
+
+@lru_cache(maxsize=32)
+def _uv_lock_paths(filename: str, mtime: int, size: int) -> frozenset[str]:
+    try:
+        import tomllib  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        from remmap import _vendor_tomli as tomllib  # type: ignore[no-redef,import-not-found]
+    text = _read(Path(filename))
+    if text is None:
+        return frozenset()
+    try:
+        data = tomllib.loads(text)
+    except ValueError:
+        return frozenset()
+    packages = data.get("package", [])
+    if not isinstance(packages, list):
+        return frozenset()
+    paths: set[str] = set()
+    for package in packages:
+        if not isinstance(package, dict):
+            continue
+        source = package.get("source")
+        if isinstance(source, dict):
+            for kind in ("editable", "virtual"):
+                value = source.get(kind)
+                if isinstance(value, str):
+                    paths.add(value)
+    return frozenset(paths)
+
+
+def ancestor_uv_workspace_lock(path: Path) -> Path | None:
+    """Find a root uv lockfile covering an explicitly declared workspace member."""
+    try:
+        import tomllib  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        from remmap import _vendor_tomli as tomllib  # type: ignore[no-redef,import-not-found]
+    package_dir = path.parent
+    if (package_dir / ".git").exists():
+        return None
+    for ancestor in package_dir.parents:
+        lock = ancestor / "uv.lock"
+        manifest = _read(ancestor / "pyproject.toml")
+        if manifest and lock.is_file() and not lock.is_symlink():
+            try:
+                data = tomllib.loads(manifest)
+                tool = data.get("tool", {})
+                uv = tool.get("uv", {}) if isinstance(tool, dict) else {}
+                ws = uv.get("workspace", {}) if isinstance(uv, dict) else {}
+                if isinstance(ws, dict):
+                    members = ws.get("members", [])
+                    excluded = ws.get("exclude", [])
+                    members = [x for x in members if isinstance(x, str)] if isinstance(members, list) else []
+                    excluded = [x for x in excluded if isinstance(x, str)] if isinstance(excluded, list) else []
+                    rel = package_dir.relative_to(ancestor).as_posix()
+                    if _matches(members, rel) and not _matches(excluded, rel):
+                        st = lock.stat()
+                        if rel in _uv_lock_paths(str(lock), st.st_mtime_ns, st.st_size):
+                            return lock
+            except (ValueError, OSError):
+                pass
+        if (ancestor / ".git").exists():
+            break
+    return None

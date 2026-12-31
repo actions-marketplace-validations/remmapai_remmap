@@ -1149,5 +1149,7 @@ def scan_mcp(target: str | Path) -> ScanResult:
     append_additional_security(result, root, "mcp")
     from remmap.scanners.agent_data_boundary import append_agent_data_boundary
     append_agent_data_boundary(result, root)
+    from remmap.scanners.agent_loading_serving import append_langchain_deserialization
+    append_langchain_deserialization(result, root)
     result.findings = deduplicate_findings(result.findings)
     return result
