@@ -2,10 +2,14 @@
 
 ## [Unreleased]
 
+## [0.28.3] - 2026-12-31
+
 ### Added
 - **Agent checkpoint deserialization rule (MCP040)**: flags LangGraph checkpoint serializers that explicitly enable pickle fallback or unrestricted JSON module loading.
 - **Agent tool approval rule (MCP041)**: flags agent application code that disables approval for every tool call.
 - **Duplicate request tools rule (OPT026)**: flags LLM requests and tool-binding calls that repeat identical literal tool definitions.
+
+- **Rule catalog**: 935 built-in rules across 11 modular scanners.
 
 ### Fixed
 - **MCP subprocess arguments (MCP030)**: distinguishes MCP tool inputs from fixed arguments and from maintenance scripts or client-only modules.
@@ -13,6 +17,8 @@
 - **Skill installation and reference checks (SKL011, SKL036)**: respects inline Markdown boundaries, read-only documentation links, illustrative interpreter commands, and client configuration discovery.
 - **Authentication schemas (AUTH018)**: does not treat JSON Schema declarations as active authentication configuration.
 - **Agent runtime limits (OPT010)**: omits informational notices about framework default limits from tests and examples during directory scans; explicitly selected files and genuinely unbounded agents remain reported.
+
+- **Testing**: 1,653 automated tests passed.
 
 ## [0.28.2] - 2026-12-31
 

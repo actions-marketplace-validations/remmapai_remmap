@@ -4,7 +4,7 @@ Languages: [English](README.md) · [简体中文](README.zh-CN.md) · [日本語
 
 > Le fichier [README.md](README.md) et la documentation en anglais font référence.
 
-**CLI open-source unifiée de sécurité et d'optimisation pour l'IA, MCP, les agents, les modèles ML, Snowflake et la chaîne logistique logicielle (v0.28.2).**
+**CLI open-source unifiée de sécurité et d'optimisation pour l'IA, MCP, les agents, les modèles ML, Snowflake et la chaîne logistique logicielle (v0.28.3).**
 
 Zéro dépendance à l'exécution (Python 3.10+ ; analyseur TOML intégré pour Python 3.10). Export natif **SARIF 2.1.0**, **OCSF 1.3.0 Security Finding** (`class_uid: 2001`) et marquage **OWASP Agentic Top 10 (`ASI01`–`ASI10`) / OWASP MCP Top 10 (`MCP01`–`MCP10`)** sur toutes les sous-commandes.
 
@@ -44,7 +44,7 @@ remmap init
 
 Exécutez `remmap init --dry-run` pour prévisualiser chaque modification ; ajoutez `--integrations` pour enregistrer aussi le hook Claude Code et le serveur MCP RemMap.
 
-## Fonctionnalités clés (v0.28.2 · 11 modules · 932 règles)
+## Fonctionnalités clés (v0.28.3 · 11 modules · 935 règles)
 
 - **Sécurité IA** : serveurs MCP, skills et instructions d'agents (injection de prompt, tool poisoning, exfiltration), A2A Agent Cards, modèles ML et runtimes d'inférence, passerelles LLM, garde-fous, dépendances (npm, Python, Rust, Go), CI, conteneurs, IaC et Snowflake.
 - **Optimisation IA (`remmap optimize`, `OPT001`–`OPT019`)** : détecte les schémas MCP surdimensionnés, le contexte superflu dans `CLAUDE.md`/`AGENTS.md`/`SKILL.md`, l'absence de prompt caching, l'absence de plafond `max_tokens`, les boucles sans borne, la surutilisation de modèles frontier, les boucles LLM séquentielles et le gonflement RAG, avec estimations déterministes d'économies.
