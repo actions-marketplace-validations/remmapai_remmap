@@ -535,7 +535,7 @@ import subprocess
 # GitHub Actions workflows. A tag is a mutable ref, so the generated workflow
 # pins the commit the release tag points to and names the release in a comment.
 # Updated in the release commit that follows the feature commit.
-REMMAP_ACTION_REF = "2cb300823126e1b07d47937ea4942468dd03ae3b"  # v0.28.0
+REMMAP_ACTION_REF = "5c4748d520fe60539e54409555c10c9ad51bad9e"  # v0.28.1
 CHECKOUT_ACTION_REF = "11bd71901bbe5b1630ceea73d27597364c9af683"  # actions/checkout v4.2.2
 
 _GHA_WORKFLOW_PINNED = """name: RemMap AI Security Scan
