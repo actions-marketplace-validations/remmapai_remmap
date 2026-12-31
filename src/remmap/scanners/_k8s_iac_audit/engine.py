@@ -47,12 +47,26 @@ def _is_compose_doc(doc: Any, filename: str) -> bool:
     return ("compose" in base) and isinstance(doc.get("services"), dict)
 
 
+_AGENT_CONFIG_KEYS = ("prompt", "allowedTools", "toolsSettings", "includeMcpJson", "disallowedTools", "permissionMode")
+
+
+def _is_agent_definition_doc(doc: dict[str, Any], filename: str) -> bool:
+    """Agent/subagent definitions (for example Kiro agent JSON) list prompt resources under
+    "resources" and are not Helm values files."""
+    parts = {part.lower() for part in Path(filename).parts[:-1]}
+    if "agents" in parts and Path(filename).suffix.lower() == ".json":
+        return True
+    return "name" in doc and any(k in doc for k in _AGENT_CONFIG_KEYS)
+
+
 def _is_helm_values(doc: Any, filename: str) -> bool:
     if not isinstance(doc, dict):
         return False
     base = Path(filename).name.lower()
     if base.startswith("values") and base.endswith((".yaml", ".yml")):
         return True
+    if _is_agent_definition_doc(doc, filename):
+        return False
     if any(k in doc for k in HELM_HINT_KEYS):
         return True
     return False
@@ -124,6 +138,11 @@ def _audit_text_with_stats(
         else:
             docs = parse_yaml_documents(text)
     except ParseError as exc:
+        # tsconfig/jsconfig files are JSONC (comments and trailing commas are valid there),
+        # not Kubernetes or IaC configuration, so a strict-JSON parse error is not a finding.
+        base_name = Path(path).name.lower()
+        if ext == ".json" and (base_name.startswith("tsconfig") or base_name.startswith("jsconfig")):
+            return "unknown", [], 0
         return (effective_kind if effective_kind != "auto" else "unknown"), [
             Finding(
                 rule_id="K8S000",

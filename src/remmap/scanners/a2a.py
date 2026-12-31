@@ -14,6 +14,7 @@ from remmap.models import Finding, ScanResult
 from remmap.rules import make_finding
 from remmap.scanners.email_agent import scan_email_agent_code
 from remmap.scanners.agent_identity import scan_agent_identity_code
+from remmap.scanners.subagent_privilege import is_agent_definition, scan_agent_definition
 from remmap.scanners.common import (
     deduplicate_findings,
     is_fixture_path,
@@ -453,6 +454,15 @@ def scan_a2a(target: str | Path) -> ScanResult:
         return result
     for path in iter_files(root):
         suffix = path.suffix.lower()
+        if root.is_dir() and is_agent_definition(path):
+            text = safe_read_text(path)
+            if text:
+                agent_findings = scan_agent_definition(rel_target(path, root), path, text)
+                if agent_findings:
+                    result.files_scanned += 1
+                    result.findings.extend(agent_findings)
+            if suffix != ".json":
+                continue
         if suffix in _A2A_CODE_SUFFIXES and not is_fixture_path(path):
             rel = rel_target(path, root)
             rel_l = rel.lower()

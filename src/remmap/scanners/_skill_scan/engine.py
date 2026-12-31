@@ -523,7 +523,11 @@ def scan_paths(
                 suppressed_inline += n
             all_findings.extend(sm_findings)
 
-            integrity_findings = check_referenced_file_integrity(sd, skill_md_path, sm_text)
+            if any(part.lower() in {"fixtures", "__fixtures__", "testdata"} for part in skill_md_path.parts[:-1]):
+                # Test fixture skill bundles are partial copies by design.
+                integrity_findings = []
+            else:
+                integrity_findings = check_referenced_file_integrity(sd, skill_md_path, sm_text)
             if inline_suppressions:
                 integrity_findings, n = apply_suppressions(sm_text, str(skill_md_path), integrity_findings)
                 suppressed_inline += n

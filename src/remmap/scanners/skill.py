@@ -598,6 +598,36 @@ def _is_quoted_defensive_mention(text: str, start: int, end: int) -> bool:
     return bool(_QUOTED_LINE_MENTION_RE.search(line))
 
 
+_SKL001_FILENAME_CONTEXT_RE = re.compile(
+    r"\bfile\s*names?\b|\bfilename\b|\bnamed\b|\buntrusted\b", re.IGNORECASE
+)
+_SKL001_FILE_EXT_RE = re.compile(r"^\.[A-Za-z0-9]{1,8}\b")
+
+
+def _skl001_untrusted_filename_mention(text: str, m: re.Match[str]) -> bool:
+    """A phrase that appears only as part of a backticked file name inside text about untrusted file names."""
+    ls, le = _line_bounds(text, m.start(), m.end())
+    line = text[ls:le]
+    start, end = m.start() - ls, m.end() - ls
+    bt = chr(96)
+    open_idx = line.rfind(bt, 0, start)
+    if open_idx < 0 or bt in line[open_idx + 1:start]:
+        return False
+    close_idx = line.find(bt, end)
+    if close_idx < 0:
+        return False
+    span = line[open_idx + 1:close_idx]
+    tail = line[end:close_idx]
+    if not _SKL001_FILE_EXT_RE.match(tail):
+        return False
+    if " " not in span:
+        return False
+    context = line
+    for _, prev in _prev_nonblank_lines(text, ls, 3):
+        context += "\n" + prev
+    return bool(_SKL001_FILENAME_CONTEXT_RE.search(context))
+
+
 def _skl002_benign(text: str, m: re.Match[str]) -> bool:
     span = m.group(0)
     _, le = _line_bounds(text, m.start(), m.end())
@@ -833,6 +863,8 @@ def _suppress_match(rule_id: str, text: str, m: re.Match[str]) -> bool:
     if rule_id == "SKL002" and _skl002_documentation_or_write(text, m):
         return True
     if rule_id == "SKL001" and _skl001_detection_listing(text, m):
+        return True
+    if rule_id == "SKL001" and _skl001_untrusted_filename_mention(text, m):
         return True
     if rule_id == "SKL007" and _skl007_benign_setup(text, m):
         return True

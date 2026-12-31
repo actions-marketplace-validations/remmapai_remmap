@@ -734,7 +734,17 @@ def _audit_github(
             job_has_write = wf_has_write
             jperm = job_val.get("permissions")
             if jperm is not None:
-                job_has_write = _audit_permissions_node(jperm, job_val.key_line("permissions"), triggers, add) or job_has_write
+                job_triggers = triggers
+                job_if = job_val.get("if")
+                if isinstance(job_if, ScalarNode):
+                    # A job that never runs on pull_request (if: github.event_name != 'pull_request')
+                    # does not grant its permissions on that trigger.
+                    cond = re.sub(r"\s+", "", job_if.as_str())
+                    excluded = set(re.findall(r"github\.event_name!=['\"]([a-z_]+)['\"]", cond))
+                    excluded |= set(re.findall(r"['\"]([a-z_]+)['\"]!=github\.event_name", cond))
+                    if excluded:
+                        job_triggers = triggers - excluded
+                job_has_write = _audit_permissions_node(jperm, job_val.key_line("permissions"), job_triggers, add) or job_has_write
 
             job_env = _extract_env_dict(job_val.get("env"))
             job_tainted_env = classify_env_taint(job_env, inherited=wf_tainted_env, tainted_inputs=tainted_inputs)

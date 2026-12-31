@@ -2041,6 +2041,117 @@ def _scan_csharp_file(rel: str, text: str) -> list[Finding]:
     return findings
 
 
+_ALWAYS_ROOT_NAMES = {
+    "agents.md", "claude.md", "gemini.md", ".cursorrules", ".windsurfrules", ".clinerules",
+    "copilot-instructions.md",
+}
+_IMPORT_ONLY_RE = re.compile(r"^\s*@[^\s]+\s*$")
+_COMBINED_BUDGET = 3500
+
+
+def _frontmatter_text(text: str) -> str:
+    if not text.startswith("---"):
+        return ""
+    m = re.match(r"^---[ \t]*\r?\n(.*?)\r?\n---", text, re.DOTALL)
+    return m.group(1) if m else ""
+
+
+def _always_loaded_group(fpath: Path, text: str) -> tuple[str, str] | None:
+    """Return (group, harness) for a file that is loaded into every session, else None."""
+    parts = [p.lower() for p in fpath.parts]
+    name = fpath.name.lower()
+    parent = fpath.parent
+
+    def group_above(marker: str) -> str:
+        idx = len(parts) - 1 - parts[::-1].index(marker)
+        return str(Path(*fpath.parts[:idx])) if idx > 0 else "."
+
+    if name in _ALWAYS_ROOT_NAMES:
+        if name == "copilot-instructions.md" and ".github" not in parts:
+            return None
+        base = parent.parent if name == "copilot-instructions.md" else parent
+        return str(base), "root"
+    # Claude Code project rules: loaded at launch unless path-scoped with "paths:".
+    if fpath.suffix.lower() == ".md" and ".claude" in parts and "rules" in parts:
+        fm = _frontmatter_text(text)
+        if re.search(r"(?m)^paths\s*:", fm):
+            return None
+        return group_above(".claude"), "claude"
+    # Kiro steering: inclusion defaults to always.
+    if fpath.suffix.lower() == ".md" and "steering" in parts and any(p in (".kiro", "steering") for p in parts):
+        if "steering" in parts and (".kiro" in parts or "kiro" in "/".join(parts)):
+            fm = _frontmatter_text(text)
+            inc = re.search(r"(?m)^inclusion\s*:\s*([A-Za-z]+)", fm)
+            if inc and inc.group(1).lower() != "always":
+                return None
+            return group_above("steering"), "kiro"
+    # Cursor rules: only alwaysApply: true rules are loaded into every session.
+    if fpath.suffix.lower() == ".mdc" and "rules" in parts:
+        fm = _frontmatter_text(text)
+        if re.search(r"(?im)^alwaysApply\s*:\s*true\b", fm):
+            return group_above("rules"), "cursor"
+    return None
+
+
+def _combined_always_loaded_findings(root: Path, files: list[Path]) -> list[Finding]:
+    """OPT004 extension: several always-loaded steering/rule files whose combined size
+    exceeds the per-file budget even though no single file does."""
+    groups: dict[tuple[str, str], list[tuple[str, int]]] = defaultdict(list)
+    for fpath in files:
+        if fpath.suffix.lower() not in (".md", ".mdc") and not fpath.name.lower().startswith("."):
+            continue
+        try:
+            text = fpath.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        hit = _always_loaded_group(fpath, text)
+        if hit is None:
+            continue
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        if lines and all(_IMPORT_ONLY_RE.match(ln) for ln in lines):
+            continue  # a stub that only @-imports another instruction file
+        rel = fpath.name if root.is_file() else fpath.relative_to(root).as_posix()
+        groups[hit].append((rel, len(text) // 4))
+
+    # Root instruction files (AGENTS.md, CLAUDE.md, copilot-instructions) load alongside
+    # each harness's always-loaded rules, so add them to every harness group in the same base,
+    # and evaluate the root group on its own.
+    out: list[Finding] = []
+    root_groups = {g: v for (g, h), v in groups.items() if h == "root"}
+    for (g, harness), members in sorted(groups.items()):
+        combined = list(members)
+        if harness != "root":
+            combined += root_groups.get(g, [])
+        if len(combined) < 2:
+            continue
+        if any(tok > _COMBINED_BUDGET for _, tok in combined):
+            continue  # already reported per file
+        total = sum(tok for _, tok in combined)
+        if total <= _COMBINED_BUDGET:
+            continue
+        combined.sort()
+        anchor = combined[0][0]
+        names = ", ".join(rel for rel, _ in combined)
+        out.append(
+            make_finding(
+                "OPT004",
+                target=anchor,
+                line=1,
+                message=(
+                    f"Always-loaded instruction, steering, and rule files together are ~{total:,} estimated tokens "
+                    f"(exceeds the 3,500-token budget by ~{total - _COMBINED_BUDGET:,} tokens/turn): {names}."
+                ),
+                evidence=f"combined_estimated_tokens={total} across {len(combined)} always-loaded files",
+                metadata=_opt_metadata(
+                    "context-bloat",
+                    total - _COMBINED_BUDGET,
+                    extra={"combined_estimated_tokens": total, "files": [rel for rel, _ in combined], "budget": _COMBINED_BUDGET},
+                ),
+            )
+        )
+    return out
+
+
 def scan_optimization(target_path: str | Path) -> ScanResult:
     """Run RemMap's first-class AI Optimization scanner (OPT001-OPT019)."""
     root = Path(target_path)
@@ -2154,6 +2265,8 @@ def scan_optimization(target_path: str | Path) -> ScanResult:
                     ),
                 )
             )
+
+    findings.extend(_combined_always_loaded_findings(resolved, files))
 
     findings = deduplicate_findings(findings)
     findings.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.target, f.line))

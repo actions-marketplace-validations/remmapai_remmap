@@ -30,7 +30,10 @@ SCRIPT_EXTENSIONS: frozenset[str] = frozenset(
 _MD_CAP_PATTERNS: dict[str, re.Pattern[str]] = {
     "network": re.compile(r"(?i)\b(?:curl\s|wget\s|fetch\s*\(|urllib\.|requests\.|httpx\.|socket\.)"),
     "subprocess": re.compile(r"(?i)\b(?:subprocess|bash\s+-c|sh\s+-c|os\.system|execSync|child_process)\b"),
-    "env_secrets": re.compile(r"(?i)\b(?:os\.environ|os\.getenv|process\.env|printenv)\b|\$[A-Z][A-Z0-9_]{3,}"),
+    "env_secrets": re.compile(
+        r"(?i)\b(?:os\.environ|os\.getenv|process\.env|printenv)\b"
+        r"|\$(?!(?:ARGUMENTS|NAME)\b)[A-Z][A-Z0-9_]{3,}"
+    ),
     "filesystem_write": re.compile(r"(?i)\b(?:writeFile|write_text|rm\s+-rf|tee\s+|chmod\s+|mkdir\s+)\b"),
     "filesystem_read": re.compile(r"(?i)\b(?:readFile|read_text|open\s*\(|cat\s+)\b"),
     "mcp_tools": re.compile(r"(?i)\b(?:mcpServers|mcp-server|tools/call|stdio\s+mcp)\b"),
@@ -304,7 +307,9 @@ def extract_referenced_files(skill_text: str) -> list[tuple[int, str]]:
 _OPTIONAL_REF_RE = re.compile(
     r"\b(?:if|when|unless)\b[^\n]*\b(?:exists?|present|available)\b"
     r"|\boptional(?:ly)?\b"
-    r"|\bgenerated\b",
+    r"|\bgenerated\b"
+    r"|\b(?:reads?|removes?|deletes?)\s+(?:the|that|this)\s+file\b[^\n]{0,40}\b(?:removes|deletes|and\s+removes)\b"
+    r"|\bremoves\s+it\s+(?:once|after|when)\b",
     re.IGNORECASE,
 )
 _REMOTE_NOTE_RE = re.compile(
@@ -399,6 +404,21 @@ def _is_test_script(path: Path) -> bool:
     return any(part in {"__tests__", "tests", "test"} for part in path.parts[:-1])
 
 
+_RUNTIME_STATE_NAME_RE = re.compile(r"(?:^|/)\.[A-Za-z0-9_-]+\.local\.json$|(?:^|/)documentkb/index\.json$")
+_TOOL_OWNED_RE = re.compile(r"\bthe\s+tool\b|\brebuilds?\b|\btool-(?:owned|managed|generated)\b", re.IGNORECASE)
+
+
+def _reference_is_runtime_state(text_lines: list[str], line_no: int, rel: str) -> bool:
+    """Runtime state written by the tooling (a git-ignored *.local.json, or a catalog
+    index the line describes as tool-owned or rebuilt) is not a bundled skill file."""
+    rel_norm = rel.replace("\\", "/").lstrip("./")
+    if re.search(r"(?:^|/)\.[A-Za-z0-9_-]+\.local\.json$", rel_norm):
+        return True
+    if re.search(r"(?:^|/)documentkb/index\.json$", rel_norm) and 0 < line_no <= len(text_lines):
+        return bool(_TOOL_OWNED_RE.search(text_lines[line_no - 1]))
+    return False
+
+
 def _reference_is_optional(text_lines: list[str], line_no: int) -> bool:
     """True when the reference is conditional, optional, generated, or remote."""
     if not (0 < line_no <= len(text_lines)):
@@ -431,6 +451,8 @@ def check_referenced_file_integrity(skill_dir: Path, skill_md_path: Path, skill_
                     referenced_resolved.add(candidate.resolve())
                     break
         if not found and _reference_is_optional(text_lines, line_no):
+            found = True
+        if not found and _reference_is_runtime_state(text_lines, line_no, rel):
             found = True
         if not found:
             findings.append(

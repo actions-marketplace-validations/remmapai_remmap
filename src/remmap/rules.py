@@ -2348,3 +2348,16 @@ _register(
         owasp_agentic=("ASI03",),
     ),
 )
+
+_register(
+    RuleMetadata(
+        rule_id="A2A029",
+        scanner="a2a",
+        title="Review-only subagent without a least-privilege tool allowlist",
+        description="A review-only or read-only subagent or persona definition (.claude/agents, .codex/agents, .opencode/agents, Kiro agents, or a core agents/ persona file) declares no tool allowlist, so it inherits the full session toolset including shell, write, network and MCP tools, or its declared tools, auto-approved tools, or MCP inclusion grant shell, write, network, delegation, or MCP tools that a review role does not need.",
+        severity=Severity.MEDIUM,
+        remediation="Give review-only subagents an explicit tool allowlist limited to read and search tools (for example Read, Grep, Glob), and add write access only for the review file they must produce. Remove shell, network, delegation, and MCP tools from review roles.",
+        cwe=("CWE-250", "CWE-269"),
+        owasp_agentic=("ASI02", "ASI03"),
+    ),
+)

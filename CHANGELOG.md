@@ -9,9 +9,19 @@
   - A2A027: flags inbound email handlers that call a model and send an automatic reply without mail-loop protection (Auto-Submitted / auto-reply header checks or a reply rate cap).
   - Default scan now runs the A2A source checks automatically when non-test source files contain email-to-agent pipeline code.
 - **Agent identity trust rule (A2A028)**: flags server code that grants elevated access, a rate-limit bypass, or an authentication bypass based only on a client-supplied AI-agent identity value (a Signature-Agent header, an X-Agent-* header, or a bot User-Agent such as GPTBot, ClaudeBot, or a Grok agent) when the file has no Web Bot Auth / HTTP Message Signature verification (Signature and Signature-Input checked against a key directory) and no reverse-DNS or published IP-range verification. Files that only log or count these values, or that block such clients, are not flagged. Default scan runs this check automatically on non-test source files that read these headers.
-- **Rule catalog**: 916 built-in rules across 11 modular scanners.
+- **Review-only subagent least-privilege rule (A2A029)**: flags review-only or read-only subagent and persona definitions (Claude Code, Codex, opencode, and Kiro agent files, and core agents/ persona files) that declare no tool allowlist and therefore inherit the full session toolset, or whose declared tools, auto-approved tools, or MCP inclusion grant shell, network, delegation, or MCP tools that a review role does not need. Write access is not counted, since reviewers often record a review file. Builder and implementer agents without an allowlist are not flagged. Default scan runs this check when a repository contains an agents directory.
+- **Rule catalog**: 917 built-in rules across 11 modular scanners.
+
+### Changed
+- **OPT004 combined always-loaded context**: OPT004 now also reports when several always-loaded instruction, steering, or rule files (AGENTS.md, CLAUDE.md, copilot-instructions, .claude/rules without paths scoping, Kiro steering with inclusion always, Cursor rules with alwaysApply: true) together exceed the 3,500-token budget even though no single file does. Files loaded only on demand or manually, and stubs that only import another instruction file, are not counted.
 
 ### Fixed
+- **K8S009 on agent definitions**: agent JSON files under an agents directory (for example Kiro agent configs, which list prompt resources under a resources key) are no longer treated as Helm values files missing resource limits.
+- **K8S000 on tsconfig/jsconfig files**: tsconfig*.json and jsconfig*.json files that use JSONC comments or trailing commas no longer raise a configuration parse error.
+- **SKL035 on shell placeholders**: mentions of the $NAME or $ARGUMENTS placeholders in skill prose are no longer treated as undeclared environment-secret access.
+- **SKL001 on untrusted file names**: an injection phrase that appears only inside a backticked file name, in text explaining that file names are untrusted, is no longer flagged.
+- **SKL036 on runtime state and fixtures**: references to git-ignored *.local.json runtime state, to a tool-owned catalog index the text says is rebuilt by the tool, and to files written and then removed by the engine, are no longer reported as missing; SKILL.md files under test fixture directories are skipped by the reference check.
+- **CI006 on jobs excluded from pull requests**: a job whose if condition excludes pull_request (github.event_name != 'pull_request') is no longer reported as granting sensitive write permissions on that trigger.
 - **OPT-HEALTH-002 on runtime handler dispatch**: no longer flags in-process handler forwarding such as a Workers handler.fetch(request, env, ctx) or Durable Object stub dispatch as an HTTP client call missing an AbortSignal timeout, while still flagging outbound fetch() calls without a timeout.
 
 ## [0.26.0] - 2026-12-30
